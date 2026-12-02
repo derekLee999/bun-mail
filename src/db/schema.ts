@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS message (
 CREATE INDEX IF NOT EXISTS message_thread ON message(thread_id, sort_date);
 CREATE INDEX IF NOT EXISTS message_account_date ON message(account_id, sort_date);
 CREATE INDEX IF NOT EXISTS message_message_id ON message(account_id, message_id);
+CREATE INDEX IF NOT EXISTS message_mailbox_unread ON message(account_id, mailbox_path, is_unread);
+CREATE INDEX IF NOT EXISTS message_inbox_unread ON message(account_id, in_inbox, is_unread);
+CREATE INDEX IF NOT EXISTS message_mailbox_sort ON message(account_id, mailbox_path, sort_date);
 
 CREATE TABLE IF NOT EXISTS message_body (
   message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,

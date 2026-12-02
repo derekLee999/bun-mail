@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { MailboxRole } from "../../shared/types.ts";
 import { ATTACHMENTS_DIR } from "../config.ts";
+import { getDb } from "../db/index.ts";
 import {
   addAttachment,
   addThreadRef,
@@ -24,6 +25,7 @@ import {
   type MessageRow,
 } from "../db/repo.ts";
 import { parseMessage } from "../mime/parse.ts";
+import { extractPreview } from "../mime/preview.ts";
 import {
   makeSnippet,
   parseAddressList,
@@ -300,6 +302,25 @@ export async function syncMailbox(
     let added = 0;
     let lastUid = 0;
     let limitHit = false;
+    const batchSize = 200;
+    let batch: Array<IngestInput["msg"]> = [];
+
+    const flushBatch = () => {
+      if (!batch.length) return;
+      const pending = batch;
+      batch = [];
+      getDb().transaction(() => {
+        for (const pendingMessage of pending) {
+          ingestMessage({
+            accountId,
+            mailboxPath: path,
+            role,
+            uidValidity,
+            msg: pendingMessage,
+          });
+        }
+      })();
+    };
 
     for await (const msg of client.fetch(
       range,
@@ -314,22 +335,17 @@ export async function syncMailbox(
       { uid: true },
     )) {
       lastUid = Math.max(lastUid, Number(msg.uid));
-      const existed = ingestMessage({
-        accountId,
-        mailboxPath: path,
-        role,
-        uidValidity,
-        msg: msg as never,
-      });
-      void existed;
+      batch.push(msg as unknown as IngestInput["msg"]);
       scanned += 1;
       added += 1;
+      if (batch.length >= batchSize) flushBatch();
       options.onProgress?.(scanned);
       if (options.limit && scanned >= options.limit) {
         limitHit = true;
         break;
       }
     }
+    flushBatch();
 
     const nextUid = limitHit ? lastUid + 1 : Number(mailbox.uidNext);
     upsertMailboxState({
@@ -346,6 +362,44 @@ export async function syncMailbox(
   } finally {
     lock.release();
   }
+}
+
+export async function fetchPreview(
+  client: ImapFlow,
+  row: MessageRow,
+): Promise<string> {
+  const partial = (key: string) => ({
+    bodyParts: [{ key, start: 0, maxLength: 1_600 }],
+  });
+
+  // Part "1" covers most text/plain and text/html messages. "1.1" is the
+  // common text/plain leaf inside multipart/alternative.
+  for (const key of ["1", "1.1"]) {
+    try {
+      const message = await client.fetchOne(row.uid, partial(key), { uid: true });
+      const part = message ? message.bodyParts?.get(key) : undefined;
+      if (part) {
+        const preview = extractPreview(part);
+        if (preview) return preview;
+      }
+    } catch {
+      // the part does not exist for this message; try the next one
+    }
+  }
+
+  try {
+    const message = await client.fetchOne(
+      row.uid,
+      { bodyParts: [{ key: "TEXT", start: 0, maxLength: 1_600 }] },
+      { uid: true },
+    );
+    const part = message ? message.bodyParts?.get("TEXT") : undefined;
+    if (part) return extractPreview(part);
+  } catch {
+    // no usable text part
+  }
+
+  return "";
 }
 
 export async function fetchAndStoreBody(

@@ -135,10 +135,12 @@ security delete-generic-password -s com.bunmail.desktop -a you@gmail.com
 2. 首次同步：`UID FETCH 1:*` 拉邮件头（上限 `BUN_MAIL_HEADER_LIMIT`，默认 2000），正文按需 `BODY.PEEK[]`；
 3. 增量：从 `uidNext` 开始拉新邮件头；`UIDVALIDITY` 变化时清空该文件夹并重建；
 4. **IDLE**：连接空闲后自动进入 IDLE；服务器推送 `EXISTS` / `EXPUNGE` / `FLAGS` 时立即做增量同步或本地标志位更新；每 25 分钟重启一次 IDLE，10 分钟做一次兜底轮询；
-5. 其他文件夹：首次打开时触发一次按需同步，随后重新选中 INBOX，保证 IDLE 继续监听新邮件；
-6. 正文：打开邮件时拉取完整 MIME，解析 HTML/文本/附件，写入 `message_body` 与 `attachment`；
-7. 线程：`References` / `In-Reply-To` + `message_ref` 映射聚合；
-8. 搜索：正文写入后更新 FTS5 索引。
+5. **后台同步**：INBOX 完成后顺序同步 Sent/Drafts/Trash/Archive，每个文件夹取最近 300 封；
+6. 其他文件夹：首次打开时触发一次按需同步，随后重新选中 INBOX，保证 IDLE 继续监听新邮件；
+7. **列表预览**：前端对当前页没有摘要的会话调用 `/api/previews`，服务端只拉 `BODY[1]<0.1600>`（必要时尝试 `1.1` / `TEXT`），提取纯文本后写库；
+8. 正文：打开邮件时拉取完整 MIME，解析 HTML/文本/附件，写入 `message_body` 与 `attachment`；
+9. 线程：`References` / `In-Reply-To` + `message_ref` 映射聚合；
+10. 搜索：正文或预览写入后更新 FTS5 索引。
 
 端口/参数可用环境变量覆盖：
 
@@ -150,12 +152,15 @@ BUN_MAIL_IDLE_DELAY_MS=1000     # 连接空闲多久后进入 IDLE
 BUN_MAIL_MAX_IDLE_MS=1500000    # 每 25 分钟重启一次 IDLE
 BUN_MAIL_POLL_MS=600000         # IDLE 开启时的兜底轮询；无 IDLE 时固定 60 秒
 BUN_MAIL_HEADER_LIMIT=2000
+BUN_MAIL_BACKGROUND_SYNC=1       # 0 = 不同步 Sent/Drafts/Trash
+BUN_MAIL_SECONDARY_LIMIT=300     # 每个后台文件夹同步最近多少封
 ```
 
 ## 已验证
 
-- `bun test`：17 个测试通过（线程、搜索、MIME、文件夹角色、provider、IDLE 参数）
-- GreenMail IMAP IDLE 集成测试：另一个 IMAP 会话 `APPEND` 后 **812 ms** 入库（轮询兜底是 10 分钟）
+- `bun test`：22 个测试通过（线程、搜索、MIME、预览提取、文件夹角色、provider、IDLE 参数）
+- GreenMail IMAP IDLE 集成测试：另一个 IMAP 会话 `APPEND` 后 **810 ms** 入库（轮询兜底是 10 分钟）
+- GreenMail 预览/后台同步测试：纯文本、multipart/alternative、Sent 后台同步均通过
 - `bunx tsc`（服务端 + 前端）：通过
 - `bun run build`：前端 + 约 86 MB 的 Bun sidecar
 - `bunx tauri build --debug`：`.app` 与 `.dmg` 打包成功，sidecar 位于 `Contents/MacOS/bun-mail-server`
@@ -171,6 +176,8 @@ BUN_MAIL_HEADER_LIMIT=2000
 - 非 INBOX 文件夹首次打开才同步，不做后台全量同步。
 - 已读/星标只对“新拉取的邮件”回写服务器状态；历史邮件的服务器端变更不会自动对账。
 - 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
+- 列表预览是启发式解析 `BODY[1]`；极端 MIME 结构可能没有预览，需要时可以改用 BODYSTRUCTURE 精确定位文本 part。
+- 后台只同步各文件夹最近 300 封，更早的邮件在打开文件夹时按需同步。
 - 无签名/公证配置、无 CSP（`tauri.conf.json` 中 `csp: null`），发布前需要补。
 - 数据库和附件未加密（依赖 FileVault）；不要在没有磁盘加密的机器上存敏感邮件。
 
@@ -191,6 +198,7 @@ BUN_MAIL_HEADER_LIMIT=2000
 java -Dgreenmail.setup.test.all -Dgreenmail.users=test:test@localhost \
   -Dgreenmail.hostname=127.0.0.1 -jar greenmail-standalone.jar
 BUN_MAIL_IDLE=1 bun run scripts/idle-smoke.ts
+bun run scripts/preview-smoke.ts
 ```
 
 ## 故障排查

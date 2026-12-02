@@ -76,6 +76,8 @@ export interface ThreadSummary {
   hasDraft: boolean;
   isTrash: boolean;
   isSpam: boolean;
+  /** Newest message in the thread, used to fetch a list preview lazily. */
+  latestMessageId: number | null;
 }
 
 export interface Attachment {

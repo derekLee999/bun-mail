@@ -35,6 +35,14 @@ export const INITIAL_HEADER_LIMIT = Number(
   process.env.BUN_MAIL_HEADER_LIMIT ?? 2_000,
 );
 
+// Sent/Drafts/Trash are synced in the background after INBOX, but only the
+// most recent window: users expect them to be populated, not to wait for a
+// full archive download.
+export const BACKGROUND_SYNC = process.env.BUN_MAIL_BACKGROUND_SYNC !== "0";
+export const SECONDARY_HEADER_LIMIT = Number(
+  process.env.BUN_MAIL_SECONDARY_LIMIT ?? 300,
+);
+
 function resolveWebDist(): string {
   const candidates = [
     join(import.meta.dir, "..", "web", "dist"),

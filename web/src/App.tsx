@@ -13,6 +13,7 @@ import ThreadList from "./components/ThreadList.tsx";
 import Reader from "./components/Reader.tsx";
 import AddAccountModal from "./components/AddAccountModal.tsx";
 import Composer, { type ComposerSeed } from "./components/Composer.tsx";
+import ReauthModal from "./components/ReauthModal.tsx";
 import {
   MailIcon,
   PlusIcon,
@@ -62,6 +63,7 @@ export default function App() {
   const [bodyLoading, setBodyLoading] = useState<Record<number, boolean>>({});
   const [addOpen, setAddOpen] = useState(false);
   const [composer, setComposer] = useState<ComposerSeed | null>(null);
+  const [reauthAccount, setReauthAccount] = useState<Account | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
 
@@ -71,6 +73,7 @@ export default function App() {
   const threadsRef = useRef(threads);
   const selectedRef = useRef(selectedThreadId);
   const syncedMailboxes = useRef(new Set<string>());
+  const previewRequested = useRef(new Set<number>());
   const threadsReq = useRef(0);
   const detailReq = useRef(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -139,6 +142,33 @@ export default function App() {
         setThreads((previous) => (append ? [...previous, ...result.threads] : result.threads));
         setTotal(result.total);
         setBackendError(null);
+
+        const candidates = result.threads
+          .filter(
+            (thread) =>
+              !thread.snippet &&
+              thread.latestMessageId &&
+              !previewRequested.current.has(thread.id),
+          )
+          .slice(0, 60);
+        if (candidates.length) {
+          for (const thread of candidates) previewRequested.current.add(thread.id);
+          void api
+            .previews(candidates.map((thread) => thread.id))
+            .then(({ updates }) => {
+              setThreads((previous) =>
+                previous.map((thread) =>
+                  updates[thread.id] ? { ...thread, snippet: updates[thread.id] } : thread,
+                ),
+              );
+              // A preview that could not be extracted is kept in the requested
+              // set so an unrelated refresh does not hammer IMAP for it again.
+              void updates;
+            })
+            .catch(() => {
+              for (const thread of candidates) previewRequested.current.delete(thread.id);
+            });
+        }
       } catch (error) {
         if (requestId === threadsReq.current) {
           showToast(error instanceof Error ? error.message : String(error));
@@ -378,6 +408,7 @@ export default function App() {
   useEffect(() => {
     setSelectedThreadId(null);
     setDetail(null);
+    previewRequested.current.clear();
     const timer = setTimeout(() => void refreshThreads(false), query ? 250 : 0);
     return () => clearTimeout(timer);
   }, [selection, query, refreshThreads]);
@@ -421,6 +452,7 @@ export default function App() {
       if (event.key === "Escape") {
         setComposer(null);
         setAddOpen(false);
+        setReauthAccount(null);
         return;
       }
       if (typing) return;
@@ -479,6 +511,7 @@ export default function App() {
         onAddAccount={addAccount}
         onReconnect={(account) => void reconnect(account)}
         onRemove={(account) => void removeAccount(account)}
+        onReauth={(account) => setReauthAccount(account)}
       />
 
       <main className="list-pane">
@@ -589,6 +622,19 @@ export default function App() {
       />
 
       <Composer seed={composer} accounts={accounts} onClose={() => setComposer(null)} />
+
+      {reauthAccount && (
+        <ReauthModal
+          account={reauthAccount}
+          onClose={() => setReauthAccount(null)}
+          onDone={() => {
+            const email = reauthAccount.email;
+            setReauthAccount(null);
+            void refreshAccounts();
+            showToast(`已更新 ${email} 的授权码，正在重新连接`);
+          }}
+        />
+      )}
 
       {toast && (
         <div className="toast" onClick={() => setToast(null)}>

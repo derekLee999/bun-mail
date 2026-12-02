@@ -80,6 +80,12 @@ export const api = {
 
   thread: (id: number) => request<ThreadDetail>(`/api/threads/${id}`),
 
+  previews: (threadIds: number[]) =>
+    request<{ updates: Record<string, string> }>("/api/previews", {
+      method: "POST",
+      body: JSON.stringify({ threadIds }),
+    }),
+
   body: (messageId: number) =>
     request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),
 

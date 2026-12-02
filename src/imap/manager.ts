@@ -3,11 +3,13 @@ import type { ImapFlowOptions } from "imapflow";
 import type { ProviderId, SyncStatus } from "../../shared/types.ts";
 import {
   APP_VERSION,
+  BACKGROUND_SYNC,
   IDLE_DELAY_MS,
   IDLE_ENABLED,
   INITIAL_HEADER_LIMIT,
   MAX_IDLE_MS,
   POLL_INTERVAL_MS,
+  SECONDARY_HEADER_LIMIT,
 } from "../config.ts";
 import {
   deleteFromIndex,
@@ -16,15 +18,19 @@ import {
   getMessageBody,
   getMessageByUid,
   getMessageRow,
+  indexMessage,
   listMailboxRows,
   recomputeThread,
   replaceMailboxes,
   updateMessageFlags,
+  updateMessageSnippet,
   type AccountRow,
+  type MessageRow,
 } from "../db/repo.ts";
 import { getPassword } from "../auth/keychain.ts";
 import {
   fetchAndStoreBody,
+  fetchPreview,
   mailboxRole,
   syncMailbox,
   toMailboxDescriptors,
@@ -104,6 +110,7 @@ export class AccountRuntime {
   private retries = 0;
   private chain: Promise<unknown> = Promise.resolve();
   private initialSyncDone = false;
+  private backgroundSyncStarted = false;
 
   constructor(
     public account: AccountRow,
@@ -140,6 +147,7 @@ export class AccountRuntime {
   private async connect(): Promise<void> {
     if (this.stopped) return;
     this.initialSyncDone = false;
+    this.backgroundSyncStarted = false;
     this.setStatus({
       state: "connecting",
       message: undefined,
@@ -180,7 +188,7 @@ export class AccountRuntime {
       replaceMailboxes(this.account.id, toMailboxDescriptors(list));
 
       this.setStatus({ state: "syncing", progress: "INBOX" });
-      const result = await this.doSync("INBOX");
+      const result = await this.doSync("INBOX", INITIAL_HEADER_LIMIT);
       if (result.added > 0) {
         this.emit({ type: "mail", accountId: this.account.id, added: result.added });
       }
@@ -196,6 +204,8 @@ export class AccountRuntime {
         progress: undefined,
         mode: hasIdle ? "idle" : "polling",
       });
+
+      if (BACKGROUND_SYNC) void this.syncSecondaryFolders();
     } catch (error) {
       const message = errorMessage(error);
       log("imap", `${this.account.email} connect failed: ${message}`);
@@ -351,6 +361,7 @@ export class AccountRuntime {
 
   private async doSync(
     path: string,
+    limit: number,
   ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
     const client = this.requireClient();
     this.setStatus({ state: "syncing", progress: path });
@@ -359,7 +370,7 @@ export class AccountRuntime {
       const result = await syncMailbox(
         { accountId: this.account.id, client, role },
         path,
-        { limit: INITIAL_HEADER_LIMIT },
+        { limit },
       );
       await this.reselectInbox(client);
       this.setStatus({
@@ -376,8 +387,91 @@ export class AccountRuntime {
     }
   }
 
-  syncMailbox(path: string): Promise<{ added: number; scanned: number; limitHit: boolean }> {
-    return this.enqueue(() => this.doSync(path));
+  syncMailbox(
+    path: string,
+    limit: number = INITIAL_HEADER_LIMIT,
+  ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
+    return this.enqueue(() => this.doSync(path, limit));
+  }
+
+  private async syncSecondaryFolders(): Promise<void> {
+    if (this.backgroundSyncStarted || this.stopped) return;
+    this.backgroundSyncStarted = true;
+    try {
+      const roles = new Set(["sent", "drafts", "trash", "archive"]);
+      const boxes = listMailboxRows(this.account.id).filter((box) =>
+        roles.has(box.role),
+      );
+      for (const box of boxes) {
+        if (this.stopped) return;
+        try {
+          await this.syncMailbox(box.path, SECONDARY_HEADER_LIMIT);
+        } catch (error) {
+          log(
+            "imap",
+            `${this.account.email} background sync ${box.path} failed: ${errorMessage(error)}`,
+          );
+        }
+      }
+      if (!this.stopped) {
+        this.emit({ type: "mail", accountId: this.account.id });
+      }
+    } finally {
+      this.backgroundSyncStarted = false;
+    }
+  }
+
+  fillPreviews(
+    messageIds: number[],
+  ): Promise<Array<{ threadId: number; messageId: number; snippet: string }>> {
+    return this.enqueue(async () => {
+      const client = this.requireClient();
+      const rows = messageIds
+        .map((id) => getMessageRow(id))
+        .filter((row): row is MessageRow => Boolean(row) && !row!.snippet);
+      if (!rows.length) return [];
+
+      const groups = new Map<string, MessageRow[]>();
+      for (const row of rows) {
+        const group = groups.get(row.mailbox_path) ?? [];
+        group.push(row);
+        groups.set(row.mailbox_path, group);
+      }
+
+      const results: Array<{ threadId: number; messageId: number; snippet: string }> = [];
+      for (const [path, group] of groups) {
+        if (this.stopped) break;
+        const lock = await client.getMailboxLock(path);
+        try {
+          for (const row of group) {
+            try {
+              const snippet = await fetchPreview(client, row);
+              if (!snippet) continue;
+              updateMessageSnippet(row.id, snippet);
+              indexMessage(row.id);
+              results.push({
+                threadId: row.thread_id,
+                messageId: row.id,
+                snippet,
+              });
+            } catch (error) {
+              log(
+                "imap",
+                `${this.account.email} preview ${row.id} failed: ${errorMessage(error)}`,
+              );
+            }
+          }
+        } finally {
+          lock.release();
+        }
+        if (path.toUpperCase() !== "INBOX") await this.reselectInbox(client);
+      }
+
+      for (const threadId of new Set(results.map((item) => item.threadId))) {
+        recomputeThread(threadId);
+      }
+      return results;
+    });
   }
 
   loadBody(messageId: number): Promise<{ html: string | null; text: string | null }> {
@@ -497,6 +591,10 @@ export class AccountManager {
 
   syncMailbox(accountId: string, path: string): Promise<unknown> {
     return this.requireRuntime(accountId).syncMailbox(path);
+  }
+
+  fillPreviews(accountId: string, messageIds: number[]) {
+    return this.requireRuntime(accountId).fillPreviews(messageIds);
   }
 
   loadBody(accountId: string, messageId: number) {

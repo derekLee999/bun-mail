@@ -20,6 +20,7 @@ interface SidebarProps {
   onAddAccount: () => void;
   onReconnect: (account: Account) => void;
   onRemove: (account: Account) => void;
+  onReauth: (account: Account) => void;
 }
 
 const ROLE_ORDER: MailboxRole[] = [
@@ -68,6 +69,7 @@ export default function Sidebar({
   onAddAccount,
   onReconnect,
   onRemove,
+  onReauth,
 }: SidebarProps) {
   const unifiedUnread = mailboxes
     .filter((box) => box.role === "inbox")
@@ -211,7 +213,14 @@ export default function Sidebar({
               </div>
 
               {account.status.state === "error" || account.status.state === "auth" ? (
-                <div className="account-error">{account.status.message || "连接失败"}</div>
+                <div className="account-error">
+                  <span>{account.status.message || "连接失败"}</span>
+                  {account.status.state === "auth" && (
+                    <button className="reauth-inline" onClick={() => onReauth(account)}>
+                      更新授权码
+                    </button>
+                  )}
+                </div>
               ) : null}
 
               {accountUnread > 0 ? <span className="sr-only">{accountUnread} 封未读</span> : null}

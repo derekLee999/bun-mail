@@ -140,6 +140,7 @@ export function startServer(manager: AccountManager): ServerHandle {
       hasDraft: Boolean(row.has_draft),
       isTrash: Boolean(row.is_trash),
       isSpam: Boolean(row.is_spam),
+      latestMessageId: row.latest_message_id ?? null,
     };
   }
 
@@ -358,6 +359,51 @@ export function startServer(manager: AccountManager): ServerHandle {
         const messages = listMessagesByThread(threadId).map(messageView);
         const detail: ThreadDetail = { thread: threadView(thread), messages };
         return json(detail, 200, cors);
+      }
+
+      // ---------------------------------------------------------- previews
+      if (pathname === "/api/previews" && method === "POST") {
+        const body = (await request.json()) as { threadIds?: number[] };
+        const requested = Array.isArray(body.threadIds) ? body.threadIds : [];
+        const ids = [...new Set(requested.filter((id) => Number.isFinite(id)))].slice(0, 80);
+        const updates: Record<number, string> = {};
+        const byAccount = new Map<
+          string,
+          Array<{ threadId: number; messageId: number }>
+        >();
+
+        for (const threadId of ids) {
+          const thread = getThreadRow(threadId);
+          if (!thread) continue;
+          const messages = listMessagesByThread(threadId);
+          const latestWithoutPreview = [...messages]
+            .reverse()
+            .find((message) => !message.snippet);
+          if (!latestWithoutPreview) continue;
+          const items = byAccount.get(thread.account_id) ?? [];
+          items.push({ threadId, messageId: latestWithoutPreview.id });
+          byAccount.set(thread.account_id, items);
+        }
+
+        for (const [accountId, items] of byAccount) {
+          try {
+            const results = await manager.fillPreviews(
+              accountId,
+              items.map((item) => item.messageId),
+            );
+            const threadByMessage = new Map(
+              items.map((item) => [item.messageId, item.threadId]),
+            );
+            for (const result of results) {
+              const threadId = threadByMessage.get(result.messageId);
+              if (threadId) updates[threadId] = result.snippet;
+            }
+          } catch (error) {
+            log("api", `preview fetch failed: ${errorMessage(error)}`);
+          }
+        }
+
+        return json({ updates }, 200, cors);
       }
 
       // ---------------------------------------------------------- messages

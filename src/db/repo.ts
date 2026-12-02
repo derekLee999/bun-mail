@@ -55,6 +55,7 @@ export interface ThreadRow {
 export interface ThreadWithAccount extends ThreadRow {
   account_email: string;
   account_color: string;
+  latest_message_id: number | null;
 }
 
 export interface MessageRow {
@@ -445,7 +446,10 @@ export function listThreadRows(query: ThreadQuery & { limit: number; offset: num
 
   const rows = db
     .query(
-      `SELECT t.*, a.email AS account_email, a.color AS account_color
+      `SELECT t.*, a.email AS account_email, a.color AS account_color,
+              (SELECT m.id FROM message m
+               WHERE m.thread_id = t.id
+               ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS latest_message_id
        FROM thread t JOIN account a ON a.id = t.account_id
        ${whereSql}
        ORDER BY t.last_date DESC
