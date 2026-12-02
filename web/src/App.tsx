@@ -93,13 +93,15 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const refreshAccounts = useCallback(async () => {
+  const refreshAccounts = useCallback(async (): Promise<boolean> => {
     try {
       const list = await api.accounts();
       setAccounts(list);
       setBackendError(null);
+      return true;
     } catch (error) {
       setBackendError(error instanceof Error ? error.message : String(error));
+      return false;
     }
   }, []);
 
@@ -383,10 +385,34 @@ export default function App() {
   );
 
   // initial load
+  // The debug shell starts the Bun sidecar next to the webview, so the first
+  // API calls can race the backend. Retry until it is reachable instead of
+  // leaving the empty "无法连接本地服务" state on screen.
   useEffect(() => {
-    void refreshAccounts();
-    void refreshMailboxes();
-  }, [refreshAccounts, refreshMailboxes]);
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const boot = async () => {
+      const ready = await refreshAccounts();
+      if (cancelled) return;
+      if (!ready) {
+        if (attempt < 60) {
+          attempt += 1;
+          timer = setTimeout(() => void boot(), 500);
+        }
+        return;
+      }
+      void refreshMailboxes();
+      void refreshThreads(false);
+    };
+
+    void boot();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [refreshAccounts, refreshMailboxes, refreshThreads]);
 
   // lazily sync non-INBOX folders the first time they are opened
   useEffect(() => {
@@ -513,6 +539,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <Sidebar
         accounts={accounts}
         mailboxes={mailboxes}

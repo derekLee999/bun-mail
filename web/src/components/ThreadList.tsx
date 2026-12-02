@@ -1,6 +1,7 @@
 import type { ThreadSummary } from "@shared/types";
 import { listDate, participantsLabel } from "../lib/format.ts";
 import { InboxIcon, PaperclipIcon, StarIcon } from "./Icons.tsx";
+import Avatar from "./Avatar.tsx";
 
 interface ThreadListProps {
   threads: ThreadSummary[];
@@ -47,28 +48,30 @@ export default function ThreadList({
           }`}
           onClick={() => onSelect(thread.id)}
         >
-          <span className="thread-accent" style={{ background: thread.accountColor }} />
+          <span className="thread-avatar">
+            <Avatar person={thread.participants[0]} size={38} />
+            {thread.hasUnread && <span className="thread-unread" />}
+          </span>
           <div className="thread-body">
             <div className="thread-top">
               <span className="thread-people">
                 {participantsLabel(thread.participants, 3)}
               </span>
+              <span className="thread-flags">
+                {thread.hasStarred && <StarIcon size={13} filled className="star" />}
+                {thread.hasAttachment && <PaperclipIcon size={13} />}
+              </span>
               <span className="thread-date">{listDate(thread.lastDate)}</span>
             </div>
-            <div className="thread-subject-line">
+            <div className="thread-line">
               <span className="thread-subject">{thread.subject}</span>
               {thread.messageCount > 1 && (
                 <span className="thread-count">{thread.messageCount}</span>
               )}
+              <span className="thread-preview">
+                {thread.snippet || (showAccount ? thread.accountEmail : "")}
+              </span>
             </div>
-            <div className="thread-preview">
-              {thread.snippet || (showAccount ? thread.accountEmail : "暂无正文预览")}
-            </div>
-          </div>
-          <div className="thread-flags">
-            {thread.hasStarred && <StarIcon size={14} filled className="star" />}
-            {thread.hasAttachment && <PaperclipIcon size={14} />}
-            {thread.hasUnread && <span className="unread-dot" />}
           </div>
         </button>
       ))}

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import DOMPurify from "dompurify";
 import type { MessageBody, MessageDetail, ThreadDetail } from "@shared/types";
 import { API_BASE } from "../api.ts";
-import { fullDate, initialsFor, personLabel } from "../lib/format.ts";
+import { fullDate, personLabel } from "../lib/format.ts";
+import Avatar from "./Avatar.tsx";
 import {
   DownloadIcon,
   ImageIcon,
@@ -25,12 +26,6 @@ interface ReaderProps {
   onEnableImages: (message: MessageDetail) => void;
 }
 
-function avatarColor(seed: string): string {
-  const palette = ["#e5484d", "#f76b15", "#d4a72c", "#30a46c", "#0091ff", "#6e56cf", "#ab4aba"];
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  return palette[hash % palette.length];
-}
 
 function prepareHtml(html: string, showImages: boolean): { html: string; blocked: number } {
   const sanitized = DOMPurify.sanitize(html, {
@@ -46,7 +41,10 @@ function prepareHtml(html: string, showImages: boolean): { html: string; blocked
       if (!showImages) {
         img.setAttribute("data-blocked-src", src);
         img.removeAttribute("src");
-        img.setAttribute("alt", img.getAttribute("alt") || "已阻止的远程图片");
+        img.setAttribute("alt", "");
+        // Avoid leaving an empty broken-image oval in the signature; the
+        // banner above already explains that remote images are blocked.
+        img.style.display = "none";
         blocked += 1;
       } else {
         // Remote images are proxied through the local Bun server: it avoids
@@ -159,12 +157,7 @@ function MessageCard({
   return (
     <article className={`message-card ${message.isUnread ? "unread" : ""}`}>
       <header className="message-head">
-        <div
-          className="avatar"
-          style={{ background: avatarColor(message.from.address || message.from.name || "?") }}
-        >
-          {initialsFor(message.from)}
-        </div>
+        <Avatar person={message.from} size={40} />
         <div className="message-meta">
           <div className="message-from">
             <strong>{personLabel(message.from)}</strong>
