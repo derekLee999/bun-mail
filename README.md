@@ -11,7 +11,7 @@
 ## 当前能力
 
 - 多账号：Gmail（应用专用密码）、QQ 邮箱（授权码）、163 邮箱（授权码）
-- IMAP over TLS；INBOX 启动时同步 + 每 60 秒轮询；其他文件夹首次打开时按需同步
+- IMAP over TLS；INBOX 启动时同步，随后用 **IMAP IDLE** 实时收信；不支持 IDLE 的服务器自动回退轮询；其他文件夹首次打开时按需同步
 - 增量同步：`UIDVALIDITY` / `UIDNEXT` 游标，UID 失效自动重建
 - 本地 SQLite：邮件头、正文、附件、线程、文件夹状态
 - FTS5（trigram）搜索：主题、发件人、收件人、正文，中文可直接搜
@@ -134,23 +134,28 @@ security delete-generic-password -s com.bunmail.desktop -a you@gmail.com
 1. 账号启动：TLS 连接 → `LIST` 文件夹 → `SELECT INBOX` → 记录 `uidValidity/uidNext`；
 2. 首次同步：`UID FETCH 1:*` 拉邮件头（上限 `BUN_MAIL_HEADER_LIMIT`，默认 2000），正文按需 `BODY.PEEK[]`；
 3. 增量：从 `uidNext` 开始拉新邮件头；`UIDVALIDITY` 变化时清空该文件夹并重建；
-4. 轮询：INBOX 每 60 秒；打开其他文件夹时触发一次按需同步；
-5. 正文：打开邮件时拉取完整 MIME，解析 HTML/文本/附件，写入 `message_body` 与 `attachment`；
-6. 线程：`References` / `In-Reply-To` + `message_ref` 映射聚合；
-7. 搜索：正文写入后更新 FTS5 索引。
+4. **IDLE**：连接空闲后自动进入 IDLE；服务器推送 `EXISTS` / `EXPUNGE` / `FLAGS` 时立即做增量同步或本地标志位更新；每 25 分钟重启一次 IDLE，10 分钟做一次兜底轮询；
+5. 其他文件夹：首次打开时触发一次按需同步，随后重新选中 INBOX，保证 IDLE 继续监听新邮件；
+6. 正文：打开邮件时拉取完整 MIME，解析 HTML/文本/附件，写入 `message_body` 与 `attachment`；
+7. 线程：`References` / `In-Reply-To` + `message_ref` 映射聚合；
+8. 搜索：正文写入后更新 FTS5 索引。
 
 端口/参数可用环境变量覆盖：
 
 ```bash
 BUN_MAIL_PORT=43117
 BUN_MAIL_DATA_DIR="$HOME/Library/Application Support/BunMail"
-BUN_MAIL_POLL_MS=60000
+BUN_MAIL_IDLE=1                 # 0 = 关闭 IDLE，只用轮询
+BUN_MAIL_IDLE_DELAY_MS=1000     # 连接空闲多久后进入 IDLE
+BUN_MAIL_MAX_IDLE_MS=1500000    # 每 25 分钟重启一次 IDLE
+BUN_MAIL_POLL_MS=600000         # IDLE 开启时的兜底轮询；无 IDLE 时固定 60 秒
 BUN_MAIL_HEADER_LIMIT=2000
 ```
 
 ## 已验证
 
-- `bun test`：15 个测试通过（线程、搜索、MIME、文件夹角色、provider）
+- `bun test`：17 个测试通过（线程、搜索、MIME、文件夹角色、provider、IDLE 参数）
+- GreenMail IMAP IDLE 集成测试：另一个 IMAP 会话 `APPEND` 后 **812 ms** 入库（轮询兜底是 10 分钟）
 - `bunx tsc`（服务端 + 前端）：通过
 - `bun run build`：前端 + 约 86 MB 的 Bun sidecar
 - `bunx tauri build --debug`：`.app` 与 `.dmg` 打包成功，sidecar 位于 `Contents/MacOS/bun-mail-server`
@@ -162,7 +167,7 @@ BUN_MAIL_HEADER_LIMIT=2000
 
 - **发信未实现**：composer 只保存本地草稿，没有 SMTP/Graph/Gmail 发送。
 - **只支持 Gmail / QQ / 163**，无 OAuth2、无自定义 IMAP。
-- **INBOX 用 60 秒轮询**，还没接 IMAP IDLE。
+- IDLE 依赖服务器支持；不支持 IDLE 的服务器会回退到轮询（约 60 秒）。
 - 非 INBOX 文件夹首次打开才同步，不做后台全量同步。
 - 已读/星标只对“新拉取的邮件”回写服务器状态；历史邮件的服务器端变更不会自动对账。
 - 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
@@ -177,6 +182,16 @@ BUN_MAIL_HEADER_LIMIT=2000
 4. 桌面通知、归档、稍后处理、标签
 5. SMTP 发信 + 服务端草稿
 6. 签名、公证、CSP、自动更新
+
+## IDLE 冒烟测试（可选）
+
+需要 Java 和 GreenMail：
+
+```bash
+java -Dgreenmail.setup.test.all -Dgreenmail.users=test:test@localhost \
+  -Dgreenmail.hostname=127.0.0.1 -jar greenmail-standalone.jar
+BUN_MAIL_IDLE=1 bun run scripts/idle-smoke.ts
+```
 
 ## 故障排查
 

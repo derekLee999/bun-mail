@@ -25,6 +25,8 @@ export interface SyncStatus {
   message?: string;
   lastSyncedAt?: string;
   progress?: string;
+  /** How new mail is detected: IMAP IDLE or periodic polling. */
+  mode?: "idle" | "polling";
 }
 
 export interface Account {

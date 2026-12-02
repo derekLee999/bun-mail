@@ -1,11 +1,20 @@
 import { ImapFlow } from "imapflow";
+import type { ImapFlowOptions } from "imapflow";
 import type { ProviderId, SyncStatus } from "../../shared/types.ts";
-import { APP_VERSION, INITIAL_HEADER_LIMIT, POLL_INTERVAL_MS } from "../config.ts";
+import {
+  APP_VERSION,
+  IDLE_DELAY_MS,
+  IDLE_ENABLED,
+  INITIAL_HEADER_LIMIT,
+  MAX_IDLE_MS,
+  POLL_INTERVAL_MS,
+} from "../config.ts";
 import {
   deleteFromIndex,
   deleteMessageRow,
   getMailboxState,
   getMessageBody,
+  getMessageByUid,
   getMessageRow,
   listMailboxRows,
   recomputeThread,
@@ -30,7 +39,12 @@ export interface FlagPatch {
   isStarred?: boolean;
 }
 
-function imapOptions(email: string, password: string, provider: ProviderId) {
+export function imapOptions(
+  email: string,
+  password: string,
+  provider: ProviderId,
+  override?: Partial<ImapFlowOptions>,
+) {
   const preset = providerPreset(provider);
   return {
     host: preset.host,
@@ -46,6 +60,14 @@ function imapOptions(email: string, password: string, provider: ProviderId) {
     tls: { rejectUnauthorized: true },
     socketTimeout: 120_000,
     greetingTimeout: 20_000,
+    // imapflow runs IDLE whenever the connection is free. New-mail and flag
+    // events below then trigger an immediate incremental sync, so polling is
+    // only a safety net.
+    disableAutoIdle: !IDLE_ENABLED,
+    autoIdleDelay: IDLE_DELAY_MS,
+    maxIdleTime: MAX_IDLE_MS,
+    missingIdleCommand: "NOOP" as const,
+    ...override,
   };
 }
 
@@ -78,12 +100,16 @@ export class AccountRuntime {
   private stopped = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private retries = 0;
   private chain: Promise<unknown> = Promise.resolve();
+  private initialSyncDone = false;
 
   constructor(
     public account: AccountRow,
     private emit: EventSink,
+    private connectionOverride?: Partial<ImapFlowOptions>,
+    private passwordOverride?: string,
   ) {}
 
   start(): void {
@@ -95,12 +121,15 @@ export class AccountRuntime {
     this.stopped = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.idleSyncTimer) clearTimeout(this.idleSyncTimer);
     this.pollTimer = null;
     this.retryTimer = null;
+    this.idleSyncTimer = null;
+    this.initialSyncDone = false;
     const client = this.client;
     this.client = null;
     void client?.logout().catch(() => {});
-    this.setStatus({ state: "offline" });
+    this.setStatus({ state: "offline", message: undefined, mode: undefined });
   }
 
   private setStatus(patch: Partial<SyncStatus>): void {
@@ -110,12 +139,23 @@ export class AccountRuntime {
 
   private async connect(): Promise<void> {
     if (this.stopped) return;
-    this.setStatus({ state: "connecting", message: undefined, progress: undefined });
+    this.initialSyncDone = false;
+    this.setStatus({
+      state: "connecting",
+      message: undefined,
+      progress: undefined,
+      mode: undefined,
+    });
 
     try {
-      const password = await getPassword(this.account.email);
+      const password = this.passwordOverride ?? (await getPassword(this.account.email));
       const client = new ImapFlow(
-        imapOptions(this.account.email, password, this.account.provider as ProviderId),
+        imapOptions(
+          this.account.email,
+          password,
+          this.account.provider as ProviderId,
+          this.connectionOverride,
+        ),
       );
       this.client = client;
 
@@ -145,12 +185,17 @@ export class AccountRuntime {
         this.emit({ type: "mail", accountId: this.account.id, added: result.added });
       }
 
+      this.initialSyncDone = true;
+      this.attachWatchers(client);
+
+      const hasIdle = IDLE_ENABLED && client.capabilities.has("IDLE");
+      this.startPolling(hasIdle);
       this.setStatus({
         state: "idle",
         lastSyncedAt: new Date().toISOString(),
         progress: undefined,
+        mode: hasIdle ? "idle" : "polling",
       });
-      this.startPolling();
     } catch (error) {
       const message = errorMessage(error);
       log("imap", `${this.account.email} connect failed: ${message}`);
@@ -178,13 +223,95 @@ export class AccountRuntime {
     }, delay);
   }
 
-  private startPolling(): void {
+  private startPolling(hasIdle: boolean): void {
     this.stopPolling();
+    const interval = hasIdle ? POLL_INTERVAL_MS : 60_000;
     this.pollTimer = setInterval(() => {
       void this.syncMailbox("INBOX").catch((error) => {
         log("imap", `${this.account.email} poll failed: ${errorMessage(error)}`);
       });
-    }, POLL_INTERVAL_MS);
+    }, interval);
+  }
+
+  private attachWatchers(client: ImapFlow): void {
+    client.on("exists", (data: { path: string; count: number; prevCount: number }) => {
+      if (!this.initialSyncDone || this.stopped) return;
+      if (data.path.toUpperCase() !== "INBOX") return;
+      // A new message usually arrives right before IDLE is re-entered; a
+      // short debounce collapses the burst into one incremental fetch.
+      this.scheduleIdleSync(data.count > data.prevCount ? 300 : 100);
+    });
+
+    client.on("expunge", (data: { path: string; uid?: number }) => {
+      if (!this.initialSyncDone || this.stopped) return;
+      this.handleExpunge(client, data);
+    });
+
+    client.on(
+      "flags",
+      (data: { path: string; uid?: number; flags?: Set<string> }) => {
+        if (!this.initialSyncDone || this.stopped) return;
+        this.handleFlags(client, data);
+      },
+    );
+  }
+
+  private scheduleIdleSync(delayMs: number, path = "INBOX"): void {
+    if (this.idleSyncTimer) clearTimeout(this.idleSyncTimer);
+    this.idleSyncTimer = setTimeout(() => {
+      this.idleSyncTimer = null;
+      void this.syncMailbox(path).catch((error) => {
+        log("imap", `${this.account.email} idle sync failed: ${errorMessage(error)}`);
+      });
+    }, delayMs);
+  }
+
+  private handleExpunge(
+    client: ImapFlow,
+    data: { path: string; uid?: number },
+  ): void {
+    const mailbox = client.mailbox;
+    if (!mailbox || mailbox.path !== data.path) return;
+    if (typeof data.uid === "number") {
+      const row = getMessageByUid(
+        this.account.id,
+        data.path,
+        Number(mailbox.uidValidity),
+        data.uid,
+      );
+      if (row) {
+        deleteMessageRow(row.id);
+        deleteFromIndex(row.id);
+        recomputeThread(row.thread_id);
+        this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+        return;
+      }
+    }
+    this.scheduleIdleSync(150, data.path);
+  }
+
+  private handleFlags(
+    client: ImapFlow,
+    data: { path: string; uid?: number; flags?: Set<string> },
+  ): void {
+    const mailbox = client.mailbox;
+    if (!mailbox || mailbox.path !== data.path) return;
+    if (typeof data.uid !== "number" || !data.flags) return;
+    const row = getMessageByUid(
+      this.account.id,
+      data.path,
+      Number(mailbox.uidValidity),
+      data.uid,
+    );
+    if (!row) return;
+    const isUnread = !data.flags.has("\\Seen");
+    const isStarred = data.flags.has("\\Flagged");
+    if (Boolean(row.is_unread) === isUnread && Boolean(row.is_starred) === isStarred) {
+      return;
+    }
+    updateMessageFlags(row.id, { isUnread, isStarred });
+    recomputeThread(row.thread_id);
+    this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
   }
 
   private stopPolling(): void {
@@ -199,6 +326,20 @@ export class AccountRuntime {
       () => undefined,
     );
     return run;
+  }
+
+  /**
+   * Keep INBOX selected after touching another folder, otherwise auto-IDLE
+   * would watch that folder and new INBOX mail would wait for the poll.
+   */
+  private async reselectInbox(client: ImapFlow): Promise<void> {
+    try {
+      if (!client.mailbox || client.mailbox.path.toUpperCase() !== "INBOX") {
+        await client.mailboxOpen("INBOX");
+      }
+    } catch (error) {
+      log("imap", `${this.account.email} reselect INBOX failed: ${errorMessage(error)}`);
+    }
   }
 
   private requireClient(): ImapFlow {
@@ -220,6 +361,7 @@ export class AccountRuntime {
         path,
         { limit: INITIAL_HEADER_LIMIT },
       );
+      await this.reselectInbox(client);
       this.setStatus({
         state: "idle",
         lastSyncedAt: new Date().toISOString(),
@@ -248,11 +390,14 @@ export class AccountRuntime {
       }
       const client = this.requireClient();
       const lock = await client.getMailboxLock(row.mailbox_path);
+      let body: { html: string | null; text: string | null };
       try {
-        return await fetchAndStoreBody(this.account.id, client, row);
+        body = await fetchAndStoreBody(this.account.id, client, row);
       } finally {
         lock.release();
       }
+      await this.reselectInbox(client);
+      return body;
     });
   }
 
@@ -280,6 +425,7 @@ export class AccountRuntime {
       } finally {
         lock.release();
       }
+      await this.reselectInbox(client);
       updateMessageFlags(row.id, flags);
       recomputeThread(row.thread_id);
       this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
@@ -302,6 +448,7 @@ export class AccountRuntime {
       } finally {
         lock.release();
       }
+      await this.reselectInbox(client);
       deleteMessageRow(row.id);
       deleteFromIndex(row.id);
       recomputeThread(row.thread_id);

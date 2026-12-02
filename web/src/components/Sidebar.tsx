@@ -142,7 +142,16 @@ export default function Sidebar({
                 </div>
                 <span
                   className={`status-dot status-${account.status.state}`}
-                  title={account.status.message || STATUS_LABEL[account.status.state]}
+                  title={[
+                    account.status.message || STATUS_LABEL[account.status.state],
+                    account.status.mode === "idle"
+                      ? "IMAP IDLE 实时"
+                      : account.status.mode === "polling"
+                        ? "轮询"
+                        : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 />
                 <div className="account-actions" onClick={(event) => event.stopPropagation()}>
                   <button
