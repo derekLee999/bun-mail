@@ -2475,3 +2475,8 @@ select {
     grid-template-columns: 210px minmax(0, 1fr);
   }
 }
+
+/* Unread rows use the accent color for their date, matching the unread dot. */
+.thread-row.unread .thread-date {
+  color: var(--accent);
+}
