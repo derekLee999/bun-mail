@@ -1,4 +1,6 @@
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { join, resolve } from "node:path";
 import type {
   Account,
@@ -361,6 +363,27 @@ export function startServer(manager: AccountManager): ServerHandle {
         return json(detail, 200, cors);
       }
 
+      // ------------------------------------------------------------ images
+      if (pathname === "/api/image" && method === "GET") {
+        const rawUrl = url.searchParams.get("url") ?? "";
+        if (!rawUrl || rawUrl.length > 4096) {
+          return fail("缺少图片地址", 400, cors);
+        }
+        try {
+          const image = await loadRemoteImage(rawUrl);
+          return new Response(image.data, {
+            headers: {
+              ...cors,
+              "content-type": image.type,
+              "cache-control": "private, max-age=86400",
+            },
+          });
+        } catch (error) {
+          log("api", `image proxy failed: ${errorMessage(error)}`);
+          return fail("图片加载失败", 502, cors);
+        }
+      }
+
       // ---------------------------------------------------------- previews
       if (pathname === "/api/previews" && method === "POST") {
         const body = (await request.json()) as { threadIds?: number[] };
@@ -563,6 +586,111 @@ function sseResponse(
       connection: "keep-alive",
     },
   });
+}
+
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const IMAGE_CACHE_LIMIT = 60;
+const imageCache = new Map<string, { data: Uint8Array; type: string }>();
+
+function isPrivateAddress(address: string): boolean {
+  const version = isIP(address);
+  if (version === 4) {
+    const [a, b] = address.split(".").map(Number);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  if (version === 6) {
+    const value = address.toLowerCase();
+    return (
+      value === "::" ||
+      value === "::1" ||
+      value.startsWith("fc") ||
+      value.startsWith("fd") ||
+      value.startsWith("fe80") ||
+      value.startsWith("::ffff:")
+    );
+  }
+  return true;
+}
+
+async function assertPublicHost(hostname: string): Promise<void> {
+  const host = hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    throw new Error("blocked host");
+  }
+  const records = await lookup(host, { all: true });
+  if (!records.length || records.some((record) => isPrivateAddress(record.address))) {
+    throw new Error("blocked address");
+  }
+}
+
+async function loadRemoteImage(
+  rawUrl: string,
+  redirects = 0,
+): Promise<{ data: Uint8Array; type: string }> {
+  const cached = imageCache.get(rawUrl);
+  if (cached) return cached;
+
+  const target = new URL(rawUrl);
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new Error("unsupported protocol");
+  }
+  await assertPublicHost(target.hostname);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  let response: Response;
+  try {
+    response = await fetch(target, {
+      redirect: "manual",
+      signal: controller.signal,
+      headers: {
+        accept: "image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp",
+        "user-agent": "BunMail/0.1 (+local image proxy)",
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    const location = response.headers.get("location");
+    if (!location || redirects >= 3) throw new Error("too many redirects");
+    return loadRemoteImage(new URL(location, target).toString(), redirects + 1);
+  }
+
+  if (!response.ok) throw new Error(`upstream ${response.status}`);
+  const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (!/^image\/(png|jpeg|webp|gif|avif|bmp)$/.test(type)) {
+    throw new Error(`unsupported content type ${type}`);
+  }
+  const length = Number(response.headers.get("content-length") ?? 0);
+  if (length > MAX_IMAGE_BYTES) throw new Error("image too large");
+
+  const data = new Uint8Array(await response.arrayBuffer());
+  if (data.byteLength > MAX_IMAGE_BYTES) throw new Error("image too large");
+
+  const result = { data, type };
+  imageCache.set(rawUrl, result);
+  if (imageCache.size > IMAGE_CACHE_LIMIT) {
+    const oldest = imageCache.keys().next().value;
+    if (oldest) imageCache.delete(oldest);
+  }
+  return result;
 }
 
 function safeJson(value: string): Array<{ name?: string; address: string }> {

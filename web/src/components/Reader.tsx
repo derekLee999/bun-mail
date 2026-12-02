@@ -41,11 +41,21 @@ function prepareHtml(html: string, showImages: boolean): { html: string; blocked
   let blocked = 0;
   doc.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") ?? "";
-    if (!showImages && /^https?:/i.test(src)) {
-      img.setAttribute("data-blocked-src", src);
-      img.removeAttribute("src");
-      img.setAttribute("alt", img.getAttribute("alt") || "已阻止的远程图片");
-      blocked += 1;
+    if (/^https?:/i.test(src)) {
+      if (!showImages) {
+        img.setAttribute("data-blocked-src", src);
+        img.removeAttribute("src");
+        img.setAttribute("alt", img.getAttribute("alt") || "已阻止的远程图片");
+        blocked += 1;
+      } else {
+        // Remote images are proxied through the local Bun server: it avoids
+        // Tauri/WKWebView ATS blocking plain-http images and strips cookies
+        // and referrer from the request.
+        img.setAttribute(
+          "src",
+          `${API_BASE}/api/image?url=${encodeURIComponent(src)}`,
+        );
+      }
     }
     img.setAttribute("loading", "lazy");
   });
