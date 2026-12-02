@@ -49,7 +49,7 @@ export default function ThreadList({
           onClick={() => onSelect(thread.id)}
         >
           <span className="thread-avatar">
-            <Avatar person={thread.participants[0]} size={38} />
+            <Avatar person={thread.participants[0]} size={34} />
             {thread.hasUnread && <span className="thread-unread" />}
           </span>
           <div className="thread-body">

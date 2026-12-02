@@ -157,7 +157,7 @@ function MessageCard({
   return (
     <article className={`message-card ${message.isUnread ? "unread" : ""}`}>
       <header className="message-head">
-        <Avatar person={message.from} size={40} />
+        <Avatar person={message.from} size={36} />
         <div className="message-meta">
           <div className="message-from">
             <strong>{personLabel(message.from)}</strong>
