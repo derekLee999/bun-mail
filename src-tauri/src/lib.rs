@@ -1,6 +1,6 @@
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 struct Sidecar(Mutex<Option<Child>>);
 
@@ -46,6 +46,17 @@ fn spawn_server() -> std::io::Result<Child> {
 
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // macOS convention: the red button closes the window, the
+                    // app (and its mail sync sidecar) keeps running. Cmd+Q or
+                    // the app menu still quits for real.
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             match spawn_server() {
                 Ok(child) => {
@@ -60,8 +71,19 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+        .run(|app_handle, event| match event {
+            RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+            RunEvent::Exit | RunEvent::ExitRequested { .. } => {
                 if let Some(state) = app_handle.try_state::<Sidecar>() {
                     if let Ok(mut guard) = state.0.lock() {
                         if let Some(mut child) = guard.take() {
@@ -71,5 +93,6 @@ pub fn run() {
                     }
                 }
             }
+            _ => {}
         });
 }

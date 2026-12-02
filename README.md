@@ -158,7 +158,7 @@ BUN_MAIL_SECONDARY_LIMIT=300     # 每个后台文件夹同步最近多少封
 
 ## 已验证
 
-- `bun test`：22 个测试通过（线程、搜索、MIME、预览提取、文件夹角色、provider、IDLE 参数）
+- `bun test`：23 个测试通过（线程、搜索、MIME、预览提取、图片偏好、文件夹角色、provider、IDLE 参数）
 - GreenMail IMAP IDLE 集成测试：另一个 IMAP 会话 `APPEND` 后 **810 ms** 入库（轮询兜底是 10 分钟）
 - GreenMail 预览/后台同步测试：纯文本、multipart/alternative、Sent 后台同步均通过
 - `bunx tsc`（服务端 + 前端）：通过
@@ -178,6 +178,7 @@ BUN_MAIL_SECONDARY_LIMIT=300     # 每个后台文件夹同步最近多少封
 - 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
 - 列表预览是启发式解析 `BODY[1]`；极端 MIME 结构可能没有预览，需要时可以改用 BODYSTRUCTURE 精确定位文本 part。
 - 远程图片代理只允许 http/https、单张 4 MB 以内，并拒绝内网/回环地址；`cid:` 内嵌图片暂未映射到本地附件。
+- 「显示图片」按单封邮件记忆；不会自动对同一发件人的其他邮件放行。
 - 后台只同步各文件夹最近 300 封，更早的邮件在打开文件夹时按需同步。
 - 无签名/公证配置、无 CSP（`tauri.conf.json` 中 `csp: null`），发布前需要补。
 - 数据库和附件未加密（依赖 FileVault）；不要在没有磁盘加密的机器上存敏感邮件。

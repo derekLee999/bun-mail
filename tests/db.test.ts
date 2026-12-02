@@ -194,3 +194,31 @@ describe("drafts", () => {
     expect(drafts[0].subject).toBe("草稿");
   });
 });
+describe("message preferences", () => {
+  test("persists the show-images flag per message", () => {
+    const id = ingestMessage({
+      accountId,
+      mailboxPath: "INBOX",
+      role: "inbox",
+      uidValidity: 11,
+      msg: {
+        uid: 9001,
+        size: 100,
+        flags: new Set(),
+        internalDate: new Date("2026-03-01T00:00:00Z"),
+        envelope: {
+          subject: "带远程图片的邮件",
+          messageId: "<images@example.com>",
+          from: [{ name: "Sender", address: "sender@example.com" }],
+          to: [{ address: "me@example.com" }],
+        },
+      },
+    });
+
+    expect(repo.getMessageRow(id)?.show_images).toBe(0);
+    repo.setMessageShowImages(id, true);
+    expect(repo.getMessageRow(id)?.show_images).toBe(1);
+    repo.setMessageShowImages(id, false);
+    expect(repo.getMessageRow(id)?.show_images).toBe(0);
+  });
+});

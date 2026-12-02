@@ -115,6 +115,7 @@ export interface MessageDetail {
   isStarred: boolean;
   isDraft: boolean;
   bodyState: number;
+  showImages: boolean;
   body?: MessageBody | null;
   attachments: Attachment[];
 }

@@ -28,6 +28,7 @@ import {
   listThreadRows,
   mailboxCounts,
   saveDraft,
+  setMessageShowImages,
   type AccountRow,
   type MessageRow,
   type ThreadWithAccount,
@@ -172,6 +173,7 @@ export function startServer(manager: AccountManager): ServerHandle {
       isStarred: Boolean(row.is_starred),
       isDraft: Boolean(row.is_draft),
       bodyState: row.body_state,
+      showImages: Boolean(row.show_images),
       body: null,
       attachments: listAttachments(row.id).map((att) => ({
         id: att.id,
@@ -448,6 +450,16 @@ export function startServer(manager: AccountManager): ServerHandle {
         if (!row) return fail("邮件不存在", 404, cors);
         const patch = (await request.json()) as FlagPatch;
         await manager.setFlags(row.account_id, messageId, patch);
+        return json({ ok: true }, 200, cors);
+      }
+
+      const imagesMatch = pathname.match(/^\/api\/messages\/(\d+)\/images$/);
+      if (imagesMatch && method === "POST") {
+        const messageId = Number(imagesMatch[1]);
+        const row = getMessageRow(messageId);
+        if (!row) return fail("邮件不存在", 404, cors);
+        const body = (await request.json()) as { show?: boolean };
+        setMessageShowImages(messageId, Boolean(body.show));
         return json({ ok: true }, 200, cors);
       }
 

@@ -88,6 +88,7 @@ export interface MessageRow {
   is_trash: number;
   is_spam: number;
   body_state: number;
+  show_images: number;
   created_at: string;
 }
 
@@ -648,6 +649,10 @@ export function updateMessageSnippet(id: number, snippet: string): void {
 
 export function updateMessageAttachmentFlag(id: number, has: boolean): void {
   getDb().query("UPDATE message SET has_attachment = ? WHERE id = ?").run(has ? 1 : 0, id);
+}
+
+export function setMessageShowImages(id: number, show: boolean): void {
+  getDb().query("UPDATE message SET show_images = ? WHERE id = ?").run(show ? 1 : 0, id);
 }
 
 export function deleteMessageRow(id: number): void {

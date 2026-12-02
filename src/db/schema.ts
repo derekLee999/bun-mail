@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS message (
   is_trash INTEGER NOT NULL DEFAULT 0,
   is_spam INTEGER NOT NULL DEFAULT 0,
   body_state INTEGER NOT NULL DEFAULT 0,
+  show_images INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   UNIQUE(account_id, mailbox_path, uid_validity, uid)
 );

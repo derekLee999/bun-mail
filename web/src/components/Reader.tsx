@@ -22,6 +22,7 @@ interface ReaderProps {
   onToggleUnread: (message: MessageDetail) => void;
   onDelete: (message: MessageDetail) => void;
   onReply: (message: MessageDetail) => void;
+  onEnableImages: (message: MessageDetail) => void;
 }
 
 function avatarColor(seed: string): string {
@@ -66,8 +67,20 @@ function prepareHtml(html: string, showImages: boolean): { html: string; blocked
   return { html: doc.body.innerHTML, blocked };
 }
 
-function MessageBodyView({ body }: { body: MessageBody | null }) {
-  const [showImages, setShowImages] = useState(false);
+function MessageBodyView({
+  body,
+  initialShowImages,
+  onEnableImages,
+}: {
+  body: MessageBody | null;
+  initialShowImages: boolean;
+  onEnableImages: () => void;
+}) {
+  const [showImages, setShowImages] = useState(initialShowImages);
+
+  useEffect(() => {
+    if (initialShowImages) setShowImages(true);
+  }, [initialShowImages]);
   const prepared = useMemo(
     () => (body?.html ? prepareHtml(body.html, showImages) : null),
     [body?.html, showImages],
@@ -87,7 +100,13 @@ function MessageBodyView({ body }: { body: MessageBody | null }) {
         <div className="images-blocked">
           <ImageIcon size={15} />
           <span>已阻止 {prepared.blocked} 张远程图片</span>
-          <button className="link" onClick={() => setShowImages(true)}>
+          <button
+            className="link"
+            onClick={() => {
+              setShowImages(true);
+              onEnableImages();
+            }}
+          >
             显示图片
           </button>
         </div>
@@ -115,6 +134,7 @@ function MessageCard({
   onToggleUnread,
   onDelete,
   onReply,
+  onEnableImages,
   isLast,
   isFirst,
 }: {
@@ -126,6 +146,7 @@ function MessageCard({
   onToggleUnread: (message: MessageDetail) => void;
   onDelete: (message: MessageDetail) => void;
   onReply: (message: MessageDetail) => void;
+  onEnableImages: (message: MessageDetail) => void;
   isLast: boolean;
   isFirst: boolean;
 }) {
@@ -188,7 +209,11 @@ function MessageCard({
       </header>
 
       {expanded || body ? (
-        <MessageBodyView body={body ?? null} />
+        <MessageBodyView
+          body={body ?? null}
+          initialShowImages={message.showImages}
+          onEnableImages={() => onEnableImages(message)}
+        />
       ) : (
         <button
           className="expand-body"
@@ -243,6 +268,7 @@ export default function Reader({
   onToggleUnread,
   onDelete,
   onReply,
+  onEnableImages,
 }: ReaderProps) {
   if (loading) {
     return (
@@ -312,6 +338,7 @@ export default function Reader({
             onToggleUnread={onToggleUnread}
             onDelete={onDelete}
             onReply={onReply}
+            onEnableImages={onEnableImages}
             isLast={index === messages.length - 1}
             isFirst={index === 0}
           />

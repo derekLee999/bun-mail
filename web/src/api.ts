@@ -95,6 +95,12 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
+  setShowImages: (messageId: number, show: boolean) =>
+    request<{ ok: true }>(`/api/messages/${messageId}/images`, {
+      method: "POST",
+      body: JSON.stringify({ show }),
+    }),
+
   deleteMessage: (messageId: number) =>
     request<{ ok: true }>(`/api/messages/${messageId}/delete`, { method: "POST" }),
 

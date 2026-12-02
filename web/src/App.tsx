@@ -315,6 +315,16 @@ export default function App() {
     [scheduleRefresh, showToast],
   );
 
+  const enableImages = useCallback(
+    (message: MessageDetail) => {
+      updateMessage(message.id, { showImages: true });
+      void api.setShowImages(message.id, true).catch((error) => {
+        showToast(error instanceof Error ? error.message : String(error));
+      });
+    },
+    [showToast, updateMessage],
+  );
+
   const replyTo = useCallback(
     (message: MessageDetail) => {
       const body = bodies[message.id];
@@ -612,6 +622,7 @@ export default function App() {
           onToggleUnread={(message) => void toggleUnread(message)}
           onDelete={(message) => void deleteMessage(message)}
           onReply={replyTo}
+          onEnableImages={enableImages}
         />
       )}
 
