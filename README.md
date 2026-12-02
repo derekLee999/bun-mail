@@ -161,7 +161,7 @@ BUN_MAIL_SECONDARY_LIMIT=300     # 每个后台文件夹同步最近多少封
 
 ## 已验证
 
-- `bun test`：23 个测试通过（线程、搜索、MIME、预览提取、图片偏好、文件夹角色、provider、IDLE 参数）
+- `bun test`：26 个测试通过（线程、搜索、MIME、预览提取、图片偏好、文件夹显示名、文件夹角色、provider、IDLE 参数）
 - GreenMail IMAP IDLE 集成测试：另一个 IMAP 会话 `APPEND` 后 **810 ms** 入库（轮询兜底是 10 分钟）
 - GreenMail 预览/后台同步测试：纯文本、multipart/alternative、Sent 后台同步均通过
 - `bunx tsc`（服务端 + 前端）：通过

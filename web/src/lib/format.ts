@@ -64,11 +64,25 @@ export function participantsLabel(people: Participant[], max = 3): string {
 export function subjectWithPrefix(subject: string): string {
   return subject || "(无主题)";
 }
+const ENGLISH_MAILBOX_NAMES: Record<string, string> = {
+  "sent mail": "已发送",
+  drafts: "草稿箱",
+  spam: "垃圾邮件",
+  trash: "已删除",
+  starred: "星标邮件",
+};
+
 export function mailboxDisplayName(
   mailbox: Pick<Mailbox, "name" | "path" | "role">,
 ): string {
   if (mailbox.role === "inbox" || mailbox.path.toUpperCase() === "INBOX") {
     return "收件箱";
   }
-  return mailbox.name;
+
+  const name = mailbox.name.trim();
+  const byName = ENGLISH_MAILBOX_NAMES[name.toLowerCase()];
+  if (byName) return byName;
+
+  const leaf = mailbox.path.split("/").pop()?.trim() ?? "";
+  return ENGLISH_MAILBOX_NAMES[leaf.toLowerCase()] ?? mailbox.name;
 }
