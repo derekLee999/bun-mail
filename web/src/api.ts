@@ -1,0 +1,140 @@
+import type {
+  Account,
+  CreateAccountInput,
+  Draft,
+  Mailbox,
+  MessageBody,
+  ThreadDetail,
+} from "@shared/types";
+
+function isTauri(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window ||
+      window.location.protocol === "tauri:" ||
+      window.location.hostname === "tauri.localhost")
+  );
+}
+
+export const API_BASE: string =
+  (import.meta.env.VITE_API_BASE as string | undefined) ??
+  (isTauri() ? "http://127.0.0.1:43117" : "");
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "content-type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = { error: text };
+    }
+  }
+  if (!response.ok) {
+    const message =
+      payload && typeof payload === "object" && "error" in payload
+        ? String((payload as { error: unknown }).error)
+        : `请求失败 (${response.status})`;
+    throw new Error(message);
+  }
+  return payload as T;
+}
+
+export const api = {
+  accounts: () => request<Account[]>("/api/accounts"),
+
+  createAccount: (input: CreateAccountInput) =>
+    request<Account>("/api/accounts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  deleteAccount: (id: string) =>
+    request<{ ok: true }>(`/api/accounts/${id}`, { method: "DELETE" }),
+
+  reconnect: (id: string) =>
+    request<{ ok: true }>(`/api/accounts/${id}/reconnect`, { method: "POST" }),
+
+  setPassword: (id: string, password: string) =>
+    request<{ ok: true }>(`/api/accounts/${id}/password`, {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+
+  mailboxes: (accountId?: string) =>
+    request<Mailbox[]>(
+      `/api/mailboxes${accountId ? `?account=${encodeURIComponent(accountId)}` : ""}`,
+    ),
+
+  threads: (params: URLSearchParams) =>
+    request<{ threads: import("@shared/types").ThreadSummary[]; total: number }>(
+      `/api/threads?${params.toString()}`,
+    ),
+
+  thread: (id: number) => request<ThreadDetail>(`/api/threads/${id}`),
+
+  body: (messageId: number) =>
+    request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),
+
+  flags: (messageId: number, patch: { isUnread?: boolean; isStarred?: boolean }) =>
+    request<{ ok: true }>(`/api/messages/${messageId}/flags`, {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+
+  deleteMessage: (messageId: number) =>
+    request<{ ok: true }>(`/api/messages/${messageId}/delete`, { method: "POST" }),
+
+  sync: (accountId: string, mailbox?: string) =>
+    request<{ added: number; scanned: number }>("/api/sync", {
+      method: "POST",
+      body: JSON.stringify({ accountId, mailbox }),
+    }),
+
+  drafts: () => request<Draft[]>("/api/drafts"),
+
+  saveDraft: (draft: {
+    id?: string;
+    accountId?: string | null;
+    to?: string;
+    cc?: string;
+    subject?: string;
+    body?: string;
+  }) =>
+    request<{ ok: true; id: string }>("/api/drafts", {
+      method: "POST",
+      body: JSON.stringify(draft),
+    }),
+};
+
+export interface ServerEvent {
+  type: string;
+  accountId?: string;
+  threadId?: number;
+  added?: number;
+  status?: Account["status"];
+}
+
+export function subscribeEvents(
+  onEvent: (event: ServerEvent) => void,
+  onState?: (state: "open" | "error") => void,
+): () => void {
+  const source = new EventSource(`${API_BASE}/api/events`);
+  source.onopen = () => onState?.("open");
+  source.onerror = () => onState?.("error");
+  source.onmessage = (event) => {
+    try {
+      onEvent(JSON.parse(event.data) as ServerEvent);
+    } catch {
+      // ignore malformed events
+    }
+  };
+  return () => source.close();
+}

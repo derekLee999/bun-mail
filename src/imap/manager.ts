@@ -1,0 +1,370 @@
+import { ImapFlow } from "imapflow";
+import type { ProviderId, SyncStatus } from "../../shared/types.ts";
+import { APP_VERSION, INITIAL_HEADER_LIMIT, POLL_INTERVAL_MS } from "../config.ts";
+import {
+  deleteFromIndex,
+  deleteMessageRow,
+  getMailboxState,
+  getMessageBody,
+  getMessageRow,
+  listMailboxRows,
+  recomputeThread,
+  replaceMailboxes,
+  updateMessageFlags,
+  type AccountRow,
+} from "../db/repo.ts";
+import { getPassword } from "../auth/keychain.ts";
+import {
+  fetchAndStoreBody,
+  mailboxRole,
+  syncMailbox,
+  toMailboxDescriptors,
+} from "./sync.ts";
+import { providerPreset } from "./providers.ts";
+import { errorMessage, log, withTimeout } from "../util.ts";
+
+export type EventSink = (event: Record<string, unknown>) => void;
+
+export interface FlagPatch {
+  isUnread?: boolean;
+  isStarred?: boolean;
+}
+
+function imapOptions(email: string, password: string, provider: ProviderId) {
+  const preset = providerPreset(provider);
+  return {
+    host: preset.host,
+    port: preset.port,
+    secure: preset.secure,
+    auth: { user: email, pass: password },
+    logger: false as const,
+    clientInfo: {
+      name: "Bun Mail",
+      version: APP_VERSION,
+      vendor: "bun-mail",
+    },
+    tls: { rejectUnauthorized: true },
+    socketTimeout: 120_000,
+    greetingTimeout: 20_000,
+  };
+}
+
+export async function testImapConnection(input: {
+  email: string;
+  password: string;
+  provider: ProviderId;
+}): Promise<number> {
+  const client = new ImapFlow(imapOptions(input.email, input.password, input.provider));
+  try {
+    await withTimeout(client.connect(), 20_000, "连接超时，请检查网络或邮箱设置");
+    const list = await client.list();
+    return list.length;
+  } catch (error) {
+    const message = errorMessage(error);
+    const authFailed = Boolean((error as { authenticationFailed?: boolean })?.authenticationFailed);
+    if (authFailed || /auth|login|credential|invalid|password/i.test(message)) {
+      throw new Error("认证失败：请检查邮箱地址，以及应用专用密码/授权码是否有效");
+    }
+    throw error;
+  } finally {
+    await client.logout().catch(() => {});
+  }
+}
+
+export class AccountRuntime {
+  client: ImapFlow | null = null;
+  status: SyncStatus = { state: "connecting" };
+
+  private stopped = false;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retries = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    public account: AccountRow,
+    private emit: EventSink,
+  ) {}
+
+  start(): void {
+    this.stopped = false;
+    void this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.pollTimer = null;
+    this.retryTimer = null;
+    const client = this.client;
+    this.client = null;
+    void client?.logout().catch(() => {});
+    this.setStatus({ state: "offline" });
+  }
+
+  private setStatus(patch: Partial<SyncStatus>): void {
+    this.status = { ...this.status, ...patch };
+    this.emit({ type: "status", accountId: this.account.id, status: this.status });
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped) return;
+    this.setStatus({ state: "connecting", message: undefined, progress: undefined });
+
+    try {
+      const password = await getPassword(this.account.email);
+      const client = new ImapFlow(
+        imapOptions(this.account.email, password, this.account.provider as ProviderId),
+      );
+      this.client = client;
+
+      client.on("error", (error: Error) => {
+        log("imap", `${this.account.email}: ${error.message}`);
+        if (!this.stopped) {
+          this.setStatus({ state: "error", message: error.message });
+        }
+      });
+
+      client.on("close", () => {
+        if (this.stopped) return;
+        this.client = null;
+        this.stopPolling();
+        this.scheduleReconnect();
+      });
+
+      await client.connect();
+      this.retries = 0;
+
+      const list = await client.list();
+      replaceMailboxes(this.account.id, toMailboxDescriptors(list));
+
+      this.setStatus({ state: "syncing", progress: "INBOX" });
+      const result = await this.doSync("INBOX");
+      if (result.added > 0) {
+        this.emit({ type: "mail", accountId: this.account.id, added: result.added });
+      }
+
+      this.setStatus({
+        state: "idle",
+        lastSyncedAt: new Date().toISOString(),
+        progress: undefined,
+      });
+      this.startPolling();
+    } catch (error) {
+      const message = errorMessage(error);
+      log("imap", `${this.account.email} connect failed: ${message}`);
+      const authFailed = Boolean(
+        (error as { authenticationFailed?: boolean })?.authenticationFailed,
+      );
+      this.setStatus({
+        state:
+          authFailed || /auth|login|credential|invalid|password/i.test(message)
+            ? "auth"
+            : "error",
+        message,
+      });
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.retryTimer) return;
+    const delay = Math.min(60_000, 2_000 * 2 ** this.retries) + Math.random() * 500;
+    this.retries += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.connect();
+    }, delay);
+  }
+
+  private startPolling(): void {
+    this.stopPolling();
+    this.pollTimer = setInterval(() => {
+      void this.syncMailbox("INBOX").catch((error) => {
+        log("imap", `${this.account.email} poll failed: ${errorMessage(error)}`);
+      });
+    }, POLL_INTERVAL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(task, task);
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private requireClient(): ImapFlow {
+    if (!this.client) {
+      throw new Error("邮箱连接尚未就绪，请稍后重试或点击重新连接");
+    }
+    return this.client;
+  }
+
+  private async doSync(
+    path: string,
+  ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
+    const client = this.requireClient();
+    this.setStatus({ state: "syncing", progress: path });
+    try {
+      const role = mailboxRole(path);
+      const result = await syncMailbox(
+        { accountId: this.account.id, client, role },
+        path,
+        { limit: INITIAL_HEADER_LIMIT },
+      );
+      this.setStatus({
+        state: "idle",
+        lastSyncedAt: new Date().toISOString(),
+        progress: undefined,
+        message: undefined,
+      });
+      return result;
+    } catch (error) {
+      const message = errorMessage(error);
+      this.setStatus({ state: "error", message });
+      throw error;
+    }
+  }
+
+  syncMailbox(path: string): Promise<{ added: number; scanned: number; limitHit: boolean }> {
+    return this.enqueue(() => this.doSync(path));
+  }
+
+  loadBody(messageId: number): Promise<{ html: string | null; text: string | null }> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) throw new Error("邮件不存在");
+      if (row.body_state === 1) {
+        const cached = getMessageBody(row.id);
+        if (cached) return cached;
+      }
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      try {
+        return await fetchAndStoreBody(this.account.id, client, row);
+      } finally {
+        lock.release();
+      }
+    });
+  }
+
+  setFlags(messageId: number, flags: FlagPatch): Promise<void> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) throw new Error("邮件不存在");
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      try {
+        if (flags.isUnread !== undefined) {
+          if (flags.isUnread) {
+            await client.messageFlagsRemove(row.uid, ["\\Seen"], { uid: true });
+          } else {
+            await client.messageFlagsAdd(row.uid, ["\\Seen"], { uid: true });
+          }
+        }
+        if (flags.isStarred !== undefined) {
+          if (flags.isStarred) {
+            await client.messageFlagsAdd(row.uid, ["\\Flagged"], { uid: true });
+          } else {
+            await client.messageFlagsRemove(row.uid, ["\\Flagged"], { uid: true });
+          }
+        }
+      } finally {
+        lock.release();
+      }
+      updateMessageFlags(row.id, flags);
+      recomputeThread(row.thread_id);
+      this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+    });
+  }
+
+  deleteMessage(messageId: number): Promise<void> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) throw new Error("邮件不存在");
+      const client = this.requireClient();
+      const trash = listMailboxRows(this.account.id).find((box) => box.role === "trash");
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      try {
+        if (trash) {
+          await client.messageMove(row.uid, trash.path, { uid: true });
+        } else {
+          await client.messageDelete(row.uid, { uid: true });
+        }
+      } finally {
+        lock.release();
+      }
+      deleteMessageRow(row.id);
+      deleteFromIndex(row.id);
+      recomputeThread(row.thread_id);
+      this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+    });
+  }
+}
+
+export class AccountManager {
+  private runtimes = new Map<string, AccountRuntime>();
+
+  constructor(private emit: EventSink) {}
+
+  startAll(accounts: AccountRow[]): void {
+    for (const account of accounts) {
+      if (!account.disabled) this.start(account);
+    }
+  }
+
+  start(account: AccountRow): void {
+    this.stop(account.id);
+    const runtime = new AccountRuntime(account, this.emit);
+    this.runtimes.set(account.id, runtime);
+    runtime.start();
+  }
+
+  stop(accountId: string): void {
+    const runtime = this.runtimes.get(accountId);
+    runtime?.stop();
+    this.runtimes.delete(accountId);
+  }
+
+  status(accountId: string): SyncStatus {
+    return this.runtimes.get(accountId)?.status ?? { state: "offline" };
+  }
+
+  isRunning(accountId: string): boolean {
+    return this.runtimes.has(accountId);
+  }
+
+  private requireRuntime(accountId: string): AccountRuntime {
+    const runtime = this.runtimes.get(accountId);
+    if (!runtime) throw new Error("账号未启动，请重新连接");
+    return runtime;
+  }
+
+  syncMailbox(accountId: string, path: string): Promise<unknown> {
+    return this.requireRuntime(accountId).syncMailbox(path);
+  }
+
+  loadBody(accountId: string, messageId: number) {
+    return this.requireRuntime(accountId).loadBody(messageId);
+  }
+
+  setFlags(accountId: string, messageId: number, flags: FlagPatch): Promise<void> {
+    return this.requireRuntime(accountId).setFlags(messageId, flags);
+  }
+
+  deleteMessage(accountId: string, messageId: number): Promise<void> {
+    return this.requireRuntime(accountId).deleteMessage(messageId);
+  }
+
+  async mailboxState(accountId: string, path: string) {
+    return getMailboxState(accountId, path);
+  }
+}

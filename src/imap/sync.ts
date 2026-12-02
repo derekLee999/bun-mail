@@ -1,0 +1,398 @@
+import type { ImapFlow } from "imapflow";
+import type { ListResponse } from "imapflow";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { MailboxRole } from "../../shared/types.ts";
+import { ATTACHMENTS_DIR } from "../config.ts";
+import {
+  addAttachment,
+  addThreadRef,
+  createThread,
+  deleteMessagesForMailbox,
+  findThreadByRef,
+  getMailboxState,
+  getMessageBody,
+  getMessageRow,
+  indexMessage,
+  listAttachments,
+  recomputeThread,
+  saveMessageBody,
+  updateMessageAttachmentFlag,
+  updateMessageSnippet,
+  upsertMailboxState,
+  upsertMessage,
+  type MessageRow,
+} from "../db/repo.ts";
+import { parseMessage } from "../mime/parse.ts";
+import {
+  makeSnippet,
+  parseAddressList,
+  parseReferences,
+  safeFilename,
+  toIso,
+} from "../util.ts";
+
+export interface MailboxDescriptor {
+  path: string;
+  name: string;
+  role: MailboxRole;
+  delimiter: string;
+  specialUse?: string;
+  subscribed: boolean;
+}
+
+const ROLE_BY_SPECIAL_USE: Record<string, MailboxRole> = {
+  "\\inbox": "inbox",
+  "\\sent": "sent",
+  "\\drafts": "drafts",
+  "\\trash": "trash",
+  "\\junk": "spam",
+  "\\spam": "spam",
+  "\\archive": "archive",
+  "\\all": "all",
+  "\\flagged": "custom",
+};
+
+export function mailboxRole(path: string, specialUse?: string): MailboxRole {
+  const su = (specialUse ?? "").toLowerCase();
+  if (su && ROLE_BY_SPECIAL_USE[su]) return ROLE_BY_SPECIAL_USE[su];
+  if (path.toUpperCase() === "INBOX") return "inbox";
+
+  const name = path.toLowerCase();
+  if (/(^|[/.])(sent|sent mail|sent messages|sent items|已发送|已发送邮件)$/.test(name)) return "sent";
+  if (/(^|[/.])(drafts|草稿|草稿箱)$/.test(name)) return "drafts";
+  if (/(^|[/.])(trash|deleted|deleted messages|deleted items|bin|已删除|已删除邮件|废件箱)$/.test(name)) return "trash";
+  if (/(^|[/.])(junk|spam|junk email|垃圾邮件|垃圾箱)$/.test(name)) return "spam";
+  if (/(^|[/.])(archive|archives|归档|归档邮件)$/.test(name)) return "archive";
+  if (/(^|[/.])(all mail|所有邮件)$/.test(name)) return "all";
+  return "custom";
+}
+
+export function toMailboxDescriptors(list: ListResponse[]): MailboxDescriptor[] {
+  return list
+    .filter((item) => !item.flags?.has("\\Noselect") && !item.flags?.has("\\NonExistent"))
+    .map((item) => ({
+      path: item.path,
+      name: item.name || item.path,
+      role: mailboxRole(item.path, item.specialUse),
+      delimiter: item.delimiter || "/",
+      specialUse: item.specialUse,
+      subscribed: item.subscribed !== false,
+    }))
+    .sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.path.localeCompare(b.path));
+}
+
+function roleRank(role: MailboxRole): number {
+  switch (role) {
+    case "inbox":
+      return 0;
+    case "sent":
+      return 1;
+    case "drafts":
+      return 2;
+    case "archive":
+      return 3;
+    case "spam":
+      return 4;
+    case "trash":
+      return 5;
+    case "all":
+      return 6;
+    default:
+      return 10;
+  }
+}
+
+export interface SyncContext {
+  accountId: string;
+  client: ImapFlow;
+  role: MailboxRole;
+}
+
+export interface SyncOptions {
+  limit?: number;
+  onProgress?: (scanned: number) => void;
+}
+
+export interface SyncResult {
+  added: number;
+  scanned: number;
+  uidValidity: number;
+  uidNext: number;
+  limitHit: boolean;
+}
+
+function parseHeaderBlock(buffer?: Buffer): Record<string, string> {
+  if (!buffer) return {};
+  const out: Record<string, string> = {};
+  let current = "";
+  for (const rawLine of buffer.toString("utf8").split(/\r?\n/)) {
+    if (!rawLine) {
+      current = "";
+      continue;
+    }
+    if (/^[ \t]/.test(rawLine) && current) {
+      out[current] = `${out[current]} ${rawLine.trim()}`;
+      continue;
+    }
+    const colon = rawLine.indexOf(":");
+    if (colon <= 0) continue;
+    current = rawLine.slice(0, colon).trim().toLowerCase();
+    out[current] = rawLine.slice(colon + 1).trim();
+  }
+  return out;
+}
+
+function resolveThread(
+  accountId: string,
+  refs: string[],
+  subject: string,
+  snippet: string,
+  date: string,
+): number {
+  let threadId: number | null = null;
+  for (const ref of [...refs].reverse()) {
+    const found = findThreadByRef(accountId, ref);
+    if (found) {
+      threadId = found;
+      break;
+    }
+  }
+  if (!threadId) {
+    threadId = createThread({ accountId, subject, snippet, date });
+  }
+  for (const ref of refs) addThreadRef(accountId, ref, threadId);
+  return threadId;
+}
+
+export interface IngestInput {
+  accountId: string;
+  mailboxPath: string;
+  role: MailboxRole;
+  uidValidity: number;
+  msg: {
+    uid: number;
+    size?: number;
+    flags?: Set<string>;
+    internalDate?: Date | string;
+    envelope?: {
+      date?: Date | string;
+      subject?: string;
+      messageId?: string;
+      inReplyTo?: string;
+      from?: Array<{ name?: string; address?: string }>;
+      to?: Array<{ name?: string; address?: string }>;
+      cc?: Array<{ name?: string; address?: string }>;
+    };
+    headers?: Buffer;
+  };
+}
+
+export function ingestMessage(input: IngestInput): number {
+  const { accountId, mailboxPath, role, uidValidity, msg } = input;
+  const headers = parseHeaderBlock(msg.headers);
+  const envelope = msg.envelope ?? {};
+
+  const messageId =
+    (envelope.messageId ?? headers["message-id"] ?? "").trim() || null;
+  const inReplyTo = (envelope.inReplyTo ?? headers["in-reply-to"] ?? "").trim() || null;
+  const refs = parseReferences(headers["references"], inReplyTo ?? undefined, messageId ?? undefined);
+
+  const subject = (envelope.subject ?? headers.subject ?? "").trim() || "(无主题)";
+  const fromList = parseAddressList(envelope.from ?? headers.from);
+  const from = fromList[0] ?? { address: "unknown", name: undefined };
+  const to = parseAddressList(envelope.to ?? headers.to);
+  const cc = parseAddressList(envelope.cc ?? headers.cc);
+
+  const dateValue = msg.internalDate ?? envelope.date ?? new Date();
+  const dateReceived = toIso(dateValue);
+  const dateSent = envelope.date ? toIso(envelope.date) : null;
+  const flags = msg.flags ?? new Set<string>();
+
+  const threadId = resolveThread(accountId, refs, subject, "", dateReceived);
+
+  const id = upsertMessage({
+    accountId,
+    mailboxPath,
+    role,
+    uid: Number(msg.uid),
+    uidValidity,
+    messageId,
+    inReplyTo,
+    references: refs,
+    threadId,
+    subject,
+    fromName: from.name ?? null,
+    fromAddress: from.address ?? null,
+    to,
+    cc,
+    dateSent,
+    dateReceived,
+    sortDate: dateReceived,
+    snippet: "",
+    size: Number(msg.size ?? 0),
+    hasAttachment: false,
+    isUnread: !flags.has("\\Seen"),
+    isStarred: flags.has("\\Flagged"),
+    isDraft: role === "drafts" || flags.has("\\Draft"),
+    inInbox: role === "inbox",
+    isSent: role === "sent",
+    isTrash: role === "trash",
+    isSpam: role === "spam",
+    bodyState: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  indexMessage(id);
+  recomputeThread(threadId);
+  return id;
+}
+
+export async function syncMailbox(
+  context: SyncContext,
+  path: string,
+  options: SyncOptions = {},
+): Promise<SyncResult> {
+  const { client, accountId, role } = context;
+  const lock = await client.getMailboxLock(path);
+  try {
+    const mailbox = client.mailbox;
+    if (!mailbox) throw new Error(`无法打开邮箱 ${path}`);
+
+    const uidValidity = Number(mailbox.uidValidity);
+    let state = getMailboxState(accountId, path);
+    if (state && Number(state.uid_validity) !== uidValidity) {
+      deleteMessagesForMailbox(accountId, path);
+      state = null;
+    }
+
+    const startUid = state ? Number(state.uid_next) : 0;
+    const empty = mailbox.exists === 0;
+
+    if (empty && !state) {
+      upsertMailboxState({
+        accountId,
+        path,
+        uidValidity,
+        uidNext: Number(mailbox.uidNext),
+        highestModSeq: Number(mailbox.highestModseq ?? 0),
+        existsCount: 0,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      return { added: 0, scanned: 0, uidValidity, uidNext: Number(mailbox.uidNext), limitHit: false };
+    }
+
+    if (!empty && startUid > 0 && startUid >= Number(mailbox.uidNext) && state?.exists_count === mailbox.exists) {
+      upsertMailboxState({
+        accountId,
+        path,
+        uidValidity,
+        uidNext: Number(mailbox.uidNext),
+        highestModSeq: Number(mailbox.highestModseq ?? 0),
+        existsCount: mailbox.exists,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      return { added: 0, scanned: 0, uidValidity, uidNext: Number(mailbox.uidNext), limitHit: false };
+    }
+
+    const range = startUid > 0 ? `${startUid}:*` : "1:*";
+    let scanned = 0;
+    let added = 0;
+    let lastUid = 0;
+    let limitHit = false;
+
+    for await (const msg of client.fetch(
+      range,
+      {
+        uid: true,
+        envelope: true,
+        flags: true,
+        internalDate: true,
+        size: true,
+        headers: ["message-id", "references", "in-reply-to"],
+      },
+      { uid: true },
+    )) {
+      lastUid = Math.max(lastUid, Number(msg.uid));
+      const existed = ingestMessage({
+        accountId,
+        mailboxPath: path,
+        role,
+        uidValidity,
+        msg: msg as never,
+      });
+      void existed;
+      scanned += 1;
+      added += 1;
+      options.onProgress?.(scanned);
+      if (options.limit && scanned >= options.limit) {
+        limitHit = true;
+        break;
+      }
+    }
+
+    const nextUid = limitHit ? lastUid + 1 : Number(mailbox.uidNext);
+    upsertMailboxState({
+      accountId,
+      path,
+      uidValidity,
+      uidNext: nextUid,
+      highestModSeq: Number(mailbox.highestModseq ?? 0),
+      existsCount: mailbox.exists,
+      lastSyncedAt: new Date().toISOString(),
+    });
+
+    return { added, scanned, uidValidity, uidNext: nextUid, limitHit };
+  } finally {
+    lock.release();
+  }
+}
+
+export async function fetchAndStoreBody(
+  accountId: string,
+  client: ImapFlow,
+  row: MessageRow,
+): Promise<{ html: string | null; text: string | null }> {
+  const cached = getMessageBody(row.id);
+  if (cached) return cached;
+
+  const message = await client.fetchOne(row.uid, { source: true }, { uid: true });
+  if (!message || !message.source) {
+    throw new Error("服务器上找不到这封邮件");
+  }
+
+  const parsed = await parseMessage(message.source);
+  saveMessageBody(row.id, {
+    html: parsed.html,
+    text: parsed.text,
+    headers: parsed.headers,
+  });
+  updateMessageSnippet(row.id, makeSnippet(parsed.text, parsed.html));
+
+  if (parsed.attachments.length) {
+    const dir = join(ATTACHMENTS_DIR, accountId, String(row.id));
+    mkdirSync(dir, { recursive: true });
+    const existing = listAttachments(row.id);
+    for (const [index, att] of parsed.attachments.entries()) {
+      if (existing.length > 0) break;
+      const filename = `${index + 1}-${safeFilename(att.filename)}`;
+      const localPath = join(dir, filename);
+      await Bun.write(localPath, att.content);
+      addAttachment({
+        messageId: row.id,
+        partId: String(index + 1),
+        filename: att.filename,
+        mimeType: att.mimeType,
+        size: att.size,
+        contentId: att.contentId ?? null,
+        isInline: att.isInline,
+        localPath,
+      });
+    }
+    updateMessageAttachmentFlag(row.id, true);
+  }
+
+  indexMessage(row.id);
+  recomputeThread(row.thread_id);
+  return { html: parsed.html, text: parsed.text };
+}

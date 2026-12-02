@@ -1,0 +1,35 @@
+{
+  "name": "bun-mail",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local-first, multi-account IMAP mail client built with Bun + Tauri",
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "dev:server": "bun --watch src/main.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "start": "bun run src/main.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:sidecar": "bun run scripts/build-sidecar.ts",
+    "build": "bun run build:web && bun run build:sidecar",
+    "tauri": "tauri",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.0",
+    "imapflow": "^2.12.2",
+    "postal-mime": "^4.2.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/bun": "^1.4.5",
+    "@types/dompurify": "^3.0.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

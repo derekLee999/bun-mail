@@ -1,0 +1,153 @@
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS account (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL,
+  color TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(email)
+);
+
+CREATE TABLE IF NOT EXISTS mailbox (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'custom',
+  delimiter TEXT NOT NULL DEFAULT '/',
+  special_use TEXT,
+  subscribed INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (account_id, path)
+);
+
+CREATE TABLE IF NOT EXISTS mailbox_state (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  uid_validity INTEGER NOT NULL DEFAULT 0,
+  uid_next INTEGER NOT NULL DEFAULT 0,
+  highest_mod_seq INTEGER NOT NULL DEFAULT 0,
+  exists_count INTEGER NOT NULL DEFAULT 0,
+  last_synced_at TEXT,
+  PRIMARY KEY (account_id, path)
+);
+
+CREATE TABLE IF NOT EXISTS thread (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  participants TEXT NOT NULL DEFAULT '[]',
+  last_date TEXT NOT NULL,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  has_unread INTEGER NOT NULL DEFAULT 0,
+  has_starred INTEGER NOT NULL DEFAULT 0,
+  has_attachment INTEGER NOT NULL DEFAULT 0,
+  in_inbox INTEGER NOT NULL DEFAULT 0,
+  has_sent INTEGER NOT NULL DEFAULT 0,
+  has_draft INTEGER NOT NULL DEFAULT 0,
+  is_trash INTEGER NOT NULL DEFAULT 0,
+  is_spam INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS thread_account_date ON thread(account_id, last_date);
+CREATE INDEX IF NOT EXISTS thread_inbox ON thread(account_id, in_inbox, last_date);
+
+CREATE TABLE IF NOT EXISTS message (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  mailbox_path TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'custom',
+  uid INTEGER NOT NULL,
+  uid_validity INTEGER NOT NULL,
+  message_id TEXT,
+  in_reply_to TEXT,
+  references_json TEXT NOT NULL DEFAULT '[]',
+  thread_id INTEGER NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL DEFAULT '',
+  from_name TEXT,
+  from_address TEXT,
+  to_json TEXT NOT NULL DEFAULT '[]',
+  cc_json TEXT NOT NULL DEFAULT '[]',
+  date_sent TEXT,
+  date_received TEXT NOT NULL,
+  sort_date TEXT NOT NULL,
+  snippet TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  has_attachment INTEGER NOT NULL DEFAULT 0,
+  is_unread INTEGER NOT NULL DEFAULT 0,
+  is_starred INTEGER NOT NULL DEFAULT 0,
+  is_draft INTEGER NOT NULL DEFAULT 0,
+  in_inbox INTEGER NOT NULL DEFAULT 0,
+  is_sent INTEGER NOT NULL DEFAULT 0,
+  is_trash INTEGER NOT NULL DEFAULT 0,
+  is_spam INTEGER NOT NULL DEFAULT 0,
+  body_state INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(account_id, mailbox_path, uid_validity, uid)
+);
+
+CREATE INDEX IF NOT EXISTS message_thread ON message(thread_id, sort_date);
+CREATE INDEX IF NOT EXISTS message_account_date ON message(account_id, sort_date);
+CREATE INDEX IF NOT EXISTS message_message_id ON message(account_id, message_id);
+
+CREATE TABLE IF NOT EXISTS message_body (
+  message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+  html TEXT,
+  text TEXT,
+  headers TEXT,
+  fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attachment (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+  part_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  content_id TEXT,
+  is_inline INTEGER NOT NULL DEFAULT 0,
+  local_path TEXT
+);
+
+CREATE INDEX IF NOT EXISTS attachment_message ON attachment(message_id);
+
+CREATE TABLE IF NOT EXISTS message_ref (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL,
+  thread_id INTEGER NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+  PRIMARY KEY (account_id, ref)
+);
+
+CREATE INDEX IF NOT EXISTS message_ref_thread ON message_ref(thread_id);
+
+CREATE TABLE IF NOT EXISTS draft (
+  id TEXT PRIMARY KEY,
+  account_id TEXT,
+  to_json TEXT NOT NULL DEFAULT '[]',
+  cc_json TEXT NOT NULL DEFAULT '[]',
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
+  message_id UNINDEXED,
+  subject,
+  sender,
+  recipients,
+  snippet,
+  body,
+  tokenize = 'trigram'
+);
+`;
+
+export const LATEST_VERSION = 1;

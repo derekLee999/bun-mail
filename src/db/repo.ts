@@ -1,0 +1,839 @@
+import { getDb } from "./index.ts";
+import type { MailboxRole, ThreadQuery } from "../../shared/types.ts";
+import { stripHtml } from "../util.ts";
+
+export interface AccountRow {
+  id: string;
+  email: string;
+  display_name: string;
+  provider: string;
+  color: string;
+  sort_order: number;
+  disabled: number;
+  created_at: string;
+}
+
+export interface MailboxRow {
+  account_id: string;
+  path: string;
+  name: string;
+  role: MailboxRole;
+  delimiter: string;
+  special_use: string | null;
+  subscribed: number;
+}
+
+export interface MailboxStateRow {
+  account_id: string;
+  path: string;
+  uid_validity: number;
+  uid_next: number;
+  highest_mod_seq: number;
+  exists_count: number;
+  last_synced_at: string | null;
+}
+
+export interface ThreadRow {
+  id: number;
+  account_id: string;
+  subject: string;
+  snippet: string;
+  participants: string;
+  last_date: string;
+  message_count: number;
+  has_unread: number;
+  has_starred: number;
+  has_attachment: number;
+  in_inbox: number;
+  has_sent: number;
+  has_draft: number;
+  is_trash: number;
+  is_spam: number;
+  created_at: string;
+}
+
+export interface ThreadWithAccount extends ThreadRow {
+  account_email: string;
+  account_color: string;
+}
+
+export interface MessageRow {
+  id: number;
+  account_id: string;
+  mailbox_path: string;
+  role: string;
+  uid: number;
+  uid_validity: number;
+  message_id: string | null;
+  in_reply_to: string | null;
+  references_json: string;
+  thread_id: number;
+  subject: string;
+  from_name: string | null;
+  from_address: string | null;
+  to_json: string;
+  cc_json: string;
+  date_sent: string | null;
+  date_received: string;
+  sort_date: string;
+  snippet: string;
+  size: number;
+  has_attachment: number;
+  is_unread: number;
+  is_starred: number;
+  is_draft: number;
+  in_inbox: number;
+  is_sent: number;
+  is_trash: number;
+  is_spam: number;
+  body_state: number;
+  created_at: string;
+}
+
+export interface AttachmentRow {
+  id: number;
+  message_id: number;
+  part_id: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+  content_id: string | null;
+  is_inline: number;
+  local_path: string | null;
+}
+
+// ---------------------------------------------------------------- accounts
+
+export function listAccountRows(): AccountRow[] {
+  return getDb().query("SELECT * FROM account ORDER BY sort_order, email").all() as AccountRow[];
+}
+
+export function getAccountRow(id: string): AccountRow | null {
+  return (getDb().query("SELECT * FROM account WHERE id = ?").get(id) as AccountRow) ?? null;
+}
+
+export function insertAccount(row: {
+  id: string;
+  email: string;
+  display_name: string;
+  provider: string;
+  color: string;
+  sort_order: number;
+  created_at: string;
+}): void {
+  getDb()
+    .query(
+      `INSERT INTO account (id, email, display_name, provider, color, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(row.id, row.email, row.display_name, row.provider, row.color, row.sort_order, row.created_at);
+}
+
+export function deleteAccountRow(id: string): void {
+  getDb().query("DELETE FROM account WHERE id = ?").run(id);
+}
+
+// ---------------------------------------------------------------- mailboxes
+
+export function replaceMailboxes(
+  accountId: string,
+  boxes: Array<{
+    path: string;
+    name: string;
+    role: MailboxRole;
+    delimiter: string;
+    specialUse?: string;
+    subscribed: boolean;
+  }>,
+): void {
+  const db = getDb();
+  const tx = db.transaction(() => {
+    db.query("DELETE FROM mailbox WHERE account_id = ?").run(accountId);
+    const stmt = db.query(
+      `INSERT INTO mailbox (account_id, path, name, role, delimiter, special_use, subscribed)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const box of boxes) {
+      stmt.run(
+        accountId,
+        box.path,
+        box.name,
+        box.role,
+        box.delimiter,
+        box.specialUse ?? null,
+        box.subscribed ? 1 : 0,
+      );
+    }
+  });
+  tx();
+}
+
+export function listMailboxRows(accountId?: string): MailboxRow[] {
+  const db = getDb();
+  if (accountId) {
+    return db
+      .query("SELECT * FROM mailbox WHERE account_id = ? ORDER BY role, name")
+      .all(accountId) as MailboxRow[];
+  }
+  return db.query("SELECT * FROM mailbox ORDER BY account_id, role, name").all() as MailboxRow[];
+}
+
+export function getMailboxRow(accountId: string, path: string): MailboxRow | null {
+  return (
+    (getDb()
+      .query("SELECT * FROM mailbox WHERE account_id = ? AND path = ?")
+      .get(accountId, path) as MailboxRow) ?? null
+  );
+}
+
+// ------------------------------------------------------------ mailbox state
+
+export function getMailboxState(accountId: string, path: string): MailboxStateRow | null {
+  return (
+    (getDb()
+      .query("SELECT * FROM mailbox_state WHERE account_id = ? AND path = ?")
+      .get(accountId, path) as MailboxStateRow) ?? null
+  );
+}
+
+export function upsertMailboxState(row: {
+  accountId: string;
+  path: string;
+  uidValidity: number;
+  uidNext: number;
+  highestModSeq: number;
+  existsCount: number;
+  lastSyncedAt: string;
+}): void {
+  getDb()
+    .query(
+      `INSERT INTO mailbox_state
+         (account_id, path, uid_validity, uid_next, highest_mod_seq, exists_count, last_synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(account_id, path) DO UPDATE SET
+         uid_validity = excluded.uid_validity,
+         uid_next = excluded.uid_next,
+         highest_mod_seq = excluded.highest_mod_seq,
+         exists_count = excluded.exists_count,
+         last_synced_at = excluded.last_synced_at`,
+    )
+    .run(
+      row.accountId,
+      row.path,
+      row.uidValidity,
+      row.uidNext,
+      row.highestModSeq,
+      row.existsCount,
+      row.lastSyncedAt,
+    );
+}
+
+// ---------------------------------------------------------------- threads
+
+export function findThreadByRef(accountId: string, ref: string): number | null {
+  const row = getDb()
+    .query("SELECT thread_id FROM message_ref WHERE account_id = ? AND ref = ?")
+    .get(accountId, ref) as { thread_id: number } | null;
+  return row?.thread_id ?? null;
+}
+
+export function createThread(row: {
+  accountId: string;
+  subject: string;
+  snippet: string;
+  date: string;
+}): number {
+  const result = getDb()
+    .query(
+      `INSERT INTO thread (account_id, subject, snippet, last_date, created_at)
+       VALUES (?, ?, ?, ?, ?) RETURNING id`,
+    )
+    .get(row.accountId, row.subject, row.snippet, row.date, row.date) as { id: number };
+  return result.id;
+}
+
+export function addThreadRef(accountId: string, ref: string, threadId: number): void {
+  if (!ref) return;
+  getDb()
+    .query(
+      "INSERT OR IGNORE INTO message_ref (account_id, ref, thread_id) VALUES (?, ?, ?)",
+    )
+    .run(accountId, ref, threadId);
+}
+
+export function getThreadRow(id: number): ThreadWithAccount | null {
+  return (
+    (getDb()
+      .query(
+        `SELECT t.*, a.email AS account_email, a.color AS account_color
+         FROM thread t JOIN account a ON a.id = t.account_id
+         WHERE t.id = ?`,
+      )
+      .get(id) as ThreadWithAccount) ?? null
+  );
+}
+
+export function recomputeThread(threadId: number): void {
+  const db = getDb();
+  const stats = db
+    .query(
+      `SELECT COUNT(*) AS count,
+              MAX(sort_date) AS last_date,
+              MAX(is_unread) AS unread,
+              MAX(is_starred) AS starred,
+              MAX(has_attachment) AS attachment,
+              MAX(in_inbox) AS inbox,
+              MAX(is_sent) AS sent,
+              MAX(is_draft) AS draft,
+              MAX(is_trash) AS trash,
+              MAX(is_spam) AS spam
+       FROM message WHERE thread_id = ?`,
+    )
+    .get(threadId) as {
+    count: number;
+    last_date: string | null;
+    unread: number | null;
+    starred: number | null;
+    attachment: number | null;
+    inbox: number | null;
+    sent: number | null;
+    draft: number | null;
+    trash: number | null;
+    spam: number | null;
+  };
+
+  if (!stats || stats.count === 0) {
+    db.query("DELETE FROM message_ref WHERE thread_id = ?").run(threadId);
+    db.query("DELETE FROM thread WHERE id = ?").run(threadId);
+    return;
+  }
+
+  const latest = db
+    .query(
+      `SELECT subject, snippet, from_name, from_address, to_json
+       FROM message WHERE thread_id = ?
+       ORDER BY sort_date DESC, id DESC LIMIT 1`,
+    )
+    .get(threadId) as {
+    subject: string;
+    snippet: string;
+    from_name: string | null;
+    from_address: string | null;
+    to_json: string;
+  } | null;
+
+  const participants = new Map<string, { name?: string; address: string }>();
+  const addParticipant = (name: string | null, address: string | null) => {
+    if (!address) return;
+    const key = address.toLowerCase();
+    if (!participants.has(key)) {
+      participants.set(key, { name: name || undefined, address });
+    }
+  };
+
+  const rows = db
+    .query("SELECT from_name, from_address, to_json, cc_json FROM message WHERE thread_id = ?")
+    .all(threadId) as Array<{
+    from_name: string | null;
+    from_address: string | null;
+    to_json: string;
+    cc_json: string;
+  }>;
+  for (const row of rows) {
+    addParticipant(row.from_name, row.from_address);
+    try {
+      for (const to of JSON.parse(row.to_json) as Array<{ name?: string; address: string }>) {
+        addParticipant(to.name ?? null, to.address);
+      }
+      for (const cc of JSON.parse(row.cc_json) as Array<{ name?: string; address: string }>) {
+        addParticipant(cc.name ?? null, cc.address);
+      }
+    } catch {
+      // ignore malformed participant lists
+    }
+  }
+
+  db.query(
+    `UPDATE thread SET
+       subject = COALESCE(NULLIF(?, ''), subject),
+       snippet = ?,
+       participants = ?,
+       last_date = ?,
+       message_count = ?,
+       has_unread = ?,
+       has_starred = ?,
+       has_attachment = ?,
+       in_inbox = ?,
+       has_sent = ?,
+       has_draft = ?,
+       is_trash = ?,
+       is_spam = ?
+     WHERE id = ?`,
+  ).run(
+    latest?.subject ?? "",
+    latest?.snippet ?? "",
+    JSON.stringify([...participants.values()]),
+    stats.last_date ?? new Date(0).toISOString(),
+    stats.count,
+    stats.unread ? 1 : 0,
+    stats.starred ? 1 : 0,
+    stats.attachment ? 1 : 0,
+    stats.inbox ? 1 : 0,
+    stats.sent ? 1 : 0,
+    stats.draft ? 1 : 0,
+    stats.trash ? 1 : 0,
+    stats.spam ? 1 : 0,
+    threadId,
+  );
+}
+
+export function listThreadRows(query: ThreadQuery & { limit: number; offset: number }): {
+  rows: ThreadWithAccount[];
+  total: number;
+} {
+  const db = getDb();
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (query.view === "unified") {
+    where.push("t.in_inbox = 1");
+  } else if (query.view === "account") {
+    where.push("t.account_id = ? AND t.in_inbox = 1");
+    params.push(query.accountId!);
+  } else if (query.view === "sent") {
+    where.push("t.has_sent = 1");
+    if (query.accountId) {
+      where.push("t.account_id = ?");
+      params.push(query.accountId);
+    }
+  } else if (query.view === "mailbox") {
+    where.push(
+      "EXISTS (SELECT 1 FROM message m WHERE m.thread_id = t.id AND m.account_id = ? AND m.mailbox_path = ?)",
+    );
+    params.push(query.accountId!, query.mailboxPath!);
+  } else if (query.view === "search") {
+    const term = (query.q ?? "").trim();
+    if (!term) return { rows: [], total: 0 };
+    if (term.length >= 3) {
+      where.push(
+        "t.id IN (SELECT m.thread_id FROM message_search ms JOIN message m ON m.id = ms.message_id WHERE message_search MATCH ?)",
+      );
+      params.push(ftsQuery(term));
+    } else {
+      where.push(
+        `t.id IN (SELECT m.thread_id FROM message m
+                  LEFT JOIN message_body b ON b.message_id = m.id
+                  WHERE m.subject LIKE ? OR m.from_address LIKE ? OR m.from_name LIKE ?
+                     OR m.snippet LIKE ? OR b.text LIKE ? OR b.html LIKE ?)`,
+      );
+      const like = `%${term}%`;
+      params.push(like, like, like, like, like, like);
+    }
+    if (query.accountId) {
+      where.push("t.account_id = ?");
+      params.push(query.accountId);
+    }
+  } else {
+    where.push("t.in_inbox = 1");
+  }
+
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+
+  const totalRow = db
+    .query(`SELECT COUNT(*) AS count FROM thread t ${whereSql}`)
+    .get(...params) as { count: number };
+
+  const rows = db
+    .query(
+      `SELECT t.*, a.email AS account_email, a.color AS account_color
+       FROM thread t JOIN account a ON a.id = t.account_id
+       ${whereSql}
+       ORDER BY t.last_date DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...params, query.limit, query.offset) as ThreadWithAccount[];
+
+  return { rows, total: totalRow.count };
+}
+
+function ftsQuery(term: string): string {
+  return term
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => `"${part.replace(/"/g, '""')}"`)
+    .join(" AND ");
+}
+
+// ---------------------------------------------------------------- messages
+
+export interface UpsertMessageInput {
+  accountId: string;
+  mailboxPath: string;
+  role: string;
+  uid: number;
+  uidValidity: number;
+  messageId: string | null;
+  inReplyTo: string | null;
+  references: string[];
+  threadId: number;
+  subject: string;
+  fromName: string | null;
+  fromAddress: string | null;
+  to: Array<{ name?: string; address: string }>;
+  cc: Array<{ name?: string; address: string }>;
+  dateSent: string | null;
+  dateReceived: string;
+  sortDate: string;
+  snippet: string;
+  size: number;
+  hasAttachment: boolean;
+  isUnread: boolean;
+  isStarred: boolean;
+  isDraft: boolean;
+  inInbox: boolean;
+  isSent: boolean;
+  isTrash: boolean;
+  isSpam: boolean;
+  bodyState: number;
+  createdAt: string;
+}
+
+export function upsertMessage(input: UpsertMessageInput): number {
+  const row = getDb()
+    .query(
+      `INSERT INTO message (
+         account_id, mailbox_path, role, uid, uid_validity, message_id, in_reply_to,
+         references_json, thread_id, subject, from_name, from_address, to_json, cc_json,
+         date_sent, date_received, sort_date, snippet, size, has_attachment, is_unread,
+         is_starred, is_draft, in_inbox, is_sent, is_trash, is_spam, body_state, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(account_id, mailbox_path, uid_validity, uid) DO UPDATE SET
+         message_id = excluded.message_id,
+         in_reply_to = excluded.in_reply_to,
+         references_json = excluded.references_json,
+         thread_id = excluded.thread_id,
+         subject = excluded.subject,
+         from_name = excluded.from_name,
+         from_address = excluded.from_address,
+         to_json = excluded.to_json,
+         cc_json = excluded.cc_json,
+         date_sent = excluded.date_sent,
+         date_received = excluded.date_received,
+         sort_date = excluded.sort_date,
+         size = excluded.size,
+         has_attachment = excluded.has_attachment,
+         is_unread = excluded.is_unread,
+         is_starred = excluded.is_starred,
+         is_draft = excluded.is_draft,
+         in_inbox = excluded.in_inbox,
+         is_sent = excluded.is_sent,
+         is_trash = excluded.is_trash,
+         is_spam = excluded.is_spam
+       RETURNING id`,
+    )
+    .get(
+      input.accountId,
+      input.mailboxPath,
+      input.role,
+      input.uid,
+      input.uidValidity,
+      input.messageId,
+      input.inReplyTo,
+      JSON.stringify(input.references),
+      input.threadId,
+      input.subject,
+      input.fromName,
+      input.fromAddress,
+      JSON.stringify(input.to),
+      JSON.stringify(input.cc),
+      input.dateSent,
+      input.dateReceived,
+      input.sortDate,
+      input.snippet,
+      input.size,
+      input.hasAttachment ? 1 : 0,
+      input.isUnread ? 1 : 0,
+      input.isStarred ? 1 : 0,
+      input.isDraft ? 1 : 0,
+      input.inInbox ? 1 : 0,
+      input.isSent ? 1 : 0,
+      input.isTrash ? 1 : 0,
+      input.isSpam ? 1 : 0,
+      input.bodyState,
+      input.createdAt,
+    ) as { id: number };
+  return row.id;
+}
+
+export function getMessageRow(id: number): MessageRow | null {
+  return (getDb().query("SELECT * FROM message WHERE id = ?").get(id) as MessageRow) ?? null;
+}
+
+export function getMessageByUid(
+  accountId: string,
+  path: string,
+  uidValidity: number,
+  uid: number,
+): MessageRow | null {
+  return (
+    (getDb()
+      .query(
+        "SELECT * FROM message WHERE account_id = ? AND mailbox_path = ? AND uid_validity = ? AND uid = ?",
+      )
+      .get(accountId, path, uidValidity, uid) as MessageRow) ?? null
+  );
+}
+
+export function listMessagesByThread(threadId: number): MessageRow[] {
+  return getDb()
+    .query("SELECT * FROM message WHERE thread_id = ? ORDER BY sort_date ASC, id ASC")
+    .all(threadId) as MessageRow[];
+}
+
+export function updateMessageFlags(
+  id: number,
+  flags: { isUnread?: boolean; isStarred?: boolean },
+): void {
+  const sets: string[] = [];
+  const params: Array<number> = [];
+  if (flags.isUnread !== undefined) {
+    sets.push("is_unread = ?");
+    params.push(flags.isUnread ? 1 : 0);
+  }
+  if (flags.isStarred !== undefined) {
+    sets.push("is_starred = ?");
+    params.push(flags.isStarred ? 1 : 0);
+  }
+  if (!sets.length) return;
+  params.push(id);
+  getDb().query(`UPDATE message SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+}
+
+export function setBodyState(id: number, state: number): void {
+  getDb().query("UPDATE message SET body_state = ? WHERE id = ?").run(state, id);
+}
+
+export function saveMessageBody(
+  messageId: number,
+  body: { html: string | null; text: string | null; headers: string },
+): void {
+  getDb()
+    .query(
+      `INSERT INTO message_body (message_id, html, text, headers, fetched_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(message_id) DO UPDATE SET
+         html = excluded.html, text = excluded.text, headers = excluded.headers,
+         fetched_at = excluded.fetched_at`,
+    )
+    .run(messageId, body.html, body.text, body.headers, new Date().toISOString());
+  getDb().query("UPDATE message SET body_state = 1 WHERE id = ?").run(messageId);
+}
+
+export function getMessageBody(
+  messageId: number,
+): { html: string | null; text: string | null } | null {
+  const row = getDb()
+    .query("SELECT html, text FROM message_body WHERE message_id = ?")
+    .get(messageId) as { html: string | null; text: string | null } | null;
+  return row ?? null;
+}
+
+export function updateMessageSnippet(id: number, snippet: string): void {
+  getDb().query("UPDATE message SET snippet = ? WHERE id = ?").run(snippet, id);
+}
+
+export function updateMessageAttachmentFlag(id: number, has: boolean): void {
+  getDb().query("UPDATE message SET has_attachment = ? WHERE id = ?").run(has ? 1 : 0, id);
+}
+
+export function deleteMessageRow(id: number): void {
+  getDb().query("DELETE FROM message WHERE id = ?").run(id);
+}
+
+export function deleteMessagesForMailbox(accountId: string, path: string): void {
+  const db = getDb();
+  const threads = db
+    .query("SELECT DISTINCT thread_id FROM message WHERE account_id = ? AND mailbox_path = ?")
+    .all(accountId, path) as Array<{ thread_id: number }>;
+  db.query("DELETE FROM message WHERE account_id = ? AND mailbox_path = ?").run(accountId, path);
+  for (const thread of threads) recomputeThread(thread.thread_id);
+}
+
+// ------------------------------------------------------------- attachments
+
+export function addAttachment(row: {
+  messageId: number;
+  partId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  contentId: string | null;
+  isInline: boolean;
+  localPath: string | null;
+}): void {
+  getDb()
+    .query(
+      `INSERT INTO attachment (message_id, part_id, filename, mime_type, size, content_id, is_inline, local_path)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.messageId,
+      row.partId,
+      row.filename,
+      row.mimeType,
+      row.size,
+      row.contentId,
+      row.isInline ? 1 : 0,
+      row.localPath,
+    );
+}
+
+export function listAttachments(messageId: number): AttachmentRow[] {
+  return getDb()
+    .query("SELECT * FROM attachment WHERE message_id = ? ORDER BY id")
+    .all(messageId) as AttachmentRow[];
+}
+
+export function getAttachment(id: number): AttachmentRow | null {
+  return (
+    (getDb().query("SELECT * FROM attachment WHERE id = ?").get(id) as AttachmentRow) ?? null
+  );
+}
+
+// --------------------------------------------------------------------- FTS
+
+export function indexMessage(messageId: number): void {
+  const db = getDb();
+  const row = db
+    .query(
+      `SELECT m.subject, m.from_name, m.from_address, m.to_json, m.cc_json, m.snippet,
+              b.text, b.html
+       FROM message m LEFT JOIN message_body b ON b.message_id = m.id
+       WHERE m.id = ?`,
+    )
+    .get(messageId) as {
+    subject: string;
+    from_name: string | null;
+    from_address: string | null;
+    to_json: string;
+    cc_json: string;
+    snippet: string;
+    text: string | null;
+    html: string | null;
+  } | null;
+  if (!row) return;
+
+  let recipients = "";
+  try {
+    const people = [
+      ...(JSON.parse(row.to_json) as Array<{ name?: string; address: string }>),
+      ...(JSON.parse(row.cc_json) as Array<{ name?: string; address: string }>),
+    ];
+    recipients = people.map((p) => `${p.name ?? ""} ${p.address}`).join(" ");
+  } catch {
+    // ignore
+  }
+
+  const body = row.text?.trim() || (row.html ? stripHtml(row.html) : "") || row.snippet;
+  db.query("DELETE FROM message_search WHERE message_id = ?").run(messageId);
+  db.query(
+    "INSERT INTO message_search (message_id, subject, sender, recipients, snippet, body) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(
+    messageId,
+    row.subject,
+    `${row.from_name ?? ""} ${row.from_address ?? ""}`,
+    recipients,
+    row.snippet,
+    body,
+  );
+}
+
+export function deleteFromIndex(messageId: number): void {
+  getDb().query("DELETE FROM message_search WHERE message_id = ?").run(messageId);
+}
+
+// ------------------------------------------------------------------ counts
+
+export function mailboxCounts(): Array<{
+  accountId: string;
+  path: string;
+  unread: number;
+  total: number;
+}> {
+  const rows = getDb()
+    .query(
+      `SELECT account_id, mailbox_path, SUM(is_unread) AS unread, COUNT(*) AS total
+       FROM message GROUP BY account_id, mailbox_path`,
+    )
+    .all() as Array<{ account_id: string; mailbox_path: string; unread: number; total: number }>;
+  return rows.map((r) => ({
+    accountId: r.account_id,
+    path: r.mailbox_path,
+    unread: r.unread ?? 0,
+    total: r.total ?? 0,
+  }));
+}
+
+// ------------------------------------------------------------------ drafts
+
+export function saveDraft(row: {
+  id: string;
+  accountId: string | null;
+  to: string;
+  cc: string;
+  subject: string;
+  body: string;
+}): void {
+  getDb()
+    .query(
+      `INSERT INTO draft (id, account_id, to_json, cc_json, subject, body, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         account_id = excluded.account_id, to_json = excluded.to_json, cc_json = excluded.cc_json,
+         subject = excluded.subject, body = excluded.body, updated_at = excluded.updated_at`,
+    )
+    .run(
+      row.id,
+      row.accountId,
+      JSON.stringify(row.to.split(",").map((s) => s.trim()).filter(Boolean)),
+      JSON.stringify(row.cc.split(",").map((s) => s.trim()).filter(Boolean)),
+      row.subject,
+      row.body,
+      new Date().toISOString(),
+    );
+}
+
+export function listDrafts(): Array<{
+  id: string;
+  account_id: string | null;
+  to_json: string;
+  cc_json: string;
+  subject: string;
+  body: string;
+  updated_at: string;
+}> {
+  return getDb().query("SELECT * FROM draft ORDER BY updated_at DESC").all() as Array<{
+    id: string;
+    account_id: string | null;
+    to_json: string;
+    cc_json: string;
+    subject: string;
+    body: string;
+    updated_at: string;
+  }>;
+}
+
+// --------------------------------------------------------------------- kv
+
+export function kvGet(key: string): string | null {
+  const row = getDb().query("SELECT value FROM kv WHERE key = ?").get(key) as {
+    value: string;
+  } | null;
+  return row?.value ?? null;
+}
+
+export function kvSet(key: string, value: string): void {
+  getDb()
+    .query("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(key, value);
+}

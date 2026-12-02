@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Bun Mail",
+  "version": "0.1.0",
+  "identifier": "com.bunmail.desktop",
+  "build": {
+    "beforeDevCommand": "bun run dev:web",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Bun Mail",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 620,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": [
+      "binaries/bun-mail-server"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "Productivity",
+    "shortDescription": "\u672c\u5730\u4f18\u5148\u7684\u591a\u8d26\u53f7\u6536\u4fe1\u5ba2\u6237\u7aef",
+    "longDescription": "Bun Mail \u662f\u4e00\u4e2a\u672c\u5730\u4f18\u5148\u7684 macOS \u90ae\u4ef6\u5ba2\u6237\u7aef\uff1aIMAP \u6536\u4fe1\u3001SQLite \u7f13\u5b58\u3001\u5168\u6587\u641c\u7d22\uff0c\u53d1\u4fe1\u5165\u53e3\u4fdd\u7559\u4f46\u6682\u672a\u63a5\u5165 SMTP\u3002",
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}
