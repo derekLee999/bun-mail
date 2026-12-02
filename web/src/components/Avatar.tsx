@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import type { Participant } from "@shared/types";
+import { API_BASE } from "../api.ts";
 import { initialsFor, personLabel } from "../lib/format.ts";
 
 const GRADIENTS = [
@@ -29,6 +31,19 @@ interface AvatarProps {
 export default function Avatar({ person, size = 38, className = "" }: AvatarProps) {
   const seed = person?.address || person?.name || "?";
   const label = person ? initialsFor(person).slice(0, 2) : "?";
+  const domain = person?.address?.split("@")[1]?.trim().toLowerCase() ?? "";
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    setLoaded(false);
+  }, [domain]);
+
+  const avatarUrl =
+    domain && !failed
+      ? `${API_BASE}/api/avatar?domain=${encodeURIComponent(domain)}&v=2`
+      : null;
   return (
     <span
       className={`avatar ${className}`}
@@ -42,6 +57,17 @@ export default function Avatar({ person, size = 38, className = "" }: AvatarProp
       }}
     >
       {label}
+      {avatarUrl && (
+        <img
+          className={`avatar-image ${loaded ? "loaded" : ""}`}
+          src={avatarUrl}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+        />
+      )}
     </span>
   );
 }

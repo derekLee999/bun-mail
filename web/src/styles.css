@@ -1586,7 +1586,6 @@ body {
   inset: 0 0 auto 0;
   height: 30px;
   z-index: 35;
-  -webkit-app-region: drag;
   user-select: none;
 }
 
@@ -1847,6 +1846,26 @@ body {
   width: 38px;
   height: 38px;
   margin-top: 1px;
+}
+
+.avatar {
+  position: relative;
+  overflow: hidden;
+}
+
+.avatar-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  background: rgba(255, 255, 255, 0.92);
+  transition: opacity 0.16s ease;
+}
+
+.avatar-image.loaded {
+  opacity: 1;
 }
 
 .thread-avatar .avatar {

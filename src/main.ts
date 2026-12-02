@@ -365,6 +365,26 @@ export function startServer(manager: AccountManager): ServerHandle {
         return json(detail, 200, cors);
       }
 
+      // ------------------------------------------------------------ avatars
+      if (pathname === "/api/avatar" && method === "GET") {
+        const domain = normalizeDomain(url.searchParams.get("domain") ?? "");
+        if (!domain) return fail("无效域名", 400, cors);
+        const avatar = await loadAvatar(domain);
+        if (!avatar) {
+          return new Response(null, {
+            status: 404,
+            headers: { ...cors, "cache-control": "no-store" },
+          });
+        }
+        return new Response(avatar.data, {
+          headers: {
+            ...cors,
+            "content-type": avatar.type,
+            "cache-control": "public, max-age=86400",
+          },
+        });
+      }
+
       // ------------------------------------------------------------ images
       if (pathname === "/api/image" && method === "GET") {
         const rawUrl = url.searchParams.get("url") ?? "";
@@ -653,6 +673,7 @@ async function assertPublicHost(hostname: string): Promise<void> {
 async function loadRemoteImage(
   rawUrl: string,
   redirects = 0,
+  timeoutMs = 12_000,
 ): Promise<{ data: Uint8Array; type: string }> {
   const cached = imageCache.get(rawUrl);
   if (cached) return cached;
@@ -664,14 +685,15 @@ async function loadRemoteImage(
   await assertPublicHost(target.hostname);
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(target, {
       redirect: "manual",
       signal: controller.signal,
       headers: {
-        accept: "image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp",
+        accept:
+          "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/x-icon,image/vnd.microsoft.icon,image/*",
         "user-agent": "BunMail/0.1 (+local image proxy)",
       },
     });
@@ -682,12 +704,20 @@ async function loadRemoteImage(
   if ([301, 302, 303, 307, 308].includes(response.status)) {
     const location = response.headers.get("location");
     if (!location || redirects >= 3) throw new Error("too many redirects");
-    return loadRemoteImage(new URL(location, target).toString(), redirects + 1);
+    return loadRemoteImage(
+      new URL(location, target).toString(),
+      redirects + 1,
+      timeoutMs,
+    );
   }
 
   if (!response.ok) throw new Error(`upstream ${response.status}`);
   const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  if (!/^image\/(png|jpeg|webp|gif|avif|bmp)$/.test(type)) {
+  if (
+    !/^image\/(png|jpeg|webp|gif|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon|ico|icon)$/.test(
+      type,
+    )
+  ) {
     throw new Error(`unsupported content type ${type}`);
   }
   const length = Number(response.headers.get("content-length") ?? 0);
@@ -703,6 +733,63 @@ async function loadRemoteImage(
     if (oldest) imageCache.delete(oldest);
   }
   return result;
+}
+
+const AVATAR_CACHE_LIMIT = 200;
+const avatarCache = new Map<
+  string,
+  { data: Uint8Array; type: string } | null
+>();
+
+function normalizeDomain(raw: string): string | null {
+  const domain = raw.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+  if (
+    !domain ||
+    domain.length > 253 ||
+    !domain.includes(".") ||
+    domain.includes("..") ||
+    !/^[a-z0-9.-]+$/.test(domain)
+  ) {
+    return null;
+  }
+  return domain;
+}
+
+async function loadAvatar(
+  domain: string,
+): Promise<{ data: Uint8Array; type: string } | null> {
+  if (avatarCache.has(domain)) return avatarCache.get(domain) ?? null;
+
+  // Mail often comes from a subdomain (notification.ucloud.cn); the brand
+  // icon normally lives on the registrable-ish parent domain.
+  const bases = [domain];
+  const labels = domain.split(".");
+  if (labels.length > 2) bases.push(labels.slice(1).join("."));
+
+  const candidates = bases.flatMap((base) => [
+    `https://${base}/favicon.ico`,
+    `https://${base}/apple-touch-icon.png`,
+  ]);
+  for (const candidate of candidates) {
+    try {
+      const image = await loadRemoteImage(candidate, 0, 4_000);
+      avatarCache.set(domain, image);
+      if (avatarCache.size > AVATAR_CACHE_LIMIT) {
+        const oldest = avatarCache.keys().next().value;
+        if (oldest) avatarCache.delete(oldest);
+      }
+      return image;
+    } catch {
+      // try the next candidate; a missing favicon is normal
+    }
+  }
+
+  avatarCache.set(domain, null);
+  if (avatarCache.size > AVATAR_CACHE_LIMIT) {
+    const oldest = avatarCache.keys().next().value;
+    if (oldest) avatarCache.delete(oldest);
+  }
+  return null;
 }
 
 function safeJson(value: string): Array<{ name?: string; address: string }> {

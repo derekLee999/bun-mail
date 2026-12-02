@@ -552,7 +552,7 @@ export default function App() {
       />
 
       <main className="list-pane">
-        <header className="list-toolbar">
+        <header className="list-toolbar" data-tauri-drag-region="deep">
           <div className="list-title-row">
             <h2>{title}</h2>
             <div className="list-tools">

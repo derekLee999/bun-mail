@@ -290,7 +290,7 @@ export default function Reader({
 
   return (
     <section className="reader">
-      <header className="reader-header">
+      <header className="reader-header" data-tauri-drag-region="deep">
         <div className="reader-title">
           <h1>{thread.subject}</h1>
           <div className="reader-sub">

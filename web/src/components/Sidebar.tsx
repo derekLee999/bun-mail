@@ -77,7 +77,7 @@ export default function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="brand">
+      <div className="brand" data-tauri-drag-region="deep">
         <div className="brand-mark">
           <MailIcon size={18} />
         </div>
