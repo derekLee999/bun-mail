@@ -88,6 +88,14 @@ function selectedUrl(text: string): string | null {
   return null;
 }
 
+function emailLinkTarget(href: string): string | null {
+  const trimmed = href.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("//")) return `https:${trimmed}`;
+  if (/^www\.[^\s]+$/i.test(trimmed)) return `https://${trimmed}`;
+  return null;
+}
+
 function MessageBodyView({
   body,
   initialShowImages,
@@ -129,6 +137,16 @@ function MessageBodyView({
       window.removeEventListener("keydown", onKey);
     };
   }, [selectionMenu]);
+
+  const onBodyClick = (event: ReactMouseEvent<HTMLElement>) => {
+    const anchor = (event.target as Element | null)?.closest?.("a");
+    if (!anchor) return;
+    const target = emailLinkTarget(anchor.getAttribute("href") ?? "");
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void api.openExternal(target);
+  };
 
   const onBodyContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     const text = window.getSelection()?.toString().trim() ?? "";
@@ -181,6 +199,7 @@ function MessageBodyView({
       {prepared ? (
         <div
           className="mail-html"
+          onClick={onBodyClick}
           onContextMenu={onBodyContextMenu}
           dangerouslySetInnerHTML={{ __html: prepared.html }}
         />
