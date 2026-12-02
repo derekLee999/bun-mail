@@ -1575,7 +1575,7 @@ body {
 
 .app {
   position: relative;
-  grid-template-columns: 236px 420px minmax(0, 1fr);
+  grid-template-columns: 236px 315px minmax(0, 1fr);
   background:
     radial-gradient(90% 70% at 4% 0%, rgba(255, 255, 255, 0.48), transparent 52%),
     linear-gradient(180deg, rgba(250, 250, 252, 0.42), rgba(239, 239, 244, 0.3));
@@ -2461,4 +2461,17 @@ select {
 
 .account-name {
   font-size: 13px;
+}
+
+/* The thread list is 25% narrower; keep responsive breakpoints coherent. */
+@media (max-width: 1180px) {
+  .app {
+    grid-template-columns: 224px 270px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 940px) {
+  .app {
+    grid-template-columns: 210px minmax(0, 1fr);
+  }
 }

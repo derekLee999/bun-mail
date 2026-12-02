@@ -1,4 +1,4 @@
-import type { Participant } from "@shared/types";
+import type { Mailbox, Participant } from "@shared/types";
 
 export function listDate(iso: string): string {
   const date = new Date(iso);
@@ -63,4 +63,12 @@ export function participantsLabel(people: Participant[], max = 3): string {
 
 export function subjectWithPrefix(subject: string): string {
   return subject || "(无主题)";
+}
+export function mailboxDisplayName(
+  mailbox: Pick<Mailbox, "name" | "path" | "role">,
+): string {
+  if (mailbox.role === "inbox" || mailbox.path.toUpperCase() === "INBOX") {
+    return "收件箱";
+  }
+  return mailbox.name;
 }

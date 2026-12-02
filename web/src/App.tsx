@@ -22,6 +22,7 @@ import {
   CloseIcon,
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
+import { mailboxDisplayName } from "./lib/format.ts";
 
 const PAGE_SIZE = 50;
 
@@ -37,11 +38,10 @@ function selectionTitle(
   if (selection.kind === "account") {
     return accounts.find((account) => account.id === selection.accountId)?.email ?? "账号";
   }
-  return (
-    mailboxes.find(
-      (box) => box.accountId === selection.accountId && box.path === selection.path,
-    )?.name ?? "文件夹"
+  const mailbox = mailboxes.find(
+    (box) => box.accountId === selection.accountId && box.path === selection.path,
   );
+  return mailbox ? mailboxDisplayName(mailbox) : "文件夹";
 }
 
 function selectionAccountId(selection: Selection): string | null {

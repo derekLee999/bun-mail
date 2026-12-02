@@ -11,6 +11,7 @@ import {
   TrashIcon,
 } from "./Icons.tsx";
 import { sameSelection, type Selection } from "../types.ts";
+import { mailboxDisplayName } from "../lib/format.ts";
 
 interface SidebarProps {
   accounts: Account[];
@@ -203,7 +204,7 @@ export default function Sidebar({
                     title={box.path}
                   >
                     {roleIcon(box.role)}
-                    <span className="mailbox-name">{box.name}</span>
+                    <span className="mailbox-name">{mailboxDisplayName(box)}</span>
                     {(box.unread ?? 0) > 0 && <span className="count">{box.unread}</span>}
                   </button>
                 ))}
