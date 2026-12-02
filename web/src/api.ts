@@ -62,6 +62,12 @@ export const api = {
   reconnect: (id: string) =>
     request<{ ok: true }>(`/api/accounts/${id}/reconnect`, { method: "POST" }),
 
+  openExternal: (url: string) =>
+    request<{ ok: true }>("/api/open-external", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+
   setPassword: (id: string, password: string) =>
     request<{ ok: true }>(`/api/accounts/${id}/password`, {
       method: "POST",

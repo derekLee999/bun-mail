@@ -23,6 +23,7 @@ import {
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
 import { mailboxDisplayName } from "./lib/format.ts";
+import { copyText } from "./lib/clipboard.ts";
 
 const PAGE_SIZE = 50;
 
@@ -366,6 +367,14 @@ export default function App() {
     [refreshAccounts, showToast],
   );
 
+  const copyAccountAddress = useCallback(
+    async (account: Account) => {
+      const copied = await copyText(account.email);
+      showToast(copied ? `已复制 ${account.email}` : "复制失败，请手动选择账号地址");
+    },
+    [showToast],
+  );
+
   const removeAccount = useCallback(
     async (account: Account) => {
       if (!window.confirm(`移除 ${account.email}？本地缓存的邮件也会删除。`)) return;
@@ -474,6 +483,18 @@ export default function App() {
     return unsubscribe;
   }, [scheduleRefresh]);
 
+  // WKWebView's native menu would otherwise appear on top of the email
+  // selection menu; suppress it only inside the message body.
+  useEffect(() => {
+    const suppressEmailNativeMenu = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.(".mail-html, .mail-text")) event.preventDefault();
+    };
+    window.addEventListener("contextmenu", suppressEmailNativeMenu, true);
+    return () =>
+      window.removeEventListener("contextmenu", suppressEmailNativeMenu, true);
+  }, []);
+
   // keyboard shortcuts
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -549,6 +570,7 @@ export default function App() {
         onReconnect={(account) => void reconnect(account)}
         onRemove={(account) => void removeAccount(account)}
         onReauth={(account) => setReauthAccount(account)}
+        onCopyAccount={(account) => void copyAccountAddress(account)}
       />
 
       <main className="list-pane">

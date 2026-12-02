@@ -2583,3 +2583,34 @@ select {
     background: rgba(255, 255, 255, 0.08);
   }
 }
+
+/* Text selection is only enabled inside the message body. */
+.sidebar,
+.list-pane,
+.reader {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.mail-html,
+.mail-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.sidebar input,
+.sidebar textarea,
+.list-pane input,
+.list-pane textarea,
+.reader input,
+.reader textarea,
+input,
+textarea,
+select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.selection-context-menu {
+  min-width: 206px;
+}

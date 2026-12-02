@@ -365,6 +365,30 @@ export function startServer(manager: AccountManager): ServerHandle {
         return json(detail, 200, cors);
       }
 
+      // --------------------------------------------------------- open browser
+      if (pathname === "/api/open-external" && method === "POST") {
+        const body = (await request.json()) as { url?: unknown };
+        const raw = typeof body.url === "string" ? body.url : "";
+        let target: URL;
+        try {
+          target = new URL(raw);
+        } catch {
+          return fail("无效链接", 400, cors);
+        }
+        if (raw.length > 4096 || !/^https?:$/.test(target.protocol)) {
+          return fail("仅支持 http/https 链接", 400, cors);
+        }
+        try {
+          Bun.spawn(["open", target.toString()], {
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          return json({ ok: true }, 200, cors);
+        } catch (error) {
+          return fail(`无法打开链接：${errorMessage(error)}`, 500, cors);
+        }
+      }
+
       // ------------------------------------------------------------ avatars
       if (pathname === "/api/avatar" && method === "GET") {
         const domain = normalizeDomain(url.searchParams.get("domain") ?? "");

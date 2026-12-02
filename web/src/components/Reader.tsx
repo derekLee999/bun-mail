@@ -1,11 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import type { MessageBody, MessageDetail, ThreadDetail } from "@shared/types";
-import { API_BASE } from "../api.ts";
+import { API_BASE, api } from "../api.ts";
+import { copyText } from "../lib/clipboard.ts";
 import { fullDate, personLabel } from "../lib/format.ts";
 import Avatar from "./Avatar.tsx";
 import {
+  CopyIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   ImageIcon,
   PaperclipIcon,
   ReplyIcon,
@@ -65,6 +74,20 @@ function prepareHtml(html: string, showImages: boolean): { html: string; blocked
   return { html: doc.body.innerHTML, blocked };
 }
 
+function selectedUrl(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  const candidate = trimmed.replace(/[.,;:!?)\]}。，、；：！？]+$/, "");
+  if (/^https?:\/\/[^\s]+$/i.test(candidate)) return candidate;
+  if (/^www\.[^\s]+$/i.test(candidate)) return `https://${candidate}`;
+  if (
+    /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(candidate)
+  ) {
+    return `https://${candidate}`;
+  }
+  return null;
+}
+
 function MessageBodyView({
   body,
   initialShowImages,
@@ -79,6 +102,52 @@ function MessageBodyView({
   useEffect(() => {
     if (initialShowImages) setShowImages(true);
   }, [initialShowImages]);
+
+  const [selectionMenu, setSelectionMenu] = useState<{
+    x: number;
+    y: number;
+    text: string;
+    url: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!selectionMenu) return;
+    const close = () => setSelectionMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [selectionMenu]);
+
+  const onBodyContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    const text = window.getSelection()?.toString().trim() ?? "";
+    event.preventDefault();
+    if (!text) {
+      setSelectionMenu(null);
+      return;
+    }
+    const url = selectedUrl(text);
+    const width = 214;
+    const height = url ? 94 : 64;
+    setSelectionMenu({
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+      text,
+      url,
+    });
+  };
+
   const prepared = useMemo(
     () => (body?.html ? prepareHtml(body.html, showImages) : null),
     [body?.html, showImages],
@@ -112,13 +181,52 @@ function MessageBodyView({
       {prepared ? (
         <div
           className="mail-html"
+          onContextMenu={onBodyContextMenu}
           dangerouslySetInnerHTML={{ __html: prepared.html }}
         />
       ) : body.text ? (
-        <pre className="mail-text">{body.text}</pre>
+        <pre className="mail-text" onContextMenu={onBodyContextMenu}>
+          {body.text}
+        </pre>
       ) : (
         <div className="body-empty">（无正文）</div>
       )}
+
+      {selectionMenu &&
+        createPortal(
+          <div
+            className="account-context-menu selection-context-menu"
+            style={{ left: selectionMenu.x, top: selectionMenu.y }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            {selectionMenu.url && (
+              <button
+                className="context-menu-item"
+                onClick={() => {
+                  const url = selectionMenu.url;
+                  setSelectionMenu(null);
+                  if (url) void api.openExternal(url);
+                }}
+              >
+                <ExternalLinkIcon size={15} />
+                用默认浏览器打开
+              </button>
+            )}
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const text = selectionMenu.text;
+                setSelectionMenu(null);
+                void copyText(text);
+              }}
+            >
+              <CopyIcon size={15} />
+              复制
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

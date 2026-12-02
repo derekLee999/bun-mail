@@ -4,6 +4,7 @@ import type { Account, Mailbox, MailboxRole } from "@shared/types";
 import {
   ArchiveIcon,
   ChevronIcon,
+  CopyIcon,
   FileIcon,
   InboxIcon,
   MailIcon,
@@ -25,6 +26,7 @@ interface SidebarProps {
   onReconnect: (account: Account) => void;
   onRemove: (account: Account) => void;
   onReauth: (account: Account) => void;
+  onCopyAccount: (account: Account) => void;
 }
 
 const ROLE_ORDER: MailboxRole[] = [
@@ -86,6 +88,7 @@ export default function Sidebar({
   onReconnect,
   onRemove,
   onReauth,
+  onCopyAccount,
 }: SidebarProps) {
   const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
     loadCollapsedAccounts,
@@ -119,7 +122,9 @@ export default function Sidebar({
   useEffect(() => {
     const suppressNativeMenu = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      if (target?.closest?.(".account-header")) event.preventDefault();
+      if (target?.closest?.(".account-header, .sidebar, .list-pane")) {
+        event.preventDefault();
+      }
     };
     window.addEventListener("contextmenu", suppressNativeMenu, true);
     return () => window.removeEventListener("contextmenu", suppressNativeMenu, true);
@@ -210,7 +215,7 @@ export default function Sidebar({
                   event.preventDefault();
                   event.stopPropagation();
                   const width = 188;
-                  const height = 142;
+                  const height = 172;
                   setContextMenu({
                     account,
                     x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
@@ -239,13 +244,6 @@ export default function Sidebar({
                     .join(" · ")}
                 />
                 <div className="account-actions" onClick={(event) => event.stopPropagation()}>
-                  <button
-                    className="icon-button small"
-                    title="重新连接"
-                    onClick={() => onReconnect(account)}
-                  >
-                    <RefreshIcon size={14} />
-                  </button>
                   <button
                     className="icon-button small chevron"
                     title={isCollapsed ? "展开文件夹" : "折叠文件夹"}
@@ -336,17 +334,6 @@ export default function Sidebar({
             <button
               className="context-menu-item"
               onClick={() => {
-                const account = contextMenu.account;
-                setContextMenu(null);
-                onReconnect(account);
-              }}
-            >
-              <RefreshIcon size={15} />
-              刷新
-            </button>
-            <button
-              className="context-menu-item"
-              onClick={() => {
                 toggleCollapsed(contextMenu.account.id);
                 setContextMenu(null);
               }}
@@ -358,6 +345,28 @@ export default function Sidebar({
                 }
               />
               {collapsedAccounts.has(contextMenu.account.id) ? "展开" : "折叠"}
+            </button>
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const account = contextMenu.account;
+                setContextMenu(null);
+                onReconnect(account);
+              }}
+            >
+              <RefreshIcon size={15} />
+              刷新
+            </button>
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const account = contextMenu.account;
+                setContextMenu(null);
+                onCopyAccount(account);
+              }}
+            >
+              <CopyIcon size={15} />
+              复制账号
             </button>
             <div className="context-menu-separator" />
             <button
