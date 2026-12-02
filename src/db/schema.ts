@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS account (
   display_name TEXT NOT NULL DEFAULT '',
   provider TEXT NOT NULL,
   color TEXT NOT NULL,
+  avatar TEXT NOT NULL DEFAULT '',
   sort_order INTEGER NOT NULL DEFAULT 0,
   disabled INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -133,8 +134,13 @@ CREATE TABLE IF NOT EXISTS draft (
   account_id TEXT,
   to_json TEXT NOT NULL DEFAULT '[]',
   cc_json TEXT NOT NULL DEFAULT '[]',
+  bcc_json TEXT NOT NULL DEFAULT '[]',
   subject TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
+  html TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  in_reply_to TEXT,
+  references_json TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL
 );
 

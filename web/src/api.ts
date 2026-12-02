@@ -4,10 +4,13 @@ import type {
   Draft,
   Mailbox,
   MessageBody,
+  OutgoingAttachment,
+  SendMessageInput,
+  SendMessageResult,
   ThreadDetail,
 } from "@shared/types";
 
-function isTauri(): boolean {
+export function isTauri(): boolean {
   return (
     typeof window !== "undefined" &&
     ("__TAURI_INTERNALS__" in window ||
@@ -58,6 +61,18 @@ export const api = {
 
   deleteAccount: (id: string) =>
     request<{ ok: true }>(`/api/accounts/${id}`, { method: "DELETE" }),
+
+  setAccountDisplayName: (id: string, displayName: string) =>
+    request<Account>(`/api/accounts/${id}/name`, {
+      method: "POST",
+      body: JSON.stringify({ displayName }),
+    }),
+
+  setAccountAvatar: (id: string, avatar: string) =>
+    request<Account>(`/api/accounts/${id}/avatar`, {
+      method: "POST",
+      body: JSON.stringify({ avatar }),
+    }),
 
   reconnect: (id: string) =>
     request<{ ok: true }>(`/api/accounts/${id}/reconnect`, { method: "POST" }),
@@ -118,17 +133,36 @@ export const api = {
 
   drafts: () => request<Draft[]>("/api/drafts"),
 
+  draft: (id: string) =>
+    request<Draft>(`/api/drafts/${encodeURIComponent(id)}`),
+
   saveDraft: (draft: {
-    id?: string;
+    id: string;
     accountId?: string | null;
-    to?: string;
-    cc?: string;
+    to?: string[];
+    cc?: string[];
+    bcc?: string[];
     subject?: string;
-    body?: string;
+    html?: string;
+    text?: string;
+    attachments?: OutgoingAttachment[];
+    inReplyTo?: string | null;
+    references?: string[];
   }) =>
     request<{ ok: true; id: string }>("/api/drafts", {
       method: "POST",
       body: JSON.stringify(draft),
+    }),
+
+  deleteDraft: (id: string) =>
+    request<{ ok: true }>(`/api/drafts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  send: (input: SendMessageInput) =>
+    request<SendMessageResult>("/api/send", {
+      method: "POST",
+      body: JSON.stringify(input),
     }),
 };
 

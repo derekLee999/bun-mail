@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { Participant } from "@shared/types";
 import { API_BASE } from "../api.ts";
 import { initialsFor, personLabel } from "../lib/format.ts";
@@ -24,26 +24,29 @@ function gradientFor(seed: string): string {
 
 interface AvatarProps {
   person?: Participant;
+  /** Explicit image (for example an account's uploaded avatar data URL). */
+  src?: string;
   size?: number;
   className?: string;
 }
 
-export default function Avatar({ person, size = 38, className = "" }: AvatarProps) {
+export default function Avatar({ person, src, size = 38, className = "" }: AvatarProps) {
   const seed = person?.address || person?.name || "?";
   const label = person ? initialsFor(person).slice(0, 2) : "?";
   const domain = person?.address?.split("@")[1]?.trim().toLowerCase() ?? "";
-  const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  // Track which URL finished loading / failing instead of a plain boolean.
+  // Resetting a boolean in an effect races the image's own load event when the
+  // src changes at runtime (for example after changing an account avatar):
+  // the event can fire before the reset, leaving the image invisible until the
+  // next remount. Keying the state by URL makes it self-healing.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  useEffect(() => {
-    setFailed(false);
-    setLoaded(false);
-  }, [domain]);
-
-  const avatarUrl =
-    domain && !failed
-      ? `${API_BASE}/api/avatar?domain=${encodeURIComponent(domain)}&v=2`
-      : null;
+  const baseUrl =
+    src ||
+    (domain ? `${API_BASE}/api/avatar?domain=${encodeURIComponent(domain)}&v=2` : null);
+  const avatarUrl = baseUrl && baseUrl !== failedUrl ? baseUrl : null;
+  const loaded = Boolean(avatarUrl && avatarUrl === loadedUrl);
   return (
     <span
       className={`avatar ${className}`}
@@ -64,8 +67,8 @@ export default function Avatar({ person, size = 38, className = "" }: AvatarProp
           alt=""
           loading="lazy"
           draggable={false}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
+          onLoad={() => setLoadedUrl(avatarUrl)}
+          onError={() => setFailedUrl(avatarUrl)}
         />
       )}
     </span>

@@ -105,6 +105,16 @@ function roleRank(role: MailboxRole): number {
   }
 }
 
+/**
+ * IMAP response codes such as UIDNEXT are optional; some servers omit them for
+ * empty or special folders. Never pass a non-finite value to SQLite, where it
+ * becomes NULL and violates the mailbox_state NOT NULL constraints.
+ */
+function safeNonNegativeInt(value: unknown, fallback = 0): number {
+  const number = typeof value === "bigint" ? Number(value) : Number(value);
+  return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : fallback;
+}
+
 export interface SyncContext {
   accountId: string;
   client: ImapFlow;
@@ -261,40 +271,48 @@ export async function syncMailbox(
     const mailbox = client.mailbox;
     if (!mailbox) throw new Error(`无法打开邮箱 ${path}`);
 
-    const uidValidity = Number(mailbox.uidValidity);
+    const uidValidity = safeNonNegativeInt(mailbox.uidValidity);
+    const serverUidNext = safeNonNegativeInt(mailbox.uidNext);
+    const highestModSeq = safeNonNegativeInt(mailbox.highestModseq);
+    // COUNT from SELECT; if a server omits it, treat the folder as empty
+    // rather than binding undefined/NULL.
+    const existsCount = safeNonNegativeInt(mailbox.exists);
     let state = getMailboxState(accountId, path);
     if (state && Number(state.uid_validity) !== uidValidity) {
       deleteMessagesForMailbox(accountId, path);
       state = null;
     }
 
-    const startUid = state ? Number(state.uid_next) : 0;
-    const empty = mailbox.exists === 0;
+    const startUid = state ? safeNonNegativeInt(state.uid_next) : 0;
+    const empty = existsCount === 0;
 
     if (empty && !state) {
+      // Without a server UIDNEXT, the first possible UID is a safe placeholder.
+      // It lets the next open reuse the cached state instead of re-scanning.
+      const nextUid = serverUidNext > 0 ? serverUidNext : 1;
       upsertMailboxState({
         accountId,
         path,
         uidValidity,
-        uidNext: Number(mailbox.uidNext),
-        highestModSeq: Number(mailbox.highestModseq ?? 0),
-        existsCount: 0,
+        uidNext: nextUid,
+        highestModSeq,
+        existsCount,
         lastSyncedAt: new Date().toISOString(),
       });
-      return { added: 0, scanned: 0, uidValidity, uidNext: Number(mailbox.uidNext), limitHit: false };
+      return { added: 0, scanned: 0, uidValidity, uidNext: nextUid, limitHit: false };
     }
 
-    if (!empty && startUid > 0 && startUid >= Number(mailbox.uidNext) && state?.exists_count === mailbox.exists) {
+    if (!empty && startUid > 0 && startUid >= serverUidNext && state?.exists_count === existsCount) {
       upsertMailboxState({
         accountId,
         path,
         uidValidity,
-        uidNext: Number(mailbox.uidNext),
-        highestModSeq: Number(mailbox.highestModseq ?? 0),
-        existsCount: mailbox.exists,
+        uidNext: serverUidNext,
+        highestModSeq,
+        existsCount,
         lastSyncedAt: new Date().toISOString(),
       });
-      return { added: 0, scanned: 0, uidValidity, uidNext: Number(mailbox.uidNext), limitHit: false };
+      return { added: 0, scanned: 0, uidValidity, uidNext: serverUidNext, limitHit: false };
     }
 
     const range = startUid > 0 ? `${startUid}:*` : "1:*";
@@ -347,14 +365,20 @@ export async function syncMailbox(
     }
     flushBatch();
 
-    const nextUid = limitHit ? lastUid + 1 : Number(mailbox.uidNext);
+    // If the server never supplied UIDNEXT, derive it from the highest UID
+    // we actually saw. This is also the correct value after a limited sync.
+    const nextUid = limitHit
+      ? lastUid + 1
+      : serverUidNext > 0
+        ? serverUidNext
+        : Math.max(lastUid + 1, 1);
     upsertMailboxState({
       accountId,
       path,
       uidValidity,
       uidNext: nextUid,
-      highestModSeq: Number(mailbox.highestModseq ?? 0),
-      existsCount: mailbox.exists,
+      highestModSeq,
+      existsCount,
       lastSyncedAt: new Date().toISOString(),
     });
 

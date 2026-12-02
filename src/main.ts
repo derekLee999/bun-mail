@@ -5,17 +5,22 @@ import { join, resolve } from "node:path";
 import type {
   Account,
   CreateAccountInput,
+  Draft,
   Mailbox,
   MessageDetail,
+  OutgoingAttachment,
   ProviderId,
+  SendMessageInput,
   ThreadDetail,
   ThreadSummary,
 } from "../shared/types.ts";
 import { APP_NAME, APP_VERSION, ATTACHMENTS_DIR, HOST, PORT, WEB_DIST } from "./config.ts";
 import {
   deleteAccountRow,
+  deleteDraft,
   getAccountRow,
   getAttachment,
+  getDraft,
   getMessageBody,
   getMessageRow,
   getThreadRow,
@@ -27,14 +32,20 @@ import {
   listMessagesByThread,
   listThreadRows,
   mailboxCounts,
-  saveDraft,
+  saveDraft as saveDraftRow,
   setMessageShowImages,
+  updateAccountAvatar,
+  updateAccountDisplayName,
   type AccountRow,
+  type DraftRow,
   type MessageRow,
   type ThreadWithAccount,
 } from "./db/repo.ts";
-import { deletePassword, savePassword } from "./auth/keychain.ts";
+import { deletePassword, getPassword, savePassword } from "./auth/keychain.ts";
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
+import { providerPreset } from "./imap/providers.ts";
+import { buildMessage, parseRecipientList } from "./smtp/mime.ts";
+import { sendSmtp, SmtpError } from "./smtp/client.ts";
 import { avatarColor, errorMessage, log } from "./util.ts";
 import { closeDb, initDb } from "./db/index.ts";
 
@@ -49,6 +60,11 @@ const CORS_ORIGINS = new Set([
 ]);
 
 const encoder = new TextEncoder();
+
+// A 160px square JPEG stays far below this; the cap keeps a malformed or
+// oversized data URL out of SQLite while still allowing high-DPI avatars.
+const MAX_ACCOUNT_AVATAR_CHARS = 400_000;
+const ACCOUNT_AVATAR_PATTERN = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 interface SseClient {
   controller: ReadableStreamDefaultController<Uint8Array>;
@@ -107,6 +123,7 @@ export function startServer(manager: AccountManager): ServerHandle {
       displayName: row.display_name || row.email.split("@")[0],
       provider: row.provider as ProviderId,
       color: row.color,
+      avatar: row.avatar || undefined,
       sortOrder: row.sort_order,
       disabled: Boolean(row.disabled),
       createdAt: row.created_at,
@@ -157,6 +174,9 @@ export function startServer(manager: AccountManager): ServerHandle {
       mailboxPath: row.mailbox_path,
       uid: row.uid,
       uidValidity: row.uid_validity,
+      messageId: row.message_id,
+      inReplyTo: row.in_reply_to,
+      references: safeStringArray(row.references_json),
       subject: row.subject,
       from: {
         name: row.from_name ?? undefined,
@@ -198,6 +218,26 @@ export function startServer(manager: AccountManager): ServerHandle {
     }
 
     try {
+      // The API is bound to loopback, but a random web page can still issue
+      // "simple" cross-origin POSTs. Reject foreign origins and require a JSON
+      // content type for mutating calls (the app's own requests always use it).
+      if (method === "POST" || method === "PATCH" || method === "DELETE") {
+        const origin = request.headers.get("origin");
+        if (origin && !CORS_ORIGINS.has(origin)) {
+          return fail("forbidden origin", 403, cors);
+        }
+        if (method !== "DELETE") {
+          const length = request.headers.get("content-length") ?? "0";
+          const hasBody =
+            (length !== "0" && length !== "") ||
+            Boolean(request.headers.get("transfer-encoding"));
+          const type = (request.headers.get("content-type") ?? "").toLowerCase();
+          if (hasBody && !type.startsWith("application/json")) {
+            return fail("content-type must be application/json", 415, cors);
+          }
+        }
+      }
+
       if (pathname === "/api/health") {
         return json({ ok: true, name: APP_NAME, version: APP_VERSION }, 200, cors);
       }
@@ -232,6 +272,14 @@ export function startServer(manager: AccountManager): ServerHandle {
           return fail("暂不支持该邮箱服务商", 400, cors);
         }
 
+        const avatar = typeof body.avatar === "string" ? body.avatar.trim() : "";
+        if (
+          avatar &&
+          (avatar.length > MAX_ACCOUNT_AVATAR_CHARS || !ACCOUNT_AVATAR_PATTERN.test(avatar))
+        ) {
+          return fail("头像格式无效，请重新选择图片", 400, cors);
+        }
+
         await testImapConnection({ email, password, provider });
 
         const id = crypto.randomUUID();
@@ -241,6 +289,7 @@ export function startServer(manager: AccountManager): ServerHandle {
           display_name: (body.displayName ?? "").trim() || email.split("@")[0],
           provider,
           color: avatarColor(email),
+          avatar,
           sort_order: listAccountRows().length,
           disabled: 0,
           created_at: new Date().toISOString(),
@@ -251,6 +300,7 @@ export function startServer(manager: AccountManager): ServerHandle {
           display_name: row.display_name,
           provider: row.provider,
           color: row.color,
+          avatar: row.avatar,
           sort_order: row.sort_order,
           created_at: row.created_at,
         });
@@ -305,6 +355,36 @@ export function startServer(manager: AccountManager): ServerHandle {
         return json({ ok: true }, 200, cors);
       }
 
+      const nameMatch = pathname.match(/^\/api\/accounts\/([^/]+)\/name$/);
+      if (nameMatch && method === "POST") {
+        const id = nameMatch[1];
+        const row = getAccountRow(id);
+        if (!row) return fail("账号不存在", 404, cors);
+        const body = (await request.json()) as { displayName?: string };
+        const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+        if (!displayName) return fail("名称不能为空", 400, cors);
+        if (displayName.length > 60) return fail("名称不能超过 60 个字符", 400, cors);
+        updateAccountDisplayName(id, displayName);
+        return json(accountView({ ...row, display_name: displayName }), 200, cors);
+      }
+
+      const avatarMatch = pathname.match(/^\/api\/accounts\/([^/]+)\/avatar$/);
+      if (avatarMatch && method === "POST") {
+        const id = avatarMatch[1];
+        const row = getAccountRow(id);
+        if (!row) return fail("账号不存在", 404, cors);
+        const body = (await request.json()) as { avatar?: string };
+        const avatar = typeof body.avatar === "string" ? body.avatar.trim() : "";
+        if (
+          avatar &&
+          (avatar.length > MAX_ACCOUNT_AVATAR_CHARS || !ACCOUNT_AVATAR_PATTERN.test(avatar))
+        ) {
+          return fail("头像格式无效，请重新选择图片", 400, cors);
+        }
+        updateAccountAvatar(id, avatar);
+        return json(accountView({ ...row, avatar }), 200, cors);
+      }
+
       // --------------------------------------------------------- mailboxes
       if (pathname === "/api/mailboxes" && method === "GET") {
         const accountId = url.searchParams.get("account") ?? undefined;
@@ -335,6 +415,7 @@ export function startServer(manager: AccountManager): ServerHandle {
         const mailboxPath = url.searchParams.get("mailbox") ?? undefined;
         const viewParam = url.searchParams.get("view") ?? undefined;
         const q = url.searchParams.get("q") ?? undefined;
+        const unreadOnly = url.searchParams.get("unread") === "1";
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 50)));
         const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0));
 
@@ -349,6 +430,7 @@ export function startServer(manager: AccountManager): ServerHandle {
           accountId,
           mailboxPath,
           q,
+          unreadOnly,
           limit,
           offset,
         });
@@ -535,28 +617,173 @@ export function startServer(manager: AccountManager): ServerHandle {
 
       // ------------------------------------------------------------ drafts
       if (pathname === "/api/drafts" && method === "GET") {
-        return json(listDrafts(), 200, cors);
+        return json(listDrafts().map((row) => draftView(row, false)), 200, cors);
       }
 
       if (pathname === "/api/drafts" && method === "POST") {
-        const body = (await request.json()) as {
-          id?: string;
-          accountId?: string | null;
-          to?: string;
-          cc?: string;
-          subject?: string;
-          body?: string;
-        };
-        const id = body.id || crypto.randomUUID();
-        saveDraft({
+        const body = (await request.json()) as Record<string, unknown>;
+        const id =
+          typeof body.id === "string" && body.id.trim()
+            ? body.id.trim().slice(0, 200)
+            : crypto.randomUUID();
+        // Autosave omits `attachments` when the files did not change, so keep
+        // the previously stored bytes instead of wiping them on every keypress.
+        let attachments: OutgoingAttachment[];
+        try {
+          if (Object.prototype.hasOwnProperty.call(body, "attachments")) {
+            attachments = normalizeOutgoingAttachments(body.attachments);
+          } else {
+            const existing = getDraft(id);
+            attachments = existing ? storedAttachments(existing.attachments_json) : [];
+          }
+        } catch (error) {
+          return fail(errorMessage(error), 400, cors);
+        }
+        const html = typeof body.html === "string" ? body.html.slice(0, 30 * 1024 * 1024) : "";
+        const text =
+          typeof body.text === "string"
+            ? body.text.slice(0, 5 * 1024 * 1024)
+            : typeof body.body === "string"
+              ? body.body.slice(0, 5 * 1024 * 1024)
+              : "";
+        saveDraftRow({
           id,
-          accountId: body.accountId ?? null,
-          to: body.to ?? "",
-          cc: body.cc ?? "",
-          subject: body.subject ?? "",
-          body: body.body ?? "",
+          accountId: typeof body.accountId === "string" ? body.accountId : null,
+          to: stringList(body.to).slice(0, 100),
+          cc: stringList(body.cc).slice(0, 100),
+          bcc: stringList(body.bcc).slice(0, 100),
+          subject: typeof body.subject === "string" ? body.subject.slice(0, 4000) : "",
+          text,
+          html,
+          attachments,
+          inReplyTo:
+            typeof body.inReplyTo === "string" ? body.inReplyTo.slice(0, 2000) : null,
+          references: stringList(body.references).slice(0, 200),
         });
         return json({ ok: true, id }, 200, cors);
+      }
+
+      const draftMatch = pathname.match(/^\/api\/drafts\/([^/]+)$/);
+      if (draftMatch && method === "GET") {
+        const row = getDraft(decodeURIComponent(draftMatch[1]));
+        if (!row) return fail("草稿不存在", 404, cors);
+        return json(draftView(row, true), 200, cors);
+      }
+      if (draftMatch && method === "DELETE") {
+        deleteDraft(decodeURIComponent(draftMatch[1]));
+        return json({ ok: true }, 200, cors);
+      }
+
+      // -------------------------------------------------------------- send
+      if (pathname === "/api/send" && method === "POST") {
+        const body = (await request.json()) as SendMessageInput;
+        const accountId = typeof body.accountId === "string" ? body.accountId : "";
+        const account = getAccountRow(accountId);
+        if (!account) return fail("账号不存在", 404, cors);
+
+        const to = parseRecipientList(body.to as unknown as string | string[]);
+        const cc = parseRecipientList(body.cc as unknown as string | string[]);
+        const bcc = parseRecipientList(body.bcc as unknown as string | string[]);
+        const invalid = [...to.invalid, ...cc.invalid, ...bcc.invalid];
+        if (invalid.length) {
+          return fail(`收件地址无效：${invalid.slice(0, 3).join("、")}`, 400, cors);
+        }
+        if (!to.valid.length && !cc.valid.length && !bcc.valid.length) {
+          return fail("请至少填写一个收件人", 400, cors);
+        }
+
+        let attachments: OutgoingAttachment[];
+        try {
+          attachments = normalizeOutgoingAttachments(body.attachments);
+        } catch (error) {
+          return fail(errorMessage(error), 400, cors);
+        }
+
+        const html = typeof body.html === "string" ? body.html : "";
+        const text = typeof body.text === "string" ? body.text : "";
+        if (Buffer.byteLength(html, "utf8") > 30 * 1024 * 1024) {
+          return fail("正文过大", 413, cors);
+        }
+
+        const subject = typeof body.subject === "string" ? body.subject : "";
+        const references = stringList(body.references).slice(0, 200);
+        const preset = providerPreset(account.provider as ProviderId);
+        let password: string;
+        try {
+          password = await getPassword(account.email);
+        } catch {
+          return fail(
+            `钥匙串里找不到 ${account.email} 的密码，请先在账号菜单里更新授权码`,
+            400,
+            cors,
+          );
+        }
+
+        let built: ReturnType<typeof buildMessage>;
+        try {
+          built = buildMessage({
+            from: {
+              name: account.display_name || account.email.split("@")[0],
+              address: account.email,
+            },
+            to: to.valid,
+            cc: cc.valid,
+            bcc: bcc.valid,
+            subject,
+            html,
+            text,
+            attachments,
+            inReplyTo: typeof body.inReplyTo === "string" ? body.inReplyTo : null,
+            references,
+          });
+        } catch (error) {
+          return fail(errorMessage(error), 400, cors);
+        }
+
+        try {
+          await sendSmtp({
+            host: preset.smtpHost,
+            port: preset.smtpPort,
+            secure: preset.smtpSecure,
+            auth: { user: account.email, pass: password },
+            envelopeFrom: account.email,
+            recipients: built.envelope,
+            message: built.raw,
+          });
+        } catch (error) {
+          if (error instanceof SmtpError) {
+            log("smtp", `${account.email} send failed: ${error.message}`);
+            return fail(error.message, 502, cors);
+          }
+          log("smtp", `${account.email} send failed: ${errorMessage(error)}`);
+          return fail(`发件失败：${errorMessage(error)}`, 502, cors);
+        }
+
+        let sentMailbox: string | null = null;
+        let warning: string | undefined;
+        try {
+          const appended = await manager.appendSent(account.id, built.raw);
+          sentMailbox = appended.path;
+        } catch (error) {
+          warning = `邮件已发送，但没有保存到“已发送”：${errorMessage(error)}`;
+          log("smtp", `${account.email} append sent failed: ${errorMessage(error)}`);
+        }
+
+        if (typeof body.draftId === "string" && body.draftId) {
+          deleteDraft(body.draftId);
+        }
+        broadcast({ type: "mail", accountId: account.id });
+        return json(
+          {
+            ok: true,
+            messageId: built.messageId,
+            accepted: built.envelope,
+            sentMailbox,
+            warning,
+          },
+          200,
+          cors,
+        );
       }
 
       // -------------------------------------------------------------- sync
@@ -823,6 +1050,103 @@ function safeJson(value: string): Array<{ name?: string; address: string }> {
   } catch {
     return [];
   }
+}
+
+function safeStringArray(value: string): string[] {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function stringList(value: unknown): string[] {
+  const source = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[,;\n\r]+/) : [];
+  return source
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function storedAttachments(value: string): OutgoingAttachment[] {
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item === "object")
+      .map((item) => {
+        const row = item as Record<string, unknown>;
+        return {
+          filename: typeof row.filename === "string" ? row.filename : "attachment",
+          mimeType:
+            typeof row.mimeType === "string" ? row.mimeType : "application/octet-stream",
+          size: typeof row.size === "number" ? row.size : 0,
+          dataBase64: typeof row.dataBase64 === "string" ? row.dataBase64 : "",
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+function draftView(row: DraftRow, includeContent = false): Draft {
+  const attachments = storedAttachments(row.attachments_json);
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    to: safeStringArray(row.to_json),
+    cc: safeStringArray(row.cc_json),
+    bcc: safeStringArray(row.bcc_json),
+    subject: row.subject,
+    // The list endpoint is only used for the "上次草稿" prompt; skip the
+    // potentially multi-megabyte HTML/attachment payloads there.
+    html: includeContent ? row.html : "",
+    text: includeContent ? row.body : "",
+    attachments: includeContent
+      ? attachments
+      : attachments.map((attachment) => ({ ...attachment, dataBase64: "" })),
+    inReplyTo: row.in_reply_to,
+    references: safeStringArray(row.references_json),
+    updatedAt: row.updated_at,
+  };
+}
+
+function normalizeOutgoingAttachments(input: unknown): OutgoingAttachment[] {
+  if (input == null) return [];
+  if (!Array.isArray(input)) throw new Error("附件格式无效");
+  if (input.length > 20) throw new Error("附件数量不能超过 20 个");
+  let total = 0;
+  const out: OutgoingAttachment[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== "object") throw new Error("附件格式无效");
+    const row = item as Record<string, unknown>;
+    const data = String(row.dataBase64 ?? "")
+      .replace(/^data:[^;]+;base64,/, "")
+      .replace(/\s+/g, "");
+    if (!data) throw new Error("附件内容为空");
+    if (data.length > 28 * 1024 * 1024) throw new Error("单个附件不能超过 20 MB");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error("附件编码无效");
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.byteLength > 20 * 1024 * 1024) throw new Error("单个附件不能超过 20 MB");
+    total += bytes.byteLength;
+    if (total > 25 * 1024 * 1024) throw new Error("附件总大小不能超过 25 MB");
+    out.push({
+      filename:
+        typeof row.filename === "string" && row.filename.trim()
+          ? row.filename.trim().slice(0, 180)
+          : "attachment",
+      mimeType:
+        typeof row.mimeType === "string" && row.mimeType.trim()
+          ? row.mimeType.trim().slice(0, 120)
+          : "application/octet-stream",
+      size: bytes.byteLength,
+      dataBase64: data,
+    });
+  }
+  return out;
 }
 
 function serveStatic(pathname: string): Response | null {

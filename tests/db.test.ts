@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, initDb } from "../src/db/index.ts";
 import * as repo from "../src/db/repo.ts";
-import { ingestMessage } from "../src/imap/sync.ts";
+import { ingestMessage, syncMailbox } from "../src/imap/sync.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "bunmail-test-"));
 const accountId = crypto.randomUUID();
@@ -152,6 +152,20 @@ describe("listing and search", () => {
     });
     expect(sent.total).toBe(0);
   });
+
+  test("filters to threads that still have unread mail", () => {
+    const all = repo.listThreadRows({ view: "unified", limit: 50, offset: 0 });
+    const unread = repo.listThreadRows({
+      view: "unified",
+      unreadOnly: true,
+      limit: 50,
+      offset: 0,
+    });
+
+    expect(unread.total).toBeLessThanOrEqual(all.total);
+    expect(unread.total).toBeGreaterThan(0);
+    for (const row of unread.rows) expect(row.has_unread).toBe(1);
+  });
 });
 
 describe("flags and deletion", () => {
@@ -184,14 +198,23 @@ describe("drafts", () => {
     repo.saveDraft({
       id: "draft-1",
       accountId,
-      to: "a@example.com",
-      cc: "",
+      to: ["a@example.com"],
+      cc: [],
+      bcc: ["secret@example.com"],
       subject: "草稿",
-      body: "hello",
+      text: "hello",
+      html: "<p>hello</p>",
+      attachments: [],
+      inReplyTo: null,
+      references: [],
     });
     const drafts = repo.listDrafts();
     expect(drafts.length).toBe(1);
     expect(drafts[0].subject).toBe("草稿");
+    expect(drafts[0].bcc_json).toBe('["secret@example.com"]');
+    expect(repo.getDraft("draft-1")?.html).toBe("<p>hello</p>");
+    repo.deleteDraft("draft-1");
+    expect(repo.getDraft("draft-1")).toBeNull();
   });
 });
 describe("message preferences", () => {
@@ -220,5 +243,112 @@ describe("message preferences", () => {
     expect(repo.getMessageRow(id)?.show_images).toBe(1);
     repo.setMessageShowImages(id, false);
     expect(repo.getMessageRow(id)?.show_images).toBe(0);
+  });
+});
+
+describe("mailbox state sync", () => {
+  test("handles folders whose SELECT response omits UIDNEXT", async () => {
+    const path = "163/草稿箱";
+    const client = {
+      mailbox: { path, exists: 0, uidValidity: 42 },
+      getMailboxLock: async () => ({ release() {} }),
+      fetch: async function* () {},
+    } as unknown as Parameters<typeof syncMailbox>[0]["client"];
+
+    const result = await syncMailbox({ accountId, client, role: "drafts" }, path);
+    expect(result.added).toBe(0);
+    expect(result.uidNext).toBe(1);
+    expect(repo.getMailboxState(accountId, path)?.uid_next).toBe(1);
+  });
+
+  test("derives UIDNEXT when the server omits it for a non-empty folder", async () => {
+    const path = "163/已发送";
+    const messages = [
+      {
+        uid: 12,
+        size: 100,
+        flags: new Set<string>(),
+        internalDate: new Date("2026-12-02T08:00:00Z"),
+        envelope: {
+          subject: "已发送测试",
+          messageId: "<sent-12@example.com>",
+          from: [{ address: "me@example.com" }],
+          to: [{ address: "you@example.com" }],
+        },
+      },
+    ];
+    const client = {
+      mailbox: { path, exists: 1, uidValidity: 43 },
+      getMailboxLock: async () => ({ release() {} }),
+      fetch: async function* () {
+        for (const message of messages) yield message;
+      },
+    } as unknown as Parameters<typeof syncMailbox>[0]["client"];
+
+    const result = await syncMailbox({ accountId, client, role: "sent" }, path);
+    expect(result.added).toBe(1);
+    expect(result.uidNext).toBe(13);
+    expect(repo.getMailboxState(accountId, path)?.uid_next).toBe(13);
+  });
+});
+
+describe("account name", () => {
+  test("updates the display name", () => {
+    const id = crypto.randomUUID();
+    repo.insertAccount({
+      id,
+      email: "rename@example.com",
+      display_name: "旧名称",
+      provider: "gmail",
+      color: "#2f5fd0",
+      sort_order: 9,
+      created_at: new Date().toISOString(),
+    });
+
+    repo.updateAccountDisplayName(id, "工作邮箱");
+    expect(repo.getAccountRow(id)?.display_name).toBe("工作邮箱");
+  });
+});
+
+describe("account avatar", () => {
+  test("stores and reads back an uploaded avatar data url", () => {
+    const id = crypto.randomUUID();
+    const avatar = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+    repo.insertAccount({
+      id,
+      email: "avatar@example.com",
+      display_name: "Avatar",
+      provider: "163",
+      color: "#d93a3a",
+      avatar,
+      sort_order: 1,
+      created_at: new Date().toISOString(),
+    });
+
+    expect(repo.getAccountRow(id)?.avatar).toBe(avatar);
+  });
+
+  test("replaces and clears an avatar after the account exists", () => {
+    const id = crypto.randomUUID();
+    repo.insertAccount({
+      id,
+      email: "avatar-update@example.com",
+      display_name: "Avatar",
+      provider: "qq",
+      color: "#12b7f5",
+      sort_order: 2,
+      created_at: new Date().toISOString(),
+    });
+
+    const first = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+    repo.updateAccountAvatar(id, first);
+    expect(repo.getAccountRow(id)?.avatar).toBe(first);
+
+    const second = "data:image/png;base64,iVBORw0KGgo=";
+    repo.updateAccountAvatar(id, second);
+    expect(repo.getAccountRow(id)?.avatar).toBe(second);
+
+    repo.updateAccountAvatar(id, "");
+    expect(repo.getAccountRow(id)?.avatar).toBe("");
   });
 });

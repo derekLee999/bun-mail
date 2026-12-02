@@ -35,6 +35,8 @@ export interface Account {
   displayName: string;
   provider: ProviderId;
   color: string;
+  /** Optional square avatar chosen by the user, stored as an image data URL. */
+  avatar?: string;
   sortOrder: number;
   disabled: boolean;
   createdAt: string;
@@ -102,6 +104,9 @@ export interface MessageDetail {
   mailboxPath: string;
   uid: number;
   uidValidity: number;
+  messageId: string | null;
+  inReplyTo: string | null;
+  references: string[];
   subject: string;
   from: Participant;
   to: Participant[];
@@ -125,14 +130,59 @@ export interface ThreadDetail {
   messages: MessageDetail[];
 }
 
+/**
+ * A file attached to an outgoing message. The bytes stay in the composer /
+ * a local draft until the message is sent; the API caps both the individual
+ * file and the total payload.
+ */
+export interface OutgoingAttachment {
+  filename: string;
+  mimeType: string;
+  size: number;
+  dataBase64: string;
+}
+
 export interface Draft {
   id: string;
   accountId: string | null;
-  to: string;
-  cc: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
   subject: string;
-  body: string;
+  html: string;
+  text: string;
+  attachments: OutgoingAttachment[];
+  inReplyTo: string | null;
+  references: string[];
   updatedAt: string;
+}
+
+export interface SendMessageInput {
+  accountId: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  html?: string;
+  text?: string;
+  attachments?: OutgoingAttachment[];
+  inReplyTo?: string | null;
+  references?: string[];
+  draftId?: string | null;
+}
+
+export interface SendMessageResult {
+  ok: true;
+  messageId: string;
+  accepted: string[];
+  sentMailbox: string | null;
+  warning?: string;
+}
+
+export interface ProviderHelpStep {
+  text: string;
+  action: string;
+  url: string;
 }
 
 export interface ProviderPreset {
@@ -141,8 +191,15 @@ export interface ProviderPreset {
   host: string;
   port: number;
   secure: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
   authLabel: string;
+  /** One-line explanation shown next to the provider name. */
+  authHint: string;
   help: string;
+  /** Numbered instructions with a deep link to the provider's settings. */
+  steps: ProviderHelpStep[];
   color: string;
 }
 
@@ -151,6 +208,8 @@ export interface CreateAccountInput {
   password: string;
   provider: ProviderId;
   displayName?: string;
+  /** Optional square avatar as an image data URL. */
+  avatar?: string;
 }
 
 export interface ThreadQuery {
@@ -158,6 +217,8 @@ export interface ThreadQuery {
   mailboxPath?: string;
   view?: "unified" | "account" | "mailbox" | "sent" | "search";
   q?: string;
+  /** Keep only threads that still have an unread message. */
+  unreadOnly?: boolean;
   limit?: number;
   offset?: number;
 }

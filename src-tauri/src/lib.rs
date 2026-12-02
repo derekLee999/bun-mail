@@ -4,6 +4,97 @@ use tauri::{Manager, RunEvent, WindowEvent};
 
 struct Sidecar(Mutex<Option<Child>>);
 
+/// Formats offered by the avatar picker. Anything that is not a common raster
+/// image stays unselectable in the native panel, and the web layer validates
+/// against the same list before it decodes the bytes.
+#[cfg(target_os = "macos")]
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
+#[cfg(target_os = "macos")]
+const MAX_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct PickedImage {
+    name: String,
+    mime: String,
+    data_url: String,
+    size: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn mime_for_extension(extension: &str) -> Option<&'static str> {
+    match extension {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "tif" | "tiff" => Some("image/tiff"),
+        _ => None,
+    }
+}
+
+/// Open the macOS open panel restricted to common image formats and return the
+/// chosen file as a data URL, so the avatar pipeline never touches the
+/// filesystem directly.
+#[tauri::command]
+async fn pick_image() -> Result<Option<PickedImage>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let picked = tauri::async_runtime::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .set_title("选择图片")
+                .add_filter("常见图片格式", IMAGE_EXTENSIONS)
+                .pick_file()
+        })
+        .await
+        .map_err(|error| format!("无法打开文件选择框：{error}"))?;
+
+        let Some(path) = picked else {
+            return Ok(None);
+        };
+
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mime = mime_for_extension(&extension)
+            .ok_or_else(|| "只支持 PNG、JPEG、GIF、WebP、BMP 或 TIFF 图片".to_string())?;
+
+        let metadata =
+            std::fs::metadata(&path).map_err(|error| format!("无法读取这张图片：{error}"))?;
+        if metadata.len() > MAX_IMAGE_BYTES {
+            return Err("图片不能超过 15 MB".to_string());
+        }
+
+        let bytes = std::fs::read(&path).map_err(|error| format!("无法读取这张图片：{error}"))?;
+        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return Err("图片不能超过 15 MB".to_string());
+        }
+
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("avatar.{extension}"));
+
+        return Ok(Some(PickedImage {
+            name,
+            mime: mime.to_string(),
+            data_url: format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
+            size: bytes.len() as u64,
+        }));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("当前平台暂不支持系统文件选择框".to_string())
+    }
+}
+
 fn spawn_server() -> std::io::Result<Child> {
     // Debug builds always run the TypeScript entrypoint so `tauri dev` picks
     // up server changes. Release builds use the bundled sidecar.
@@ -13,14 +104,52 @@ fn spawn_server() -> std::io::Result<Child> {
         let root = manifest_dir.parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "project root not found")
         })?;
-        Command::new("bun")
-            .arg("run")
-            .arg("src/main.ts")
-            .current_dir(root)
-            .env("BUN_MAIL_PORT", "43117")
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
+
+        // LaunchServices does not necessarily inherit the user's shell PATH,
+        // so `open "Bun Mail.app"` can start the debug shell without finding
+        // `bun` on PATH. Try the common install locations explicitly instead
+        // of leaving the app without a sidecar.
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(value) = std::env::var("BUN_MAIL_BUN") {
+            if !value.trim().is_empty() {
+                candidates.push(value);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(format!("{home}/.bun/bin/bun"));
+        }
+        candidates.push("/opt/homebrew/bin/bun".to_string());
+        candidates.push("/usr/local/bin/bun".to_string());
+        candidates.push("bun".to_string());
+
+        let mut last_error: Option<std::io::Error> = None;
+        for candidate in candidates {
+            if candidate != "bun" && !std::path::Path::new(&candidate).is_file() {
+                continue;
+            }
+            let result = Command::new(&candidate)
+                .arg("run")
+                .arg("src/main.ts")
+                .current_dir(root)
+                .env("BUN_MAIL_PORT", "43117")
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn();
+            match result {
+                Ok(child) => return Ok(child),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "bun executable not found; set BUN_MAIL_BUN to its absolute path",
+            )
+        }))
     }
 
     #[cfg(not(debug_assertions))]
@@ -69,6 +198,7 @@ pub fn run() {
             }
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![pick_image])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| match event {

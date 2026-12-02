@@ -3,11 +3,13 @@ import { createPortal } from "react-dom";
 import type { Account, Mailbox, MailboxRole } from "@shared/types";
 import {
   ArchiveIcon,
+  CameraIcon,
   ChevronIcon,
+  ComposeIcon,
+  EditIcon,
   CopyIcon,
   FileIcon,
   InboxIcon,
-  MailIcon,
   PlusIcon,
   RefreshIcon,
   SendIcon,
@@ -16,6 +18,8 @@ import {
 } from "./Icons.tsx";
 import { sameSelection, type Selection } from "../types.ts";
 import { mailboxDisplayName } from "../lib/format.ts";
+import Avatar from "./Avatar.tsx";
+import appIcon from "../assets/app-icon.png";
 
 interface SidebarProps {
   accounts: Account[];
@@ -23,10 +27,13 @@ interface SidebarProps {
   selection: Selection;
   onSelect: (selection: Selection) => void;
   onAddAccount: () => void;
+  onCompose: () => void;
   onReconnect: (account: Account) => void;
   onRemove: (account: Account) => void;
   onReauth: (account: Account) => void;
   onCopyAccount: (account: Account) => void;
+  onChangeAvatar: (account: Account) => void;
+  onChangeName: (account: Account) => void;
 }
 
 const ROLE_ORDER: MailboxRole[] = [
@@ -85,10 +92,13 @@ export default function Sidebar({
   selection,
   onSelect,
   onAddAccount,
+  onCompose,
   onReconnect,
   onRemove,
   onReauth,
   onCopyAccount,
+  onChangeAvatar,
+  onChangeName,
 }: SidebarProps) {
   const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
     loadCollapsedAccounts,
@@ -153,15 +163,19 @@ export default function Sidebar({
   return (
     <aside className="sidebar">
       <div className="brand" data-tauri-drag-region="deep">
-        <div className="brand-mark">
-          <MailIcon size={18} />
+        <div className="brand-mark app-mark">
+          <img src={appIcon} alt="" draggable={false} />
         </div>
         <div className="brand-text">
           <strong>Bun Mail</strong>
           <span>本地优先 · 多账号</span>
         </div>
-        <button className="icon-button" title="添加邮箱账号" onClick={onAddAccount}>
-          <PlusIcon size={17} />
+        <button
+          className="icon-button brand-compose"
+          title="写邮件 (c)"
+          onClick={onCompose}
+        >
+          <ComposeIcon size={17} />
         </button>
       </div>
 
@@ -177,10 +191,7 @@ export default function Sidebar({
       <div className="sidebar-scroll">
         {accounts.length === 0 && (
           <div className="sidebar-empty">
-            还没有账号。
-            <button className="link" onClick={onAddAccount}>
-              添加第一个邮箱
-            </button>
+            还没有账号，点下方「添加邮箱账号」开始。
           </div>
         )}
 
@@ -201,21 +212,46 @@ export default function Sidebar({
             .reduce((sum, box) => sum + (box.unread ?? 0), 0);
 
           const isCollapsed = collapsedAccounts.has(account.id);
+          // Selecting an account opens its inbox directly instead of a
+          // separate "all mail for this account" view.
+          const inboxBox = boxes.find((box) => box.role === "inbox");
+          const headerSelected =
+            "accountId" in selection && selection.accountId === account.id;
+          const state = account.status.state;
+          const busy = state === "syncing" || state === "connecting";
+          const problem = state === "error" || state === "auth";
+          const statusTitle = [
+            account.status.message || STATUS_LABEL[state],
+            account.status.mode === "idle"
+              ? "IMAP IDLE 实时"
+              : account.status.mode === "polling"
+                ? "轮询"
+                : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
 
           return (
             <section className="account" key={account.id}>
               <header
-                className={`account-header ${
-                  sameSelection(selection, { kind: "account", accountId: account.id })
-                    ? "selected"
-                    : ""
-                }`}
-                onClick={() => onSelect({ kind: "account", accountId: account.id })}
+                className={`account-header ${headerSelected ? "selected" : ""} state-${state}`}
+                onClick={() => {
+                  if (inboxBox) {
+                    onSelect({
+                      kind: "mailbox",
+                      accountId: account.id,
+                      path: inboxBox.path,
+                      role: "inbox",
+                    });
+                  } else {
+                    onSelect({ kind: "account", accountId: account.id });
+                  }
+                }}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
                   const width = 188;
-                  const height = 172;
+                  const height = 250;
                   setContextMenu({
                     account,
                     x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
@@ -223,27 +259,37 @@ export default function Sidebar({
                   });
                 }}
               >
-                <span className="account-dot" style={{ background: account.color }} />
+                <span
+                  className={`account-avatar-wrap ${busy ? "is-busy" : ""}`}
+                  title={statusTitle}
+                >
+                  {account.avatar ? (
+                    <Avatar
+                      className="account-avatar"
+                      person={{ name: account.displayName, address: account.email }}
+                      src={account.avatar}
+                      size={22}
+                    />
+                  ) : (
+                    <span className="account-dot" style={{ background: account.color }} />
+                  )}
+                  {problem && <span className="account-status-badge is-problem" />}
+                  {state === "offline" && <span className="account-status-badge is-offline" />}
+                </span>
                 <div className="account-meta">
                   <span className="account-name">
                     {account.displayName || account.email.split("@")[0]}
                   </span>
                   <span className="account-email">{account.email}</span>
                 </div>
-                <span
-                  className={`status-dot status-${account.status.state}`}
-                  title={[
-                    account.status.message || STATUS_LABEL[account.status.state],
-                    account.status.mode === "idle"
-                      ? "IMAP IDLE 实时"
-                      : account.status.mode === "polling"
-                        ? "轮询"
-                        : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                />
                 <div className="account-actions" onClick={(event) => event.stopPropagation()}>
+                  <button
+                    className="icon-button small"
+                    title="刷新这个账号"
+                    onClick={() => onReconnect(account)}
+                  >
+                    <RefreshIcon size={14} />
+                  </button>
                   <button
                     className="icon-button small chevron"
                     title={isCollapsed ? "展开文件夹" : "折叠文件夹"}
@@ -319,8 +365,15 @@ export default function Sidebar({
       </div>
 
       <div className="sidebar-footer">
-        <span>只收信 · 本地缓存</span>
-        <span className="muted">v0.1</span>
+        <button
+          type="button"
+          className="add-account-button"
+          title="添加邮箱账号"
+          onClick={onAddAccount}
+        >
+          <PlusIcon size={15} />
+          添加邮箱账号
+        </button>
       </div>
 
       {contextMenu &&
@@ -367,6 +420,28 @@ export default function Sidebar({
             >
               <CopyIcon size={15} />
               复制账号
+            </button>
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const account = contextMenu.account;
+                setContextMenu(null);
+                onChangeName(account);
+              }}
+            >
+              <EditIcon size={15} />
+              修改名称
+            </button>
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const account = contextMenu.account;
+                setContextMenu(null);
+                onChangeAvatar(account);
+              }}
+            >
+              <CameraIcon size={15} />
+              修改头像
             </button>
             <div className="context-menu-separator" />
             <button

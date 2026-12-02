@@ -22,4 +22,27 @@ describe("provider presets", () => {
     expect(providerPreset("qq").host).toBe("imap.qq.com");
     expect(providerPreset("163").host).toBe("imap.163.com");
   });
+
+  test("ships auth guidance with official https links", () => {
+    for (const preset of Object.values(PROVIDERS)) {
+      expect(preset.authHint.length).toBeGreaterThan(0);
+      expect(preset.steps).toHaveLength(2);
+      for (const step of preset.steps) {
+        expect(step.text.length).toBeGreaterThan(0);
+        expect(step.action.length).toBeGreaterThan(0);
+        expect(step.url.startsWith("https://")).toBe(true);
+      }
+    }
+  });
+
+  test("uses implicit TLS SMTP on port 465", () => {
+    for (const preset of Object.values(PROVIDERS)) {
+      expect(preset.smtpPort).toBe(465);
+      expect(preset.smtpSecure).toBe(true);
+      expect(preset.smtpHost.startsWith("smtp.")).toBe(true);
+    }
+    expect(providerPreset("gmail").smtpHost).toBe("smtp.gmail.com");
+    expect(providerPreset("qq").smtpHost).toBe("smtp.qq.com");
+    expect(providerPreset("163").smtpHost).toBe("smtp.163.com");
+  });
 });

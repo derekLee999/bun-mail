@@ -18,11 +18,41 @@ export function initDb(path: string = DB_PATH): Database {
   db.exec(SCHEMA_SQL);
   // Lightweight forward migration for databases created before the column
   // existed. CREATE TABLE IF NOT EXISTS does not alter existing tables.
+  const accountColumns = db.query("PRAGMA table_info(account)").all() as Array<{
+    name: string;
+  }>;
+  if (!accountColumns.some((column) => column.name === "avatar")) {
+    db.exec("ALTER TABLE account ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
+  }
+
   const messageColumns = db.query("PRAGMA table_info(message)").all() as Array<{
     name: string;
   }>;
   if (!messageColumns.some((column) => column.name === "show_images")) {
     db.exec("ALTER TABLE message ADD COLUMN show_images INTEGER NOT NULL DEFAULT 0");
+  }
+
+  // The composer grew from a plain-text v1 draft into a rich draft with
+  // Cc/Bcc, attachments and reply headers. Keep existing local drafts by
+  // adding the new columns in place.
+  const draftColumns = db.query("PRAGMA table_info(draft)").all() as Array<{
+    name: string;
+  }>;
+  const draftMigrations: Array<[string, string]> = [
+    ["bcc_json", "ALTER TABLE draft ADD COLUMN bcc_json TEXT NOT NULL DEFAULT '[]'"],
+    ["html", "ALTER TABLE draft ADD COLUMN html TEXT NOT NULL DEFAULT ''"],
+    [
+      "attachments_json",
+      "ALTER TABLE draft ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
+    ],
+    ["in_reply_to", "ALTER TABLE draft ADD COLUMN in_reply_to TEXT"],
+    [
+      "references_json",
+      "ALTER TABLE draft ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'",
+    ],
+  ];
+  for (const [name, sql] of draftMigrations) {
+    if (!draftColumns.some((column) => column.name === name)) db.exec(sql);
   }
   log("db", `opened ${path}`);
   return db;

@@ -57,8 +57,8 @@
       "icons/icon.ico"
     ],
     "category": "Productivity",
-    "shortDescription": "本地优先的多账号收信客户端",
-    "longDescription": "Bun Mail 是一个本地优先的 macOS 邮件客户端：IMAP 收信、SQLite 缓存、全文搜索，发信入口保留但暂未接入 SMTP。",
+    "shortDescription": "本地优先的多账号邮件客户端",
+    "longDescription": "Bun Mail 是一个本地优先的 macOS 邮件客户端：IMAP 收信、SQLite 缓存、全文搜索，以及参考 Fog 设计的富文本写信窗口和 SMTP 发信。",
     "macOS": {
       "minimumSystemVersion": "13.0"
     }

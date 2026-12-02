@@ -1,5 +1,5 @@
 import { getDb } from "./index.ts";
-import type { MailboxRole, ThreadQuery } from "../../shared/types.ts";
+import type { MailboxRole, OutgoingAttachment, ThreadQuery } from "../../shared/types.ts";
 import { stripHtml } from "../util.ts";
 
 export interface AccountRow {
@@ -8,6 +8,7 @@ export interface AccountRow {
   display_name: string;
   provider: string;
   color: string;
+  avatar: string;
   sort_order: number;
   disabled: number;
   created_at: string;
@@ -120,15 +121,33 @@ export function insertAccount(row: {
   display_name: string;
   provider: string;
   color: string;
+  avatar?: string;
   sort_order: number;
   created_at: string;
 }): void {
   getDb()
     .query(
-      `INSERT INTO account (id, email, display_name, provider, color, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO account (id, email, display_name, provider, color, avatar, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(row.id, row.email, row.display_name, row.provider, row.color, row.sort_order, row.created_at);
+    .run(
+      row.id,
+      row.email,
+      row.display_name,
+      row.provider,
+      row.color,
+      row.avatar ?? "",
+      row.sort_order,
+      row.created_at,
+    );
+}
+
+export function updateAccountDisplayName(id: string, displayName: string): void {
+  getDb().query("UPDATE account SET display_name = ? WHERE id = ?").run(displayName, id);
+}
+
+export function updateAccountAvatar(id: string, avatar: string): void {
+  getDb().query("UPDATE account SET avatar = ? WHERE id = ?").run(avatar, id);
 }
 
 export function deleteAccountRow(id: string): void {
@@ -207,6 +226,13 @@ export function upsertMailboxState(row: {
   existsCount: number;
   lastSyncedAt: string;
 }): void {
+  // These columns are NOT NULL. Bun's SQLite binding turns NaN into NULL,
+  // which produced `NOT NULL constraint failed: mailbox_state.uid_next` for
+  // folders whose SELECT response omitted UIDNEXT.
+  const safe = (value: number): number => {
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : 0;
+  };
   getDb()
     .query(
       `INSERT INTO mailbox_state
@@ -222,10 +248,10 @@ export function upsertMailboxState(row: {
     .run(
       row.accountId,
       row.path,
-      row.uidValidity,
-      row.uidNext,
-      row.highestModSeq,
-      row.existsCount,
+      safe(row.uidValidity),
+      safe(row.uidNext),
+      safe(row.highestModSeq),
+      safe(row.existsCount),
       row.lastSyncedAt,
     );
 }
@@ -437,6 +463,10 @@ export function listThreadRows(query: ThreadQuery & { limit: number; offset: num
     }
   } else {
     where.push("t.in_inbox = 1");
+  }
+
+  if (query.unreadOnly) {
+    where.push("t.has_unread = 1");
   }
 
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
@@ -785,51 +815,83 @@ export function mailboxCounts(): Array<{
 
 // ------------------------------------------------------------------ drafts
 
-export function saveDraft(row: {
-  id: string;
-  accountId: string | null;
-  to: string;
-  cc: string;
-  subject: string;
-  body: string;
-}): void {
-  getDb()
-    .query(
-      `INSERT INTO draft (id, account_id, to_json, cc_json, subject, body, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         account_id = excluded.account_id, to_json = excluded.to_json, cc_json = excluded.cc_json,
-         subject = excluded.subject, body = excluded.body, updated_at = excluded.updated_at`,
-    )
-    .run(
-      row.id,
-      row.accountId,
-      JSON.stringify(row.to.split(",").map((s) => s.trim()).filter(Boolean)),
-      JSON.stringify(row.cc.split(",").map((s) => s.trim()).filter(Boolean)),
-      row.subject,
-      row.body,
-      new Date().toISOString(),
-    );
-}
-
-export function listDrafts(): Array<{
+export interface DraftRow {
   id: string;
   account_id: string | null;
   to_json: string;
   cc_json: string;
+  bcc_json: string;
   subject: string;
   body: string;
+  html: string;
+  attachments_json: string;
+  in_reply_to: string | null;
+  references_json: string;
   updated_at: string;
-}> {
-  return getDb().query("SELECT * FROM draft ORDER BY updated_at DESC").all() as Array<{
-    id: string;
-    account_id: string | null;
-    to_json: string;
-    cc_json: string;
-    subject: string;
-    body: string;
-    updated_at: string;
-  }>;
+}
+
+export interface DraftInput {
+  id: string;
+  accountId: string | null;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  text: string;
+  html: string;
+  attachments: OutgoingAttachment[];
+  inReplyTo?: string | null;
+  references: string[];
+}
+
+export function saveDraft(row: DraftInput): void {
+  getDb()
+    .query(
+      `INSERT INTO draft (
+         id, account_id, to_json, cc_json, bcc_json, subject, body, html,
+         attachments_json, in_reply_to, references_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         account_id = excluded.account_id,
+         to_json = excluded.to_json,
+         cc_json = excluded.cc_json,
+         bcc_json = excluded.bcc_json,
+         subject = excluded.subject,
+         body = excluded.body,
+         html = excluded.html,
+         attachments_json = excluded.attachments_json,
+         in_reply_to = excluded.in_reply_to,
+         references_json = excluded.references_json,
+         updated_at = excluded.updated_at`,
+    )
+    .run(
+      row.id,
+      row.accountId,
+      JSON.stringify(row.to),
+      JSON.stringify(row.cc),
+      JSON.stringify(row.bcc),
+      row.subject,
+      row.text,
+      row.html,
+      JSON.stringify(row.attachments),
+      row.inReplyTo ?? null,
+      JSON.stringify(row.references),
+      new Date().toISOString(),
+    );
+}
+
+export function getDraft(id: string): DraftRow | null {
+  return (getDb().query("SELECT * FROM draft WHERE id = ?").get(id) as DraftRow) ?? null;
+}
+
+export function listDrafts(): DraftRow[] {
+  return getDb()
+    .query("SELECT * FROM draft ORDER BY updated_at DESC")
+    .all() as DraftRow[];
+}
+
+export function deleteDraft(id: string): void {
+  getDb().query("DELETE FROM draft WHERE id = ?").run(id);
 }
 
 // --------------------------------------------------------------------- kv

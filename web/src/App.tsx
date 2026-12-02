@@ -14,18 +14,30 @@ import Reader from "./components/Reader.tsx";
 import AddAccountModal from "./components/AddAccountModal.tsx";
 import Composer, { type ComposerSeed } from "./components/Composer.tsx";
 import ReauthModal from "./components/ReauthModal.tsx";
+import RenameAccountModal from "./components/RenameAccountModal.tsx";
+import appIcon from "./assets/app-icon.png";
 import {
-  MailIcon,
   PlusIcon,
-  RefreshIcon,
   SearchIcon,
   CloseIcon,
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
-import { mailboxDisplayName } from "./lib/format.ts";
+import { fullDate, mailboxDisplayName, personLabel } from "./lib/format.ts";
 import { copyText } from "./lib/clipboard.ts";
+import { fileToAvatarDataUrl } from "./lib/avatar.ts";
+import { pickImageFile } from "./lib/picker.ts";
+import { escapeHtml } from "./lib/compose.ts";
 
 const PAGE_SIZE = 50;
+const UNREAD_ONLY_KEY = "bunmail.unreadOnly";
+
+function loadUnreadOnly(): boolean {
+  try {
+    return localStorage.getItem(UNREAD_ONLY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function selectionTitle(
   selection: Selection,
@@ -37,12 +49,21 @@ function selectionTitle(
   if (selection.kind === "unified") return "统一收件箱";
   if (selection.kind === "sent") return "已发送";
   if (selection.kind === "account") {
-    return accounts.find((account) => account.id === selection.accountId)?.email ?? "账号";
+    // An account selection is its inbox; the title shows the account's
+    // display name rather than the raw address.
+    return accounts.find((account) => account.id === selection.accountId)?.displayName ?? "收件箱";
   }
   const mailbox = mailboxes.find(
     (box) => box.accountId === selection.accountId && box.path === selection.path,
   );
-  return mailbox ? mailboxDisplayName(mailbox) : "文件夹";
+  if (!mailbox) return "文件夹";
+  if (mailbox.role === "inbox") {
+    return (
+      accounts.find((account) => account.id === selection.accountId)?.displayName ??
+      mailboxDisplayName(mailbox)
+    );
+  }
+  return mailboxDisplayName(mailbox);
 }
 
 function selectionAccountId(selection: Selection): string | null {
@@ -65,12 +86,15 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false);
   const [composer, setComposer] = useState<ComposerSeed | null>(null);
   const [reauthAccount, setReauthAccount] = useState<Account | null>(null);
+  const [renameAccount, setRenameAccount] = useState<Account | null>(null);
+  const [unreadOnly, setUnreadOnly] = useState(loadUnreadOnly);
   const [toast, setToast] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const selectionRef = useRef(selection);
   const queryRef = useRef(query);
+  const unreadRef = useRef(unreadOnly);
   const threadsRef = useRef(threads);
   const selectedRef = useRef(selectedThreadId);
   const syncedMailboxes = useRef(new Set<string>());
@@ -81,12 +105,21 @@ export default function App() {
 
   selectionRef.current = selection;
   queryRef.current = query;
+  unreadRef.current = unreadOnly;
   threadsRef.current = threads;
   selectedRef.current = selectedThreadId;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(UNREAD_ONLY_KEY, unreadOnly ? "1" : "0");
+    } catch {
+      // localStorage can be unavailable; the filter still works this session
+    }
+  }, [unreadOnly]);
 
   useEffect(() => {
     if (!toast) return;
@@ -106,12 +139,14 @@ export default function App() {
     }
   }, []);
 
-  const refreshMailboxes = useCallback(async () => {
+  const refreshMailboxes = useCallback(async (): Promise<Mailbox[]> => {
     try {
       const list = await api.mailboxes();
       setMailboxes(list);
+      return list;
     } catch {
       // backend banner is handled by accounts
+      return [];
     }
   }, []);
 
@@ -120,6 +155,8 @@ export default function App() {
     const params = new URLSearchParams();
     params.set("limit", String(PAGE_SIZE));
     params.set("offset", String(append ? threadsRef.current.length : 0));
+
+    if (unreadRef.current) params.set("unread", "1");
 
     const q = queryRef.current.trim();
     if (q) {
@@ -331,24 +368,68 @@ export default function App() {
   const replyTo = useCallback(
     (message: MessageDetail) => {
       const body = bodies[message.id];
-      const quoted = (body?.text || body?.html?.replace(/<[^>]+>/g, " ") || "").trim();
+      const quoted = (
+        body?.text ||
+        body?.html?.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ") ||
+        ""
+      )
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+        .slice(0, 4000);
+      const ownAddress = accounts
+        .find((account) => account.id === message.accountId)
+        ?.email.toLowerCase();
+      const replyAddress =
+        message.from.address.toLowerCase() === ownAddress
+          ? message.to[0]?.address ?? message.from.address
+          : message.from.address;
+      const quoteHeader = `${fullDate(message.dateSent || message.dateReceived)}，${personLabel(
+        message.from,
+      )} 写道：`;
+      const quotedHtml = quoted
+        ? escapeHtml(quoted).replace(/\n/g, "<br>")
+        : "（原邮件正文未加载）";
       setComposer({
         accountId: message.accountId,
-        to: message.from.address,
+        to: [replyAddress],
         subject: /^re:/i.test(message.subject) ? message.subject : `Re: ${message.subject}`,
-        body: `\n\n\n-------- 原邮件 --------\n${quoted.slice(0, 2000)}`,
+        bodyHtml: `<p><br></p><p class="bunmail-quote-header" style="color:#6f6f68;font-size:13px">${escapeHtml(
+          quoteHeader,
+        )}</p><blockquote style="margin:10px 0;padding-left:12px;border-left:3px solid #d8d8d2;color:#6f6f68">${quotedHtml}</blockquote>`,
+        bodyText: `\n\n${quoteHeader}\n> ${quoted.replace(/\n/g, "\n> ")}`,
+        inReplyTo: message.messageId,
+        references: [
+          ...new Set([
+            ...(message.references ?? []),
+            ...(message.messageId ? [message.messageId] : []),
+          ]),
+        ],
       });
     },
-    [bodies],
+    [accounts, bodies],
   );
 
   const addAccount = useCallback(() => setAddOpen(true), []);
 
+  const compose = useCallback(() => {
+    setComposer({
+      accountId: selectionAccountId(selectionRef.current) ?? accounts[0]?.id ?? null,
+    });
+  }, [accounts]);
+
   const handleAccountAdded = useCallback(
     async (account: Account) => {
       await refreshAccounts();
-      await refreshMailboxes();
-      setSelection({ kind: "account", accountId: account.id });
+      const list = await refreshMailboxes();
+      const inbox = list.find(
+        (box) => box.accountId === account.id && box.role === "inbox",
+      );
+      setSelection(
+        inbox
+          ? { kind: "mailbox", accountId: account.id, path: inbox.path, role: "inbox" }
+          : { kind: "account", accountId: account.id },
+      );
       showToast(`已添加 ${account.email}`);
     },
     [refreshAccounts, refreshMailboxes, showToast],
@@ -373,6 +454,22 @@ export default function App() {
       showToast(copied ? `已复制 ${account.email}` : "复制失败，请手动选择账号地址");
     },
     [showToast],
+  );
+
+  const changeAccountAvatar = useCallback(
+    async (account: Account) => {
+      try {
+        const file = await pickImageFile();
+        if (!file) return;
+        const avatar = await fileToAvatarDataUrl(file);
+        await api.setAccountAvatar(account.id, avatar);
+        await refreshAccounts();
+        showToast(`已更新 ${account.email} 的头像`);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [refreshAccounts, showToast],
   );
 
   const removeAccount = useCallback(
@@ -456,7 +553,7 @@ export default function App() {
     previewRequested.current.clear();
     const timer = setTimeout(() => void refreshThreads(false), query ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [selection, query, refreshThreads]);
+  }, [selection, query, unreadOnly, refreshThreads]);
 
   // load the selected thread
   useEffect(() => {
@@ -507,9 +604,9 @@ export default function App() {
           target.isContentEditable);
 
       if (event.key === "Escape") {
-        setComposer(null);
         setAddOpen(false);
         setReauthAccount(null);
+        setRenameAccount(null);
         return;
       }
       if (typing) return;
@@ -520,6 +617,7 @@ export default function App() {
         return;
       }
       if (event.key === "c") {
+        if (composer) return;
         event.preventDefault();
         setComposer({
           accountId: selectionAccountId(selectionRef.current) ?? accounts[0]?.id ?? null,
@@ -540,7 +638,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [accounts]);
+  }, [accounts, composer]);
 
   const title = useMemo(
     () => selectionTitle(selection, accounts, mailboxes, query),
@@ -548,13 +646,19 @@ export default function App() {
   );
 
   const emptyTitle = query.trim()
-    ? "没有匹配的邮件"
-    : selection.kind === "unified"
-      ? "收件箱是空的"
-      : "这里还没有邮件";
+    ? unreadOnly
+      ? "没有匹配的未读邮件"
+      : "没有匹配的邮件"
+    : unreadOnly
+      ? "没有未读邮件"
+      : selection.kind === "unified"
+        ? "收件箱是空的"
+        : "这里还没有邮件";
   const emptyHint = query.trim()
     ? "换个关键词试试。"
-    : "新邮件会在后台自动同步到这里。";
+    : unreadOnly
+      ? "切换到「全部」可以查看已读邮件。"
+      : "新邮件会在后台自动同步到这里。";
 
   const showAccount = selection.kind === "unified" || selection.kind === "sent";
 
@@ -567,53 +671,58 @@ export default function App() {
         selection={selection}
         onSelect={setSelection}
         onAddAccount={addAccount}
+        onCompose={compose}
+        
         onReconnect={(account) => void reconnect(account)}
         onRemove={(account) => void removeAccount(account)}
         onReauth={(account) => setReauthAccount(account)}
         onCopyAccount={(account) => void copyAccountAddress(account)}
+        onChangeAvatar={(account) => void changeAccountAvatar(account)}
+        onChangeName={(account) => setRenameAccount(account)}
       />
 
       <main className="list-pane">
         <header className="list-toolbar" data-tauri-drag-region="deep">
           <div className="list-title-row">
             <h2>{title}</h2>
-            <div className="list-tools">
-              <button
-                className="icon-button"
-                title="刷新"
-                onClick={() => void refreshThreads(false)}
-              >
-                <RefreshIcon size={17} />
-              </button>
-              <button
-                className="icon-button"
-                title="写邮件 (c)"
-                onClick={() =>
-                  setComposer({
-                    accountId:
-                      selectionAccountId(selection) ?? accounts[0]?.id ?? null,
-                  })
-                }
-              >
-                <PlusIcon size={18} />
-              </button>
-            </div>
           </div>
 
-          <div className="search-box">
-            <SearchIcon size={16} />
-            <input
-              ref={searchRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索邮件（/ 聚焦）"
-              spellCheck={false}
-            />
-            {query && (
-              <button className="icon-button small" onClick={() => setQuery("")} title="清除">
-                <CloseIcon size={14} />
+          <div className="search-row">
+            <div className="search-box">
+              <SearchIcon size={16} />
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索邮件（/ 聚焦）"
+                spellCheck={false}
+              />
+              {query && (
+                <button className="icon-button small" onClick={() => setQuery("")} title="清除">
+                  <CloseIcon size={14} />
+                </button>
+              )}
+            </div>
+            <div className="filter-switch" role="group" aria-label="邮件筛选">
+              <button
+                type="button"
+                className={unreadOnly ? "" : "active"}
+                aria-pressed={!unreadOnly}
+                title="显示全部邮件"
+                onClick={() => setUnreadOnly(false)}
+              >
+                全部
               </button>
-            )}
+              <button
+                type="button"
+                className={unreadOnly ? "active" : ""}
+                aria-pressed={unreadOnly}
+                title="只看未读邮件"
+                onClick={() => setUnreadOnly(true)}
+              >
+                未读
+              </button>
+            </div>
           </div>
 
           {backendError && (
@@ -642,12 +751,12 @@ export default function App() {
       {accounts.length === 0 ? (
         <section className="reader welcome">
           <div className="welcome-card">
-            <div className="welcome-mark">
-              <MailIcon size={30} />
+            <div className="welcome-mark app-mark">
+              <img src={appIcon} alt="" draggable={false} />
             </div>
             <h1>你的本地邮箱</h1>
             <p>
-              多账号收信、离线可读、全文搜索。v1 只做收信，发信入口已保留。
+              多账号收信、离线可读、全文搜索，也可以直接写信、发信。
             </p>
             <div className="welcome-providers">
               <span>Gmail</span>
@@ -681,7 +790,42 @@ export default function App() {
         onAdded={(account) => void handleAccountAdded(account)}
       />
 
-      <Composer seed={composer} accounts={accounts} onClose={() => setComposer(null)} />
+      <Composer
+        seed={composer}
+        accounts={accounts}
+        onClose={(info) => {
+          setComposer(null);
+          if (info?.saved) showToast("草稿已保存");
+          else if (info?.error) showToast(`草稿保存失败：${info.error}`);
+        }}
+        onSent={(info) => {
+          setComposer(null);
+          if (info.warning) {
+            showToast(info.warning);
+          } else if (info.accepted.length) {
+            const names = info.accepted.slice(0, 2).join("、");
+            showToast(
+              `邮件已发送给 ${names}${info.accepted.length > 2 ? ` 等 ${info.accepted.length} 人` : ""}`,
+            );
+          } else {
+            showToast("邮件已发送");
+          }
+          void refreshThreads(false);
+          void refreshMailboxes();
+        }}
+      />
+
+      {renameAccount && (
+        <RenameAccountModal
+          account={renameAccount}
+          onClose={() => setRenameAccount(null)}
+          onDone={(displayName) => {
+            setRenameAccount(null);
+            void refreshAccounts();
+            showToast(`已将名称改为「${displayName}」`);
+          }}
+        />
+      )}
 
       {reauthAccount && (
         <ReauthModal

@@ -8,5 +8,29 @@
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
+  <!--
+    The app ships no .lproj resources of its own, so without these keys macOS
+    treats the bundle as English-only and shows every system-supplied string
+    (open/save panels, standard menus, alerts) in English even when the user's
+    language is different. Declaring the localizations makes the process adopt
+    the user's preferred language for AppKit UI, while the app's own text stays
+    as authored.
+  -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>en</string>
+    <string>ja</string>
+    <string>ko</string>
+    <string>fr</string>
+    <string>de</string>
+    <string>es</string>
+    <string>it</string>
+    <string>pt</string>
+    <string>ru</string>
+  </array>
+  <key>CFBundleAllowMixedLocalizations</key>
+  <true/>
 </dict>
 </plist>

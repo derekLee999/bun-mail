@@ -1,0 +1,416 @@
+// A small SMTP client for the three supported providers. It speaks just
+// enough of RFC 5321 (EHLO, AUTH LOGIN/PLAIN, MAIL, RCPT, DATA, QUIT) and
+// enforces TLS certificate validation for real sends.
+
+import { createConnection, type Socket } from "node:net";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
+
+export interface SmtpAuth {
+  user: string;
+  pass: string;
+}
+
+export interface SmtpOptions {
+  host: string;
+  port: number;
+  /** Implicit TLS on 465 for Gmail / QQ / 163. Tests use false. */
+  secure?: boolean;
+  auth?: SmtpAuth;
+  envelopeFrom: string;
+  recipients: string[];
+  message: string;
+  timeoutMs?: number;
+  heloName?: string;
+  /** Only for a local test server; production always verifies certificates. */
+  rejectUnauthorized?: boolean;
+}
+
+export interface SmtpResult {
+  accepted: string[];
+}
+
+type Stage =
+  | "connect"
+  | "greeting"
+  | "ehlo"
+  | "auth"
+  | "mail"
+  | "rcpt"
+  | "data"
+  | "quit"
+  | "unknown";
+
+export class SmtpError extends Error {
+  readonly stage: Stage;
+  readonly code?: number;
+  readonly detail?: string;
+
+  constructor(message: string, stage: Stage, code?: number, detail?: string) {
+    super(message);
+    this.name = "SmtpError";
+    this.stage = stage;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+interface SmtpResponse {
+  code: number;
+  lines: string[];
+  text: string;
+}
+
+function responseText(lines: string[]): string {
+  return lines
+    .map((line) => line.replace(/^\d{3}[- ]?/, "").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+function smtpFailure(stage: Stage, response: SmtpResponse): SmtpError {
+  const server = responseText(response.lines);
+  if (stage === "auth" || [530, 534, 535, 538].includes(response.code)) {
+    return new SmtpError(
+      `发件服务器认证失败：请检查应用专用密码/授权码是否有效${server ? `（${server}）` : ""}`,
+      "auth",
+      response.code,
+      server,
+    );
+  }
+  if (response.code === 552 || response.code === 452) {
+    return new SmtpError(
+      `邮件或附件太大，发件服务器拒绝了本次发送${server ? `（${server}）` : ""}`,
+      stage,
+      response.code,
+      server,
+    );
+  }
+  if (stage === "rcpt") {
+    return new SmtpError(
+      `发件服务器拒绝了收件地址${server ? `：${server}` : ""}`,
+      stage,
+      response.code,
+      server,
+    );
+  }
+  if (stage === "data") {
+    return new SmtpError(
+      `发件服务器拒收了这封邮件${server ? `：${server}` : ""}`,
+      stage,
+      response.code,
+      server,
+    );
+  }
+  const label = stage === "greeting" ? "连接" : stage === "mail" ? "发件人" : "服务器";
+  return new SmtpError(
+    `${label}响应异常（${response.code}）${server ? `：${server}` : ""}`,
+    stage,
+    response.code,
+    server,
+  );
+}
+
+function networkFailure(stage: Stage, error: unknown, host: string, port: number): SmtpError {
+  const code = (error as NodeJS.ErrnoException)?.code ?? "";
+  const message = error instanceof Error ? error.message : String(error);
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return new SmtpError(`找不到发件服务器 ${host}，请检查网络连接`, stage);
+  }
+  if (code === "ECONNREFUSED") {
+    return new SmtpError(`发件服务器 ${host}:${port} 拒绝连接`, stage);
+  }
+  if (code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT") {
+    return new SmtpError(`连接发件服务器 ${host} 超时，请稍后重试`, stage);
+  }
+  if (
+    /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|EPROTO/i.test(code) ||
+    /certificate|tls|ssl/i.test(message)
+  ) {
+    return new SmtpError(`发件服务器的 TLS 证书校验失败：${message}`, stage);
+  }
+  return new SmtpError(`发件失败：${message}`, stage);
+}
+
+class SmtpConnection {
+  private socket: Socket | TLSSocket | null = null;
+  private buffer = "";
+  private lines: SmtpResponse[] = [];
+  private waiter:
+    | {
+        resolve: (value: SmtpResponse) => void;
+        reject: (error: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    | null = null;
+  private closed = false;
+  private pendingLines: string[] = [];
+  private readonly timeoutMs: number;
+
+  constructor(
+    private readonly host: string,
+    private readonly port: number,
+    timeoutMs: number,
+  ) {
+    this.timeoutMs = timeoutMs;
+  }
+
+  async connect(secure: boolean, rejectUnauthorized: boolean): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const onConnect = () => resolve();
+      const onError = (error: Error) => reject(networkFailure("connect", error, this.host, this.port));
+      if (secure) {
+        const socket = tlsConnect(
+          {
+            host: this.host,
+            port: this.port,
+            servername: this.host,
+            rejectUnauthorized,
+          },
+          onConnect,
+        );
+        this.socket = socket;
+        socket.once("error", onError);
+      } else {
+        const socket = createConnection({ host: this.host, port: this.port }, onConnect);
+        this.socket = socket;
+        socket.once("error", onError);
+      }
+      this.socket!.setEncoding("utf8");
+      this.socket!.on("data", (chunk: string) => this.onData(chunk));
+      this.socket!.on("error", (error: Error) => this.failPending(networkFailure("unknown", error, this.host, this.port)));
+      this.socket!.on("close", () => {
+        this.closed = true;
+        this.failPending(
+          new SmtpError("发件服务器提前关闭了连接", "unknown"),
+        );
+      });
+    });
+  }
+
+  private onData(chunk: string): void {
+    this.buffer += chunk;
+    let index = this.buffer.indexOf("\n");
+    while (index >= 0) {
+      const raw = this.buffer.slice(0, index);
+      this.buffer = this.buffer.slice(index + 1);
+      const line = raw.replace(/\r$/, "");
+      const match = line.match(/^(\d{3})([- ])(.*)$/);
+      if (match) {
+        this.pendingLines.push(line);
+        if (match[2] === " ") {
+          const response: SmtpResponse = {
+            code: Number(match[1]),
+            lines: this.pendingLines,
+            text: responseText(this.pendingLines),
+          };
+          this.pendingLines = [];
+          this.deliver(response);
+        }
+      } else if (this.pendingLines.length) {
+        // Some servers wrap long diagnostic text without repeating the code.
+        this.pendingLines.push(line);
+      }
+      index = this.buffer.indexOf("\n");
+    }
+  }
+
+  private deliver(response: SmtpResponse): void {
+    if (this.waiter) {
+      const waiter = this.waiter;
+      this.waiter = null;
+      clearTimeout(waiter.timer);
+      waiter.resolve(response);
+    } else {
+      this.lines.push(response);
+    }
+  }
+
+  private failPending(error: SmtpError): void {
+    if (this.waiter) {
+      const waiter = this.waiter;
+      this.waiter = null;
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+  }
+
+  readResponse(stage: Stage): Promise<SmtpResponse> {
+    const queued = this.lines.shift();
+    if (queued) return Promise.resolve(queued);
+    if (this.closed) {
+      return Promise.reject(new SmtpError("发件服务器关闭了连接", stage));
+    }
+    return new Promise<SmtpResponse>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.waiter) return;
+        this.waiter = null;
+        reject(
+          new SmtpError(
+            `等待发件服务器响应超时（${Math.round(this.timeoutMs / 1000)} 秒）`,
+            stage,
+          ),
+        );
+        this.destroy();
+      }, this.timeoutMs);
+      this.waiter = { resolve, reject, timer };
+    });
+  }
+
+  async command(line: string, stage: Stage): Promise<SmtpResponse> {
+    const socket = this.socket;
+    if (!socket) throw new SmtpError("尚未连接发件服务器", "connect");
+    await new Promise<void>((resolve, reject) => {
+      socket.write(`${line}\r\n`, (error) => {
+        if (error) reject(networkFailure(stage, error, this.host, this.port));
+        else resolve();
+      });
+    });
+    return this.readResponse(stage);
+  }
+
+  async writeData(message: string): Promise<SmtpResponse> {
+    const socket = this.socket;
+    if (!socket) throw new SmtpError("尚未连接发件服务器", "connect");
+    const normalized = message.replace(/\r?\n/g, "\r\n").replace(/\r\n$/, "");
+    const stuffed = normalized
+      .split("\r\n")
+      .map((line) => (line.startsWith(".") ? `.${line}` : line))
+      .join("\r\n");
+    await new Promise<void>((resolve, reject) => {
+      socket.write(`${stuffed}\r\n.\r\n`, (error) => {
+        if (error) reject(networkFailure("data", error, this.host, this.port));
+        else resolve();
+      });
+    });
+    return this.readResponse("data");
+  }
+
+  async close(): Promise<void> {
+    const socket = this.socket;
+    this.socket = null;
+    if (!socket) return;
+    this.closed = true;
+    try {
+      socket.end();
+    } catch {
+      // ignore
+    }
+    this.failPending(new SmtpError("连接已关闭", "unknown"));
+  }
+
+  destroy(): void {
+    this.socket?.destroy();
+    this.socket = null;
+    this.closed = true;
+  }
+}
+
+async function authenticate(
+  connection: SmtpConnection,
+  auth: SmtpAuth,
+  capabilities: Set<string>,
+): Promise<void> {
+  const login = capabilities.has("LOGIN");
+  const plain = capabilities.has("PLAIN");
+  if (!login && !plain) {
+    throw new SmtpError("发件服务器没有提供支持的登录方式", "auth");
+  }
+  if (login) {
+    let response = await connection.command("AUTH LOGIN", "auth");
+    if (response.code !== 334) throw smtpFailure("auth", response);
+    response = await connection.command(Buffer.from(auth.user, "utf8").toString("base64"), "auth");
+    if (response.code !== 334) throw smtpFailure("auth", response);
+    response = await connection.command(Buffer.from(auth.pass, "utf8").toString("base64"), "auth");
+    if (![235, 503].includes(response.code)) throw smtpFailure("auth", response);
+    return;
+  }
+  const token = Buffer.from(`\0${auth.user}\0${auth.pass}`, "utf8").toString("base64");
+  const response = await connection.command(`AUTH PLAIN ${token}`, "auth");
+  if (![235, 503].includes(response.code)) throw smtpFailure("auth", response);
+}
+
+function capabilitiesFrom(response: SmtpResponse): Set<string> {
+  const caps = new Set<string>();
+  for (const line of response.lines) {
+    const body = line.replace(/^\d{3}[- ]?/, "").trim();
+    const match = body.match(/^(AUTH(?:=|\s+))(.+)$/i);
+    if (match) {
+      for (const mechanism of match[2].split(/\s+/)) {
+        caps.add(mechanism.toUpperCase());
+      }
+      continue;
+    }
+    const keyword = body.split(/\s+/)[0]?.toUpperCase();
+    if (keyword) caps.add(keyword);
+  }
+  caps.delete("");
+  return caps;
+}
+
+export async function sendSmtp(options: SmtpOptions): Promise<SmtpResult> {
+  const timeoutMs = options.timeoutMs ?? 45_000;
+  const heloName = options.heloName ?? "bunmail.local";
+  const connection = new SmtpConnection(options.host, options.port, timeoutMs);
+  try {
+    try {
+      await connection.connect(options.secure !== false, options.rejectUnauthorized !== false);
+    } catch (error) {
+      if (error instanceof SmtpError) throw error;
+      throw networkFailure("connect", error, options.host, options.port);
+    }
+
+    let response = await connection.readResponse("greeting");
+    if (response.code !== 220) throw smtpFailure("greeting", response);
+
+    response = await connection.command(`EHLO ${heloName}`, "ehlo");
+    if (response.code !== 250) {
+      response = await connection.command(`HELO ${heloName}`, "ehlo");
+      if (response.code !== 250) throw smtpFailure("ehlo", response);
+    }
+    const capabilities = capabilitiesFrom(response);
+
+    if (options.auth) await authenticate(connection, options.auth, capabilities);
+
+    const from = options.envelopeFrom.replace(/[<>\r\n]/g, "").trim();
+    response = await connection.command(`MAIL FROM:<${from}>`, "mail");
+    if (response.code !== 250) throw smtpFailure("mail", response);
+
+    const accepted: string[] = [];
+    const rejected: Array<{ address: string; response: SmtpResponse }> = [];
+    for (const recipient of options.recipients) {
+      const address = recipient.replace(/[<>\r\n]/g, "").trim();
+      response = await connection.command(`RCPT TO:<${address}>`, "rcpt");
+      if ([250, 251, 252].includes(response.code)) {
+        accepted.push(address);
+      } else {
+        rejected.push({ address, response });
+      }
+    }
+    if (rejected.length) {
+      const first = rejected[0];
+      const error = smtpFailure("rcpt", first.response);
+      throw new SmtpError(
+        `以下收件地址被拒绝：${rejected.map((item) => item.address).join("、")}${error.detail ? `（${error.detail}）` : ""}`,
+        "rcpt",
+        first.response.code,
+        error.detail,
+      );
+    }
+
+    response = await connection.command("DATA", "data");
+    if (response.code !== 354) throw smtpFailure("data", response);
+
+    response = await connection.writeData(options.message);
+    if (response.code !== 250) throw smtpFailure("data", response);
+
+    try {
+      response = await connection.command("QUIT", "quit");
+      void response;
+    } catch {
+      // The message was accepted; a dropped QUIT connection is harmless.
+    }
+    return { accepted };
+  } finally {
+    await connection.close();
+  }
+}

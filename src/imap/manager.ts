@@ -549,6 +549,35 @@ export class AccountRuntime {
       this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
     });
   }
+
+  /**
+   * Save a copy of an SMTP-sent message in the server's Sent folder. Gmail
+   * (and most IMAP servers) do not do this automatically for messages sent
+   * through SMTP, so the copy has to be APPENDed and then indexed locally.
+   */
+  appendSent(raw: string): Promise<{ path: string }> {
+    return this.enqueue(async () => {
+      const client = this.requireClient();
+      const boxes = listMailboxRows(this.account.id);
+      const sent =
+        boxes.find((box) => box.role === "sent") ??
+        boxes.find((box) => /(^|[/.])(sent|sent mail|sent messages|sent items|已发送|已发送邮件)$/i.test(box.path));
+      if (!sent) {
+        throw new Error("找不到“已发送”文件夹");
+      }
+      await client.append(sent.path, Buffer.from(raw, "utf8"), ["\\Seen"], new Date());
+      return { path: sent.path };
+    }).then(async ({ path }) => {
+      try {
+        await this.syncMailbox(path, 20);
+      } catch (error) {
+        // The copy is on the server; only the local index is stale, so this
+        // should not turn a successful send into an error.
+        log("imap", `${this.account.email} sync sent folder failed: ${errorMessage(error)}`);
+      }
+      return { path };
+    });
+  }
 }
 
 export class AccountManager {
@@ -607,6 +636,10 @@ export class AccountManager {
 
   deleteMessage(accountId: string, messageId: number): Promise<void> {
     return this.requireRuntime(accountId).deleteMessage(messageId);
+  }
+
+  appendSent(accountId: string, raw: string): Promise<{ path: string }> {
+    return this.requireRuntime(accountId).appendSent(raw);
   }
 
   async mailboxState(accountId: string, path: string) {
