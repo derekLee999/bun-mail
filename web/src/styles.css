@@ -2480,3 +2480,40 @@ select {
 .thread-row.unread .thread-date {
   color: var(--accent);
 }
+
+/* Unread rows: quieter read state, a slim accent marker, and a darker
+   sender/subject — noticeable without turning the list into a highlighter. */
+.thread-people {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.thread-row.unread .thread-people {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.thread-subject {
+  color: color-mix(in srgb, var(--text) 70%, var(--muted));
+  font-weight: 500;
+}
+
+.thread-row.unread .thread-subject {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.thread-row.unread .thread-preview {
+  color: color-mix(in srgb, var(--muted) 82%, var(--text));
+}
+
+.thread-row.unread::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 78%, transparent);
+}
