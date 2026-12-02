@@ -1,6 +1,9 @@
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Account, Mailbox, MailboxRole } from "@shared/types";
 import {
   ArchiveIcon,
+  ChevronIcon,
   FileIcon,
   InboxIcon,
   MailIcon,
@@ -53,6 +56,18 @@ function roleIcon(role: MailboxRole) {
   }
 }
 
+const COLLAPSED_ACCOUNTS_KEY = "bunmail.collapsedAccounts";
+
+function loadCollapsedAccounts(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_ACCOUNTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
 const STATUS_LABEL: Record<Account["status"]["state"], string> = {
   idle: "已同步",
   syncing: "同步中",
@@ -72,9 +87,63 @@ export default function Sidebar({
   onRemove,
   onReauth,
 }: SidebarProps) {
+  const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
+    loadCollapsedAccounts,
+  );
+  const [contextMenu, setContextMenu] = useState<{
+    account: Account;
+    x: number;
+    y: number;
+  } | null>(null);
+
   const unifiedUnread = mailboxes
     .filter((box) => box.role === "inbox")
     .reduce((sum, box) => sum + (box.unread ?? 0), 0);
+
+  const toggleCollapsed = useCallback((accountId: string) => {
+    setCollapsedAccounts((previous) => {
+      const next = new Set(previous);
+      if (next.has(accountId)) next.delete(accountId);
+      else next.add(accountId);
+      try {
+        localStorage.setItem(COLLAPSED_ACCOUNTS_KEY, JSON.stringify([...next]));
+      } catch {
+        // localStorage can be unavailable; collapse still works for this session
+      }
+      return next;
+    });
+  }, []);
+
+  // WKWebView otherwise shows its own native menu on top of the account
+  // header. Suppress it only there so normal text copy elsewhere still works.
+  useEffect(() => {
+    const suppressNativeMenu = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.(".account-header")) event.preventDefault();
+    };
+    window.addEventListener("contextmenu", suppressNativeMenu, true);
+    return () => window.removeEventListener("contextmenu", suppressNativeMenu, true);
+  }, []);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   return (
     <aside className="sidebar">
@@ -126,6 +195,8 @@ export default function Sidebar({
             .filter((box) => box.role === "inbox")
             .reduce((sum, box) => sum + (box.unread ?? 0), 0);
 
+          const isCollapsed = collapsedAccounts.has(account.id);
+
           return (
             <section className="account" key={account.id}>
               <header
@@ -135,6 +206,17 @@ export default function Sidebar({
                     : ""
                 }`}
                 onClick={() => onSelect({ kind: "account", accountId: account.id })}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const width = 188;
+                  const height = 142;
+                  setContextMenu({
+                    account,
+                    x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
+                    y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+                  });
+                }}
               >
                 <span className="account-dot" style={{ background: account.color }} />
                 <div className="account-meta">
@@ -165,15 +247,19 @@ export default function Sidebar({
                     <RefreshIcon size={14} />
                   </button>
                   <button
-                    className="icon-button small danger"
-                    title="移除账号"
-                    onClick={() => onRemove(account)}
+                    className="icon-button small chevron"
+                    title={isCollapsed ? "展开文件夹" : "折叠文件夹"}
+                    onClick={() => toggleCollapsed(account.id)}
                   >
-                    <TrashIcon size={14} />
+                    <ChevronIcon
+                      size={14}
+                      className={isCollapsed ? "is-collapsed" : ""}
+                    />
                   </button>
                 </div>
               </header>
 
+              {!isCollapsed && (
               <div className="mailbox-list">
                 {visible.length === 0 && (
                   <div className="mailbox-hint">
@@ -212,8 +298,10 @@ export default function Sidebar({
                   <div className="mailbox-hint">还有 {custom.length - extra.length} 个文件夹</div>
                 )}
               </div>
+              )}
 
-              {account.status.state === "error" || account.status.state === "auth" ? (
+              {!isCollapsed &&
+              (account.status.state === "error" || account.status.state === "auth") ? (
                 <div className="account-error">
                   <span>{account.status.message || "连接失败"}</span>
                   {account.status.state === "auth" && (
@@ -224,7 +312,9 @@ export default function Sidebar({
                 </div>
               ) : null}
 
-              {accountUnread > 0 ? <span className="sr-only">{accountUnread} 封未读</span> : null}
+              {!isCollapsed && accountUnread > 0 ? (
+                <span className="sr-only">{accountUnread} 封未读</span>
+              ) : null}
             </section>
           );
         })}
@@ -234,6 +324,56 @@ export default function Sidebar({
         <span>只收信 · 本地缓存</span>
         <span className="muted">v0.1</span>
       </div>
+
+      {contextMenu &&
+        createPortal(
+          <div
+            className="account-context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const account = contextMenu.account;
+                setContextMenu(null);
+                onReconnect(account);
+              }}
+            >
+              <RefreshIcon size={15} />
+              刷新
+            </button>
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                toggleCollapsed(contextMenu.account.id);
+                setContextMenu(null);
+              }}
+            >
+              <ChevronIcon
+                size={15}
+                className={
+                  collapsedAccounts.has(contextMenu.account.id) ? "is-collapsed" : ""
+                }
+              />
+              {collapsedAccounts.has(contextMenu.account.id) ? "展开" : "折叠"}
+            </button>
+            <div className="context-menu-separator" />
+            <button
+              className="context-menu-item danger"
+              onClick={() => {
+                const account = contextMenu.account;
+                setContextMenu(null);
+                onRemove(account);
+              }}
+            >
+              <TrashIcon size={15} />
+              移除账号
+            </button>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

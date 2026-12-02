@@ -2517,3 +2517,69 @@ select {
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 78%, transparent);
 }
+
+/* Account folder collapse + right-click menu */
+.account-actions .chevron {
+  color: var(--muted);
+}
+
+.account-actions .is-collapsed,
+.account-context-menu .is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.account-actions svg,
+.account-context-menu svg {
+  transition: transform 0.16s ease;
+}
+
+.account-context-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 188px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 18px 50px rgba(18, 18, 24, 0.2);
+  -webkit-backdrop-filter: blur(38px) saturate(180%);
+  backdrop-filter: blur(38px) saturate(180%);
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.context-menu-item:hover {
+  background: rgba(0, 0, 0, 0.055);
+}
+
+.context-menu-item.danger {
+  color: var(--danger);
+}
+
+.context-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+@media (prefers-color-scheme: dark) {
+  .account-context-menu {
+    background: rgba(30, 30, 34, 0.9);
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  }
+
+  .context-menu-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+}
