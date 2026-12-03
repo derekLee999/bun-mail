@@ -8,7 +8,7 @@ interface ProviderIconProps {
 }
 
 /**
- * Fog-style provider marks. Gmail uses the official 2020 logo geometry, QQ uses
+ * Provider marks. Gmail uses the official 2020 logo geometry, QQ uses
  * the official QQ Mail app mark (bundled PNG so it stays crisp offline and
  * never depends on a remote favicon), and 163 is a simplified vector redraw.
  */

@@ -2,7 +2,7 @@ import type { SVGProps } from "react";
 
 type TranslateIconProps = SVGProps<SVGSVGElement> & { size?: number };
 
-/** The 文/A mark used by Fog's translate action. */
+/** The 文/A mark used for the translate action. */
 export default function TranslateIcon({ size = 18, ...rest }: TranslateIconProps) {
   return (
     <svg

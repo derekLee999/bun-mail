@@ -4,7 +4,7 @@ import type { TranslateTarget } from "@shared/translate";
 
 /**
  * Translate the visible paragraphs of an email while keeping the original
- * inline markup. This is the same shape as Fog's WebView translator:
+ * inline markup:
  *
  *   paragraph HTML -> numbered placeholders (<a i=3>, <img i=4>) -> provider
  *   -> rebuild around the original elements.

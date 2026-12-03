@@ -73,8 +73,8 @@ export function targetForLocale(locale: string): TranslateTarget | null {
 
 /**
  * The first preferred language other than English, falling back to English.
- * This mirrors Fog's default: a Mac set to [中文, English] translates to
- * Chinese, while an English-only Mac translates to English.
+ * A Mac set to [中文, English] translates to Chinese, while an English-only
+ * Mac translates to English.
  */
 export function defaultTranslateTarget(preferred: readonly string[]): TranslateTarget {
   const mapped = preferred

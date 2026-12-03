@@ -111,8 +111,7 @@ function chineseVariant(text: string, target: TranslateTarget): "simplified" | "
 }
 
 /**
- * Should `text` be translated into `target`? This is the same question Fog
- * asks before it offers a translation: no letters means no, a confident
+ * Should `text` be translated into `target`? No letters means no, a confident
  * match means no, and anything uncertain or in another language means yes.
  */
 export function needsTranslation(
@@ -136,8 +135,7 @@ export function needsTranslation(
 
 /**
  * The reader decides whether to show its translate button from the subjects
- * and snippets already in the thread, exactly before the body is fetched.
- * Fog does the same, which is why the button appears immediately.
+ * and snippets already in the thread, before the body is fetched.
  */
 export function threadNeedsTranslation(
   detail: ThreadDetail,

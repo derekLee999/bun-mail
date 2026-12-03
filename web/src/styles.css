@@ -2434,7 +2434,7 @@ a {
   background: transparent;
 }
 /* ==========================================================================
-   Fog-inspired glass theme
+   Glass window theme
    ========================================================================== */
 
 :root {
@@ -3334,7 +3334,7 @@ select {
   }
 }
 
-/* Slightly cooler/darker chrome, white reader: closer to Fog's hierarchy. */
+/* Slightly cooler/darker chrome, white reader. */
 .sidebar {
   background: rgba(234, 234, 240, 0.58);
 }
@@ -3544,7 +3544,7 @@ select {
 }
 
 /* ==========================================================================
-   Add-account sheet: Fog-style split layout with provider marks and guides
+   Add-account sheet: split layout with provider marks and guides
    ========================================================================== */
 
 .modal.add-account {

@@ -5,9 +5,9 @@ import {
 } from "../../shared/translate.ts";
 
 /**
- * Google's web translation endpoint, the same one Fog uses. It accepts the
- * segments as repeated `q` form fields and answers with one
- * `[translated, detectedLanguage]` row per segment. No API key is needed.
+ * Google's web translation endpoint. It accepts the segments as repeated `q`
+ * form fields and answers with one `[translated, detectedLanguage]` row per
+ * segment. No API key is needed.
  *
  * The endpoint is undocumented. A self-hosted Google-compatible proxy can be
  * selected with BUN_MAIL_GOOGLE_TRANSLATE_URL.

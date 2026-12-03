@@ -142,8 +142,8 @@ export default function App() {
   // replies, stars and translation do not apply to a draft.
   const draftMode = selection.kind === "mailbox" && selection.role === "drafts";
 
-  // Whether the open thread should offer translation. Like Fog, this runs on
-  // subjects and snippets that are already loaded, not on the bodies.
+  // Whether the open thread should offer translation. This runs on subjects
+  // and snippets that are already loaded, not on the bodies.
   const translateOffered = useMemo(
     () => (detail ? threadNeedsTranslation(detail, translateTarget) : false),
     [detail, translateTarget],
