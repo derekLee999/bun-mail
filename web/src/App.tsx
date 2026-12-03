@@ -15,6 +15,8 @@ import AddAccountModal from "./components/AddAccountModal.tsx";
 import Composer, { type ComposerSeed } from "./components/Composer.tsx";
 import ReauthModal from "./components/ReauthModal.tsx";
 import RenameAccountModal from "./components/RenameAccountModal.tsx";
+import TranslateSettingsModal from "./components/TranslateSettingsModal.tsx";
+import UpdateStatus from "./components/UpdateStatus.tsx";
 import appIcon from "./assets/app-icon.png";
 import {
   PlusIcon,
@@ -27,9 +29,23 @@ import { copyText } from "./lib/clipboard.ts";
 import { fileToAvatarDataUrl } from "./lib/avatar.ts";
 import { pickImageFile } from "./lib/picker.ts";
 import { escapeHtml } from "./lib/compose.ts";
+import { threadNeedsTranslation } from "./lib/translate/language.ts";
+import {
+  loadTranslateTarget,
+  saveTranslateTarget,
+} from "./lib/translate/settings.ts";
+import { clearClientTranslationCache } from "./lib/translate/client.ts";
+import type { TranslateTarget } from "@shared/translate";
 
 const PAGE_SIZE = 50;
 const UNREAD_ONLY_KEY = "bunmail.unreadOnly";
+
+interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  resolve: (confirmed: boolean) => void;
+}
 
 function loadUnreadOnly(): boolean {
   try {
@@ -48,6 +64,7 @@ function selectionTitle(
   if (query.trim()) return `搜索：${query.trim()}`;
   if (selection.kind === "unified") return "统一收件箱";
   if (selection.kind === "sent") return "已发送";
+  if (selection.kind === "flagged") return "红旗邮件";
   if (selection.kind === "account") {
     // An account selection is its inbox; the title shows the account's
     // display name rather than the raw address.
@@ -83,13 +100,20 @@ export default function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [bodies, setBodies] = useState<Record<number, MessageBody>>({});
   const [bodyLoading, setBodyLoading] = useState<Record<number, boolean>>({});
+  const [bodyErrors, setBodyErrors] = useState<Record<number, string>>({});
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [composer, setComposer] = useState<ComposerSeed | null>(null);
+  const [openingDraft, setOpeningDraft] = useState(false);
   const [reauthAccount, setReauthAccount] = useState<Account | null>(null);
   const [renameAccount, setRenameAccount] = useState<Account | null>(null);
   const [unreadOnly, setUnreadOnly] = useState(loadUnreadOnly);
   const [toast, setToast] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [translateTarget, setTranslateTarget] = useState<TranslateTarget>(loadTranslateTarget);
+  const [translatedThreads, setTranslatedThreads] = useState<Set<number>>(() => new Set());
+  const [translateSettingsOpen, setTranslateSettingsOpen] = useState(false);
+  const [translationRevision, setTranslationRevision] = useState(0);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const selectionRef = useRef(selection);
@@ -102,6 +126,7 @@ export default function App() {
   const threadsReq = useRef(0);
   const detailReq = useRef(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const confirmRef = useRef<ConfirmRequest | null>(null);
 
   selectionRef.current = selection;
   queryRef.current = query;
@@ -111,6 +136,43 @@ export default function App() {
 
   const showToast = useCallback((message: string) => {
     setToast(message);
+  }, []);
+
+  // The Drafts folder swaps the reader actions for "write" and "delete":
+  // replies, stars and translation do not apply to a draft.
+  const draftMode = selection.kind === "mailbox" && selection.role === "drafts";
+
+  // Whether the open thread should offer translation. Like Fog, this runs on
+  // subjects and snippets that are already loaded, not on the bodies.
+  const translateOffered = useMemo(
+    () => (detail ? threadNeedsTranslation(detail, translateTarget) : false),
+    [detail, translateTarget],
+  );
+  const currentThreadId = detail?.thread.id ?? null;
+  const threadTranslated =
+    currentThreadId !== null && translatedThreads.has(currentThreadId);
+
+  const toggleTranslation = useCallback(() => {
+    const threadId = detail?.thread.id;
+    if (threadId == null) return;
+    setTranslatedThreads((previous) => {
+      const next = new Set(previous);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
+  }, [detail]);
+
+  const changeTranslateTarget = useCallback((target: TranslateTarget) => {
+    setTranslateTarget(target);
+    saveTranslateTarget(target);
+  }, []);
+
+  // AI settings changed: drop the in-memory translations and retranslate the
+  // open thread with the new provider.
+  const handleAiChanged = useCallback(() => {
+    clearClientTranslationCache();
+    setTranslationRevision((value) => value + 1);
   }, []);
 
   useEffect(() => {
@@ -166,6 +228,9 @@ export default function App() {
     } else if (current.kind === "mailbox") {
       params.set("account", current.accountId);
       params.set("mailbox", current.path);
+    } else if (current.kind === "flagged") {
+      params.set("view", "flagged");
+      params.set("account", current.accountId);
     } else if (current.kind === "sent") {
       params.set("view", "sent");
     }
@@ -255,7 +320,7 @@ export default function App() {
   }, [refreshMailboxes]);
 
   const loadThread = useCallback(
-    async (threadId: number) => {
+    async (threadId: number, options?: { silent?: boolean }) => {
       const requestId = ++detailReq.current;
       setDetailLoading(true);
       try {
@@ -266,7 +331,7 @@ export default function App() {
         setBodyLoading({});
         markThreadRead(result);
       } catch (error) {
-        if (requestId === detailReq.current) {
+        if (requestId === detailReq.current && !options?.silent) {
           showToast(error instanceof Error ? error.message : String(error));
         }
       } finally {
@@ -277,14 +342,24 @@ export default function App() {
   );
 
   const loadBody = useCallback(
-    async (messageId: number) => {
+    async (messageId: number, force = false) => {
       if (bodies[messageId] || bodyLoading[messageId]) return;
+      // A failed fetch must not be retried by the MessageCard effect forever.
+      // The reader shows an inline error with an explicit retry action.
+      if (!force && bodyErrors[messageId]) return;
       setBodyLoading((previous) => ({ ...previous, [messageId]: true }));
       try {
         const body = await api.body(messageId);
         setBodies((previous) => ({ ...previous, [messageId]: body }));
+        setBodyErrors((previous) => {
+          if (!previous[messageId]) return previous;
+          const next = { ...previous };
+          delete next[messageId];
+          return next;
+        });
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        setBodyErrors((previous) => ({ ...previous, [messageId]: message }));
       } finally {
         setBodyLoading((previous) => {
           const next = { ...previous };
@@ -293,7 +368,20 @@ export default function App() {
         });
       }
     },
-    [bodies, bodyLoading, showToast],
+    [bodies, bodyErrors, bodyLoading],
+  );
+
+  const retryBody = useCallback(
+    (messageId: number) => {
+      setBodyErrors((previous) => {
+        if (!previous[messageId]) return previous;
+        const next = { ...previous };
+        delete next[messageId];
+        return next;
+      });
+      void loadBody(messageId, true);
+    },
+    [loadBody],
   );
 
   const updateMessage = useCallback((messageId: number, patch: Partial<MessageDetail>) => {
@@ -339,9 +427,50 @@ export default function App() {
     [scheduleRefresh, showToast, updateMessage],
   );
 
+  const confirmAction = useCallback(
+    (title: string, message: string, confirmLabel = "删除"): Promise<boolean> => {
+      confirmRef.current?.resolve(false);
+      return new Promise((resolve) => {
+        const request: ConfirmRequest = { title, message, confirmLabel, resolve };
+        confirmRef.current = request;
+        setConfirmRequest(request);
+      });
+    },
+    [],
+  );
+
+  const answerConfirm = useCallback((confirmed: boolean) => {
+    const request = confirmRef.current;
+    confirmRef.current = null;
+    setConfirmRequest(null);
+    request?.resolve(confirmed);
+  }, []);
+
+  useEffect(() => {
+    if (!confirmRequest) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") answerConfirm(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmRequest, answerConfirm]);
+
   const deleteMessage = useCallback(
     async (message: MessageDetail) => {
-      if (!window.confirm("删除这封邮件？它会移动到垃圾箱。")) return;
+      if (message.isDraft) {
+        if (!(await confirmAction("删除草稿", "删除后无法恢复。", "删除草稿"))) return;
+        try {
+          await api.discardDraft(message.id);
+          showToast("草稿已删除");
+          setSelectedThreadId(null);
+          setDetail(null);
+          scheduleRefresh();
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      if (!(await confirmAction("删除邮件", "邮件会移动到垃圾箱。", "删除"))) return;
       try {
         await api.deleteMessage(message.id);
         showToast("邮件已删除");
@@ -352,7 +481,7 @@ export default function App() {
         showToast(error instanceof Error ? error.message : String(error));
       }
     },
-    [scheduleRefresh, showToast],
+    [confirmAction, scheduleRefresh, showToast],
   );
 
   const enableImages = useCallback(
@@ -408,6 +537,35 @@ export default function App() {
       });
     },
     [accounts, bodies],
+  );
+
+  const writeDraft = useCallback(
+    async (message: MessageDetail) => {
+      if (openingDraft) return;
+      setOpeningDraft(true);
+      try {
+        const draft = await api.draftMessage(message.id);
+        setComposer({
+          accountId: draft.accountId,
+          draftId: draft.draftId ?? undefined,
+          to: draft.to,
+          cc: draft.cc,
+          bcc: draft.bcc,
+          subject: draft.subject,
+          bodyHtml: draft.html || undefined,
+          bodyText: draft.html ? undefined : draft.text,
+          attachments: draft.attachments,
+          inReplyTo: draft.inReplyTo,
+          references: draft.references,
+          draftMessageId: message.id,
+        });
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      } finally {
+        setOpeningDraft(false);
+      }
+    },
+    [openingDraft, showToast],
   );
 
   const addAccount = useCallback(() => setAddOpen(true), []);
@@ -474,7 +632,15 @@ export default function App() {
 
   const removeAccount = useCallback(
     async (account: Account) => {
-      if (!window.confirm(`移除 ${account.email}？本地缓存的邮件也会删除。`)) return;
+      if (
+        !(await confirmAction(
+          "移除账号",
+          `移除 ${account.email}？本地缓存的邮件也会删除。`,
+          "移除",
+        ))
+      ) {
+        return;
+      }
       try {
         await api.deleteAccount(account.id);
         await refreshAccounts();
@@ -487,7 +653,7 @@ export default function App() {
         showToast(error instanceof Error ? error.message : String(error));
       }
     },
-    [refreshAccounts, refreshMailboxes, showToast],
+    [confirmAction, refreshAccounts, refreshMailboxes, showToast],
   );
 
   // initial load
@@ -575,10 +741,21 @@ export default function App() {
         );
       } else if (event.type === "mail" || event.type === "thread") {
         scheduleRefresh();
+        // A draft save/delete updates the message we are currently reading;
+        // reload it instead of leaving the old body on screen behind the
+        // composer or after a deletion.
+        if (event.type === "thread" && event.threadId === selectedRef.current) {
+          // The thread may have just been deleted or moved; a background
+          // reload should not surface "会话不存在" over the action's toast.
+          void loadThread(event.threadId, { silent: true });
+        }
+      } else if (event.type === "update" && event.update) {
+        // The title-bar update pill listens for this instead of polling often.
+        window.dispatchEvent(new CustomEvent("bunmail:update-state", { detail: event.update }));
       }
     });
     return unsubscribe;
-  }, [scheduleRefresh]);
+  }, [loadThread, scheduleRefresh]);
 
   // WKWebView's native menu would otherwise appear on top of the email
   // selection menu; suppress it only inside the message body.
@@ -607,6 +784,7 @@ export default function App() {
         setAddOpen(false);
         setReauthAccount(null);
         setRenameAccount(null);
+        setTranslateSettingsOpen(false);
         return;
       }
       if (typing) return;
@@ -624,6 +802,13 @@ export default function App() {
         });
         return;
       }
+      if (event.key === "t" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (composer || translateSettingsOpen || draftMode) return;
+        if (!detail || (!translateOffered && !threadTranslated)) return;
+        event.preventDefault();
+        toggleTranslation();
+        return;
+      }
       if (event.key === "j" || event.key === "k") {
         const list = threadsRef.current;
         if (!list.length) return;
@@ -638,7 +823,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [accounts, composer]);
+  }, [accounts, composer, detail, translateOffered, threadTranslated, translateSettingsOpen, toggleTranslation, draftMode]);
 
   const title = useMemo(
     () => selectionTitle(selection, accounts, mailboxes, query),
@@ -653,18 +838,23 @@ export default function App() {
       ? "没有未读邮件"
       : selection.kind === "unified"
         ? "收件箱是空的"
-        : "这里还没有邮件";
+        : selection.kind === "flagged"
+          ? "没有红旗邮件"
+          : "这里还没有邮件";
   const emptyHint = query.trim()
     ? "换个关键词试试。"
     : unreadOnly
       ? "切换到「全部」可以查看已读邮件。"
-      : "新邮件会在后台自动同步到这里。";
+      : selection.kind === "flagged"
+        ? "在邮件上点红旗，即可把收件箱里的邮件设为红旗。"
+        : "新邮件会在后台自动同步到这里。";
 
   const showAccount = selection.kind === "unified" || selection.kind === "sent";
 
   return (
     <div className="app">
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
+      <UpdateStatus />
       <Sidebar
         accounts={accounts}
         mailboxes={mailboxes}
@@ -679,6 +869,7 @@ export default function App() {
         onCopyAccount={(account) => void copyAccountAddress(account)}
         onChangeAvatar={(account) => void changeAccountAvatar(account)}
         onChangeName={(account) => setRenameAccount(account)}
+        onTranslateSettings={() => setTranslateSettingsOpen(true)}
       />
 
       <main className="list-pane">
@@ -775,14 +966,33 @@ export default function App() {
           loading={detailLoading}
           bodies={bodies}
           bodyLoading={bodyLoading}
+          bodyErrors={bodyErrors}
           onLoadBody={(messageId) => void loadBody(messageId)}
+          onRetryBody={retryBody}
           onToggleStar={(message) => void toggleStar(message)}
           onToggleUnread={(message) => void toggleUnread(message)}
           onDelete={(message) => void deleteMessage(message)}
           onReply={replyTo}
+          onWriteDraft={(message) => void writeDraft(message)}
+          writingDraft={openingDraft}
+          draftMode={draftMode}
           onEnableImages={enableImages}
+          translated={threadTranslated}
+          translateOffered={translateOffered}
+          translateTarget={translateTarget}
+          onToggleTranslate={toggleTranslation}
+          onTranslateError={showToast}
+          translationRevision={translationRevision}
         />
       )}
+
+      <TranslateSettingsModal
+        open={translateSettingsOpen}
+        target={translateTarget}
+        onChange={changeTranslateTarget}
+        onClose={() => setTranslateSettingsOpen(false)}
+        onAiChanged={handleAiChanged}
+      />
 
       <AddAccountModal
         open={addOpen}
@@ -795,11 +1005,22 @@ export default function App() {
         accounts={accounts}
         onClose={(info) => {
           setComposer(null);
-          if (info?.saved) showToast("草稿已保存");
-          else if (info?.error) showToast(`草稿保存失败：${info.error}`);
+          if (info?.discarded) {
+            setSelectedThreadId(null);
+            setDetail(null);
+          } else if (selectedRef.current != null) {
+            // A draft save can change the thread's subject, preview and body;
+            // pull it again instead of leaving the pre-save copy on screen.
+            void loadThread(selectedRef.current, { silent: true });
+          }
+          scheduleRefresh();
         }}
         onSent={(info) => {
           setComposer(null);
+          if (detail?.messages.some((message) => message.isDraft)) {
+            setSelectedThreadId(null);
+            setDetail(null);
+          }
           if (info.warning) {
             showToast(info.warning);
           } else if (info.accepted.length) {
@@ -838,6 +1059,49 @@ export default function App() {
             showToast(`已更新 ${email} 的授权码，正在重新连接`);
           }}
         />
+      )}
+
+      {confirmRequest && (
+        <div
+          className="modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) answerConfirm(false);
+          }}
+        >
+          <div
+            className="modal confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-modal-title"
+          >
+            <header className="modal-header">
+              <div className="modal-title">
+                <h2 id="confirm-modal-title">{confirmRequest.title}</h2>
+              </div>
+            </header>
+            <p className="confirm-message">{confirmRequest.message}</p>
+            <footer className="modal-footer">
+              <span />
+              <div className="modal-buttons">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => answerConfirm(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="primary danger"
+                  autoFocus
+                  onClick={() => answerConfirm(true)}
+                >
+                  {confirmRequest.confirmLabel}
+                </button>
+              </div>
+            </footer>
+          </div>
+        </div>
       )}
 
       {toast && (

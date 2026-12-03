@@ -1,5 +1,7 @@
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItemBuilder};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 struct Sidecar(Mutex<Option<Child>>);
@@ -95,7 +97,36 @@ async fn pick_image() -> Result<Option<PickedImage>, String> {
     }
 }
 
-fn spawn_server() -> std::io::Result<Child> {
+/// Absolute path of the enclosing `.app` bundle, or `None` in `tauri dev`.
+fn app_bundle_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let macos_dir = exe.parent()?;
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    if bundle.extension()? != "app" {
+        return None;
+    }
+    Some(bundle.to_path_buf())
+}
+
+/// Default macOS menu plus "检查更新…" right below "About Bun Mail".
+/// Building on `Menu::default` keeps Services/Hide/Quit and the Edit menu
+/// (copy & paste shortcuts) exactly as macOS expects them.
+fn install_app_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let menu = Menu::default(app)?;
+    let check_updates = MenuItemBuilder::with_id("check-for-updates", "检查更新…").build(app)?;
+    let items = menu.items()?;
+    if let Some(app_menu) = items.first().and_then(|item| item.as_submenu()) {
+        app_menu.insert(&check_updates, 1)?;
+    }
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+fn spawn_server(version: &str, bundle: Option<&Path>) -> std::io::Result<Child> {
     // Debug builds always run the TypeScript entrypoint so `tauri dev` picks
     // up server changes. Release builds use the bundled sidecar.
     #[cfg(debug_assertions)]
@@ -127,14 +158,19 @@ fn spawn_server() -> std::io::Result<Child> {
             if candidate != "bun" && !std::path::Path::new(&candidate).is_file() {
                 continue;
             }
-            let result = Command::new(&candidate)
+            let mut command = Command::new(&candidate);
+            command
                 .arg("run")
                 .arg("src/main.ts")
                 .current_dir(root)
                 .env("BUN_MAIL_PORT", "43117")
+                .env("BUN_MAIL_APP_VERSION", version)
                 .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .spawn();
+                .stderr(Stdio::inherit());
+            if let Some(bundle) = bundle {
+                command.env("BUN_MAIL_APP_BUNDLE", bundle);
+            }
+            let result = command.spawn();
             match result {
                 Ok(child) => return Ok(child),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -165,12 +201,42 @@ fn spawn_server() -> std::io::Result<Child> {
                 "bundled bun-mail-server sidecar not found",
             ));
         }
-        Command::new(sidecar)
+        let mut command = Command::new(sidecar);
+        command
             .env("BUN_MAIL_PORT", "43117")
+            .env("BUN_MAIL_APP_VERSION", version)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        if let Some(bundle) = bundle {
+            command.env("BUN_MAIL_APP_BUNDLE", bundle);
+        }
+        command.spawn()
     }
+}
+
+/// Quits the current build and launches the freshly installed bundle. The
+/// sidecar is stopped first so the new instance can bind its port.
+#[tauri::command]
+fn restart_to_update(app: tauri::AppHandle) -> Result<(), String> {
+    let bundle = app_bundle_path().ok_or_else(|| "当前不是 .app 包，无法自动重启".to_string())?;
+
+    if let Some(state) = app.try_state::<Sidecar>() {
+        if let Ok(mut guard) = state.0.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(&bundle)
+        .spawn()
+        .map_err(|error| format!("启动新版本失败：{error}"))?;
+
+    app.exit(0);
+    Ok(())
 }
 
 pub fn run() {
@@ -187,7 +253,9 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            match spawn_server() {
+            let version = app.package_info().version.to_string();
+            let bundle = app_bundle_path();
+            match spawn_server(&version, bundle.as_deref()) {
                 Ok(child) => {
                     app.manage(Sidecar(Mutex::new(Some(child))));
                 }
@@ -196,9 +264,23 @@ pub fn run() {
                     app.manage(Sidecar(Mutex::new(None)));
                 }
             }
+
+            install_app_menu(app.handle())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![pick_image])
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "check-for-updates" {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                    // The web layer owns the update UI; it listens for this
+                    // event and asks the sidecar to check for updates.
+                    let _ = window
+                        .eval("window.dispatchEvent(new CustomEvent('bunmail:check-updates'));");
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![pick_image, restart_to_update])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| match event {

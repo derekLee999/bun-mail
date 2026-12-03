@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.1.0";
+export const APP_VERSION = "0.1.3";
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);
@@ -52,3 +52,26 @@ function resolveWebDist(): string {
 }
 
 export const WEB_DIST = resolveWebDist();
+
+// ------------------------------------------------------------------ updates
+//
+// The Tauri shell tells the sidecar which version and which .app bundle it is
+// running as, because the sidecar is compiled separately from the app.
+export const RUNTIME_APP_VERSION =
+  (process.env.BUN_MAIL_APP_VERSION ?? "").trim() || APP_VERSION;
+export const APP_BUNDLE_PATH = (process.env.BUN_MAIL_APP_BUNDLE ?? "").trim() || null;
+
+// `latest.json` published as a GitHub Release asset. The `releases/latest/download`
+// redirect has no API rate limit and needs no credentials for public repos.
+export const UPDATE_FEED_URL =
+  (process.env.BUN_MAIL_UPDATE_FEED ?? "").trim() ||
+  "https://github.com/derekLee999/bun-mail/releases/latest/download/latest.json";
+export const UPDATE_DOWNLOAD_DIR = join(DATA_DIR, "updates");
+export const UPDATE_AUTO_CHECK = process.env.BUN_MAIL_UPDATE_AUTO !== "0";
+export const UPDATE_CHECK_INTERVAL_MS = Number(
+  process.env.BUN_MAIL_UPDATE_INTERVAL_MS ?? 6 * 60 * 60_000,
+);
+export const UPDATE_STARTUP_DELAY_MS = Number(
+  process.env.BUN_MAIL_UPDATE_STARTUP_DELAY_MS ?? 5_000,
+);
+export const UPDATE_VERIFY_DOWNLOAD = process.env.BUN_MAIL_UPDATE_VERIFY !== "0";

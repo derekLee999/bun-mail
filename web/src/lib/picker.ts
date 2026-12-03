@@ -1,4 +1,4 @@
-import { isTauri } from "../api.ts";
+import { tauriInvoke } from "./native.ts";
 
 /**
  * Formats an avatar may use. The list is mirrored in the Rust picker
@@ -38,17 +38,6 @@ interface NativePickedImage {
   mime: string;
   dataUrl: string;
   size: number;
-}
-
-interface TauriInternals {
-  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-}
-
-function tauriInvoke(): TauriInternals["invoke"] | null {
-  if (!isTauri()) return null;
-  const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
-    .__TAURI_INTERNALS__;
-  return typeof internals?.invoke === "function" ? internals.invoke.bind(internals) : null;
 }
 
 function decodeDataUrl(file: NativePickedImage): File {

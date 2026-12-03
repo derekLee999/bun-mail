@@ -8,7 +8,7 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
 } from "react";
-import type { Account, Draft, OutgoingAttachment } from "@shared/types";
+import type { Account, OutgoingAttachment } from "@shared/types";
 import { api } from "../api.ts";
 import {
   escapeHtml,
@@ -39,6 +39,7 @@ import {
   PaperclipIcon,
   PaperPlaneIcon,
   QuoteIcon,
+  SaveIcon,
   TypeIcon,
 } from "./Icons.tsx";
 
@@ -53,10 +54,16 @@ export interface ComposerSeed {
   inReplyTo?: string | null;
   references?: string[];
   draftId?: string;
+  /** Server draft being reopened; saving replaces this copy. */
+  draftMessageId?: number | null;
+  /** Files restored when a saved draft is reopened. */
+  attachments?: OutgoingAttachment[];
 }
 
 export interface ComposerCloseInfo {
   saved: boolean;
+  /** The user chose "丢弃草稿": the saved copy was removed. */
+  discarded?: boolean;
   error?: string;
 }
 
@@ -76,12 +83,13 @@ interface AttachmentItem extends OutgoingAttachment {
   key: string;
 }
 
-type DraftState = "idle" | "saving" | "saved" | "error";
+type DraftState = "idle" | "saving" | "saved" | "local" | "error";
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
-const AUTOSAVE_DELAY = 900;
+/** Rapid save clicks inside this window collapse into one update. */
+const DRAFT_SAVE_DEBOUNCE = 3000;
 
 function recipientList(people: Recipient[]): string[] {
   return people.map((person) => person.address);
@@ -121,6 +129,7 @@ export default function Composer({
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [draftState, setDraftState] = useState<DraftState>("idle");
   const [draftTime, setDraftTime] = useState<Date | null>(null);
+  const [draftWarning, setDraftWarning] = useState("");
   const [fromOpen, setFromOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [formatBar, setFormatBar] = useState(true);
@@ -133,8 +142,6 @@ export default function Composer({
   const [marks, setMarks] = useState<Record<string, boolean>>({});
   const [dragActive, setDragActive] = useState(false);
   const [readingFiles, setReadingFiles] = useState(false);
-  const [draftOffer, setDraftOffer] = useState<Draft | null>(null);
-  const [restoringDraft, setRestoringDraft] = useState(false);
 
   const editorRef = useRef<HTMLDivElement | null>(null);
   const toInputRef = useRef<HTMLInputElement | null>(null);
@@ -148,9 +155,19 @@ export default function Composer({
   const moreWrapRef = useRef<HTMLDivElement | null>(null);
   const draftIdRef = useRef<string>(crypto.randomUUID());
   const draftVersionRef = useRef(0);
+  const draftMessageIdRef = useRef<number | null>(null);
+  const draftPayloadRef = useRef<Parameters<typeof api.saveDraft>[0] | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savePromiseRef = useRef<Promise<void> | null>(null);
+  const savingDraftRef = useRef(false);
+  const queuedSaveRef = useRef(false);
+  const lastSaveClickRef = useRef(0);
+  const lastSaveCompletedAtRef = useRef(0);
+  const performDraftSaveRef = useRef<() => Promise<void>>(async () => {});
+  const openRef = useRef(open);
+  const sendingRef = useRef(sending);
+  const emptyDraftRef = useRef(false);
   const lastRangeRef = useRef<Range | null>(null);
-  const attachmentsDirtyRef = useRef(false);
-  const skipNextAutosaveRef = useRef(false);
   const closingRef = useRef(false);
   const sentRef = useRef(false);
 
@@ -185,11 +202,15 @@ export default function Composer({
     setSubject(seed.subject ?? "");
     setInReplyTo(seed.inReplyTo ?? null);
     setReferences(seed.references ?? []);
-    setDraftOffer(null);
-    setRestoringDraft(false);
-    setAttachments([]);
+    setAttachments(
+      (seed.attachments ?? []).map((attachment) => ({
+        ...attachment,
+        key: crypto.randomUUID(),
+      })),
+    );
     setDraftState("idle");
     setDraftTime(null);
+    setDraftWarning("");
     setFromOpen(false);
     setMoreOpen(false);
     setFormatBar(true);
@@ -201,7 +222,16 @@ export default function Composer({
     setMarks({});
     sentRef.current = false;
     draftIdRef.current = seed.draftId ?? crypto.randomUUID();
+    draftMessageIdRef.current = seed.draftMessageId ?? null;
     draftVersionRef.current += 1;
+    draftPayloadRef.current = null;
+    savingDraftRef.current = false;
+    queuedSaveRef.current = false;
+    savePromiseRef.current = null;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     lastRangeRef.current = null;
 
     const initialHtml =
@@ -251,83 +281,6 @@ export default function Composer({
     setAccountId(accounts[0].id);
   }, [open, accountId, accounts]);
 
-  // On a blank compose, offer the most recent local draft instead of hiding
-  // it in SQLite forever. Replies and restored drafts skip this probe.
-  useEffect(() => {
-    if (!open || !seed) return;
-    if (seed.draftId || seed.bodyHtml || seed.bodyText || seed.subject) {
-      setDraftOffer(null);
-      return;
-    }
-    let cancelled = false;
-    setDraftOffer(null);
-    void api
-      .drafts()
-      .then((drafts) => {
-        if (cancelled || !drafts.length) return;
-        setDraftOffer(drafts[0]);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [open, seed]);
-
-  const restoreDraft = useCallback(
-    async (summary: Draft) => {
-      if (restoringDraft) return;
-      setRestoringDraft(true);
-      try {
-        const draft = await api.draft(summary.id);
-        draftVersionRef.current += 1;
-        skipNextAutosaveRef.current = true;
-        draftIdRef.current = draft.id;
-        setAccountId(
-          accounts.find((account) => account.id === draft.accountId)?.id ?? accountId,
-        );
-        setToInput("");
-        setCcInput("");
-        setBccInput("");
-        setRecipientError("");
-        setSendError("");
-        setTo(recipientsFrom(draft.to));
-        setCc(recipientsFrom(draft.cc));
-        setBcc(recipientsFrom(draft.bcc));
-        setShowCc(draft.cc.length > 0);
-        setShowBcc(draft.bcc.length > 0);
-        setSubject(draft.subject);
-        setInReplyTo(draft.inReplyTo);
-        setReferences(draft.references);
-        setAttachments(
-          draft.attachments.map((attachment) => ({
-            ...attachment,
-            key: crypto.randomUUID(),
-          })),
-        );
-        attachmentsDirtyRef.current = false;
-        const initialHtml = draft.html || textToHtml(draft.text);
-        setHtml(initialHtml);
-        setText(draft.text);
-        setBodyEmpty(htmlIsEmpty(initialHtml));
-        setDraftOffer(null);
-        setDraftState("saved");
-        setDraftTime(new Date(draft.updatedAt));
-        requestAnimationFrame(() => {
-          const editor = editorRef.current;
-          if (!editor) return;
-          editor.innerHTML = initialHtml;
-          syncEditor();
-          editor.focus();
-        });
-      } catch (error) {
-        setSendError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setRestoringDraft(false);
-      }
-    },
-    [accountId, accounts, restoringDraft, syncEditor],
-  );
-
   // Addresses typed but not yet turned into chips still belong in the draft;
   // otherwise closing the window (or a crash) silently drops them.
   const effectiveTo = useMemo(
@@ -351,11 +304,9 @@ export default function Composer({
     bodyEmpty &&
     !attachments.length;
 
-  // Once the user starts writing, the restore offer is no longer relevant;
-  // hiding it avoids replacing newly typed content by accident.
-  useEffect(() => {
-    if (draftOffer && !emptyDraft) setDraftOffer(null);
-  }, [draftOffer, emptyDraft]);
+  openRef.current = open;
+  sendingRef.current = sending;
+  emptyDraftRef.current = emptyDraft;
 
   const draftPayload = useMemo(
     () => ({
@@ -385,41 +336,105 @@ export default function Composer({
     ],
   );
 
-  // Local-draft autosave. Attachments are only uploaded when they changed;
-  // otherwise every keystroke would re-post tens of megabytes of base64.
+  draftPayloadRef.current = draftPayload;
+
+  // Typing after a save turns the "saved" badge back into an unsaved state.
+  // The payload only changes when content changes, not when the save itself
+  // updates the status, so this does not clear the confirmation.
   useEffect(() => {
-    if (!open || sending) return;
-    if (emptyDraft) {
-      skipNextAutosaveRef.current = false;
-      setDraftState("idle");
+    setDraftState((current) =>
+      current === "saved" || current === "local" ? "idle" : current,
+    );
+  }, [draftPayload]);
+
+  // Saving is explicit: the toolbar button (or the menu) is the only thing
+  // that writes a draft. A burst of clicks is coalesced by the 3 second
+  // trailing window; every save reuses the same local id and, once synced,
+  // replaces the same server copy instead of piling up duplicates.
+  const performDraftSave = useCallback(async () => {
+    if (!openRef.current || sendingRef.current || emptyDraftRef.current) return;
+    if (savingDraftRef.current) {
+      queuedSaveRef.current = true;
       return;
     }
-    if (skipNextAutosaveRef.current) {
-      // Restoring a draft does not mutate it; show the saved state instead
-      // of immediately re-uploading the same content.
-      skipNextAutosaveRef.current = false;
-      setDraftState("saved");
-      return;
-    }
+    const payload = draftPayloadRef.current;
+    if (!payload) return;
+    const version = draftVersionRef.current;
+    const editor = editorRef.current;
+    const request: Parameters<typeof api.saveDraft>[0] = {
+      ...payload,
+      html: editor ? editor.innerHTML : payload.html,
+      text: editor ? editor.innerText : payload.text,
+      previousMessageId: draftMessageIdRef.current,
+    };
+
+    savingDraftRef.current = true;
+    queuedSaveRef.current = false;
     setDraftState("saving");
-    const version = ++draftVersionRef.current;
-    const timer = setTimeout(() => {
-      const payload: Parameters<typeof api.saveDraft>[0] = { ...draftPayload };
-      if (!attachmentsDirtyRef.current) delete payload.attachments;
-      void api
-        .saveDraft(payload)
-        .then(() => {
-          if (version !== draftVersionRef.current) return;
-          attachmentsDirtyRef.current = false;
-          setDraftState("saved");
-          setDraftTime(new Date());
-        })
-        .catch(() => {
-          if (version === draftVersionRef.current) setDraftState("error");
-        });
-    }, AUTOSAVE_DELAY);
-    return () => clearTimeout(timer);
-  }, [draftPayload, emptyDraft, open, sending]);
+    setDraftWarning("");
+    const task = (async () => {
+      try {
+        const result = await api.saveDraft(request);
+        if (version !== draftVersionRef.current) return;
+        if (result.serverMessageId) {
+          draftMessageIdRef.current = result.serverMessageId;
+        }
+        setDraftState(result.synced ? "saved" : "local");
+        setDraftWarning(result.warning ?? "");
+        setDraftTime(new Date());
+        lastSaveCompletedAtRef.current = Date.now();
+      } catch (error) {
+        if (version !== draftVersionRef.current) return;
+        setDraftState("error");
+        setDraftWarning(error instanceof Error ? error.message : String(error));
+        lastSaveCompletedAtRef.current = Date.now();
+      } finally {
+        if (version === draftVersionRef.current) {
+          savingDraftRef.current = false;
+          if (queuedSaveRef.current) {
+            queuedSaveRef.current = false;
+            const wait = Math.max(
+              0,
+              DRAFT_SAVE_DEBOUNCE - (Date.now() - lastSaveClickRef.current),
+            );
+            if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = setTimeout(() => {
+              saveTimerRef.current = null;
+              void performDraftSaveRef.current();
+            }, wait);
+          }
+        }
+      }
+    })();
+    savePromiseRef.current = task;
+    await task;
+  }, []);
+  performDraftSaveRef.current = performDraftSave;
+
+  const requestSaveDraft = useCallback(() => {
+    if (!open || sending || emptyDraft) return;
+    lastSaveClickRef.current = Date.now();
+    if (savingDraftRef.current) {
+      queuedSaveRef.current = true;
+      return;
+    }
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        void performDraftSaveRef.current();
+      }, DRAFT_SAVE_DEBOUNCE);
+      return;
+    }
+    if (Date.now() - lastSaveCompletedAtRef.current < DRAFT_SAVE_DEBOUNCE) {
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        void performDraftSaveRef.current();
+      }, DRAFT_SAVE_DEBOUNCE);
+      return;
+    }
+    void performDraftSaveRef.current();
+  }, [emptyDraft, open, sending]);
 
   const commitRecipients = useCallback(
     (
@@ -641,7 +656,6 @@ export default function Composer({
           next.push(item);
         }
         if (next.length) {
-          attachmentsDirtyRef.current = true;
           setAttachments((previous) => [...previous, ...next]);
         }
       } catch (error) {
@@ -801,6 +815,7 @@ export default function Composer({
         inReplyTo,
         references,
         draftId: draftIdRef.current,
+        draftMessageId: draftMessageIdRef.current,
       });
       sentRef.current = true;
       onSent({ accepted: result.accepted, warning: result.warning });
@@ -827,28 +842,41 @@ export default function Composer({
       if (!open || sending || closingRef.current) return;
       closingRef.current = true;
       try {
+        // Closing itself never saves. Still finish a save the user already
+        // asked for: a click that was coalesced by the 3 second window must
+        // not be dropped just because the window closed first.
+        if (saveTimerRef.current || queuedSaveRef.current) {
+          if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
+          if (savePromiseRef.current) {
+            await savePromiseRef.current.catch(() => {});
+          }
+          if (!emptyDraftRef.current) {
+            await performDraftSaveRef.current();
+          }
+        } else if (savePromiseRef.current) {
+          await savePromiseRef.current.catch(() => {});
+        }
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        queuedSaveRef.current = false;
         if (discard) {
-          if (!emptyDraft) await api.deleteDraft(draftIdRef.current).catch(() => {});
-          onClose({ saved: false });
-          return;
-        }
-        if (emptyDraft) {
+          const serverMessageId = draftMessageIdRef.current;
+          if (serverMessageId) {
+            await api.discardDraft(serverMessageId).catch(() => {});
+          }
           await api.deleteDraft(draftIdRef.current).catch(() => {});
-          onClose({ saved: false });
-          return;
         }
-        await api.saveDraft({ ...draftPayload, attachments });
-        onClose({ saved: true });
-      } catch (error) {
-        onClose({
-          saved: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        onClose({ saved: false, discarded: discard });
       } finally {
         closingRef.current = false;
       }
     },
-    [attachments, draftPayload, emptyDraft, onClose, open, sending],
+    [onClose, open, sending],
   );
 
   // Escape closes the sheet (or the nearest popover first); Cmd/Ctrl+Enter
@@ -901,14 +929,19 @@ export default function Composer({
   const fromPerson = selectedAccount
     ? { name: selectedAccount.displayName, address: selectedAccount.email }
     : undefined;
+  const savedTime = draftTime
+    ? draftTime.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+    : "";
   const statusLabel =
     draftState === "saving"
       ? "正在保存草稿…"
       : draftState === "saved"
-        ? `草稿已保存${draftTime ? ` ${draftTime.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : ""}`
-        : draftState === "error"
-          ? "草稿保存失败"
-          : "";
+        ? `草稿已保存${savedTime ? ` ${savedTime}` : ""}`
+        : draftState === "local"
+          ? "草稿已保存到本地"
+          : draftState === "error"
+            ? "草稿保存失败"
+            : "";
 
   return (
     <div
@@ -928,7 +961,7 @@ export default function Composer({
           <div className="composer-top-left">
             <button
               className="composer-circle composer-close"
-              title="关闭并保存草稿"
+              title="关闭"
               aria-label="关闭"
               disabled={sending}
               onClick={() => void requestClose()}
@@ -976,15 +1009,6 @@ export default function Composer({
                 </button>
                 {moreOpen && (
                   <div className="composer-popover composer-more-menu" role="menu">
-                    <button
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        void requestClose();
-                      }}
-                    >
-                      保存草稿并关闭
-                    </button>
                     <button
                       role="menuitem"
                       onClick={() => {
@@ -1043,12 +1067,31 @@ export default function Composer({
           </div>
 
           <div className="composer-top-right">
+            <button
+              className={`composer-save ${draftState === "saving" ? "is-saving" : ""}`}
+              title="保存草稿"
+              aria-label="保存草稿"
+              disabled={sending || emptyDraft}
+              onClick={requestSaveDraft}
+            >
+              {draftState === "saving" ? (
+                <span className="spinner composer-save-spinner" />
+              ) : (
+                <SaveIcon size={15} />
+              )}
+              <span>存草稿</span>
+            </button>
             {sending ? (
               <span className="composer-send-state">
                 <span className="spinner composer-spinner" /> 正在发送…
               </span>
             ) : (
-              <span className={`composer-draft-state ${draftState}`}>{statusLabel}</span>
+              <span
+                className={`composer-draft-state ${draftState}`}
+                title={draftWarning || undefined}
+              >
+                {statusLabel}
+              </span>
             )}
             <button
               className="composer-send"
@@ -1061,30 +1104,6 @@ export default function Composer({
             </button>
           </div>
         </header>
-
-        {draftOffer && (
-          <div className="composer-recover">
-            <span className="composer-recover-label">上次草稿</span>
-            <span className="composer-recover-subject" title={draftOffer.subject}>
-              {draftOffer.subject.trim() || "(无主题)"}
-            </span>
-            <button
-              className="composer-recover-restore"
-              disabled={restoringDraft}
-              onClick={() => void restoreDraft(draftOffer)}
-            >
-              {restoringDraft ? "恢复中…" : "恢复"}
-            </button>
-            <button
-              className="composer-recover-dismiss"
-              title="忽略此草稿"
-              aria-label="忽略此草稿"
-              onClick={() => setDraftOffer(null)}
-            >
-              <CloseIcon size={12} />
-            </button>
-          </div>
-        )}
 
         <div className="composer-meta">
           <div className="composer-field from-field" ref={fromWrapRef}>
@@ -1473,7 +1492,6 @@ export default function Composer({
                   title="移除附件"
                   aria-label={`移除附件 ${attachment.filename}`}
                   onClick={() => {
-                    attachmentsDirtyRef.current = true;
                     setAttachments((previous) =>
                       previous.filter((item) => item.key !== attachment.key),
                     );

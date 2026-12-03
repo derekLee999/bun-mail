@@ -50,6 +50,8 @@ export function initDb(path: string = DB_PATH): Database {
       "references_json",
       "ALTER TABLE draft ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'",
     ],
+    ["message_id", "ALTER TABLE draft ADD COLUMN message_id TEXT"],
+    ["server_message_id", "ALTER TABLE draft ADD COLUMN server_message_id INTEGER"],
   ];
   for (const [name, sql] of draftMigrations) {
     if (!draftColumns.some((column) => column.name === name)) db.exec(sql);

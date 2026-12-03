@@ -181,6 +181,14 @@ export const DotIcon = (p: IconProps) => (
     <circle cx="12" cy="12" r="5" />
   </Icon>
 );
+export const SaveIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M5 3h11l3 3v15H5z" />
+    <path d="M8 3v5.5h7V3" />
+    <path d="M8 14.5h8V21H8z" />
+  </Icon>
+);
+
 export const PaperPlaneIcon = ({ size = 18, ...p }: IconProps) => (
   <svg
     width={size}

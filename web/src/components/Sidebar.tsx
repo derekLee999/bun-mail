@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Account, Mailbox, MailboxRole } from "@shared/types";
 import {
@@ -19,7 +19,9 @@ import {
 import { sameSelection, type Selection } from "../types.ts";
 import { mailboxDisplayName } from "../lib/format.ts";
 import Avatar from "./Avatar.tsx";
+import TranslateIcon from "./TranslateIcon.tsx";
 import appIcon from "../assets/app-icon.png";
+import redFlag from "../assets/red-flag.png";
 
 interface SidebarProps {
   accounts: Account[];
@@ -34,6 +36,7 @@ interface SidebarProps {
   onCopyAccount: (account: Account) => void;
   onChangeAvatar: (account: Account) => void;
   onChangeName: (account: Account) => void;
+  onTranslateSettings: () => void;
 }
 
 const ROLE_ORDER: MailboxRole[] = [
@@ -99,6 +102,7 @@ export default function Sidebar({
   onCopyAccount,
   onChangeAvatar,
   onChangeName,
+  onTranslateSettings,
 }: SidebarProps) {
   const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
     loadCollapsedAccounts,
@@ -311,32 +315,59 @@ export default function Sidebar({
                   </div>
                 )}
                 {[...visible, ...extra].map((box) => (
-                  <button
-                    key={box.path}
-                    className={`mailbox-item ${
-                      sameSelection(selection, {
-                        kind: "mailbox",
-                        accountId: account.id,
-                        path: box.path,
-                        role: box.role,
-                      })
-                        ? "active"
-                        : ""
-                    }`}
-                    onClick={() =>
-                      onSelect({
-                        kind: "mailbox",
-                        accountId: account.id,
-                        path: box.path,
-                        role: box.role,
-                      })
-                    }
-                    title={box.path}
-                  >
-                    {roleIcon(box.role)}
-                    <span className="mailbox-name">{mailboxDisplayName(box)}</span>
-                    {(box.unread ?? 0) > 0 && <span className="count">{box.unread}</span>}
-                  </button>
+                  <Fragment key={box.path}>
+                    <button
+                      className={`mailbox-item ${
+                        sameSelection(selection, {
+                          kind: "mailbox",
+                          accountId: account.id,
+                          path: box.path,
+                          role: box.role,
+                        })
+                          ? "active"
+                          : ""
+                      }`}
+                      onClick={() =>
+                        onSelect({
+                          kind: "mailbox",
+                          accountId: account.id,
+                          path: box.path,
+                          role: box.role,
+                        })
+                      }
+                      title={box.path}
+                    >
+                      {roleIcon(box.role)}
+                      <span className="mailbox-name">{mailboxDisplayName(box)}</span>
+                      {(box.unread ?? 0) > 0 && <span className="count">{box.unread}</span>}
+                    </button>
+                    {account.provider === "163" && box.role === "inbox" && (
+                      <button
+                        className={`mailbox-item flag-item ${
+                          sameSelection(selection, {
+                            kind: "flagged",
+                            accountId: account.id,
+                          })
+                            ? "active"
+                            : ""
+                        }`}
+                        onClick={() =>
+                          onSelect({ kind: "flagged", accountId: account.id })
+                        }
+                        title="红旗邮件（FLAGGED）"
+                      >
+                        <img
+                          className="red-flag-icon"
+                          src={redFlag}
+                          width={14}
+                          height={15}
+                          alt=""
+                          draggable={false}
+                        />
+                        <span className="mailbox-name">红旗邮件</span>
+                      </button>
+                    )}
+                  </Fragment>
                 ))}
                 {custom.length > extra.length && (
                   <div className="mailbox-hint">还有 {custom.length - extra.length} 个文件夹</div>
@@ -373,6 +404,15 @@ export default function Sidebar({
         >
           <PlusIcon size={15} />
           添加邮箱账号
+        </button>
+        <button
+          type="button"
+          className="translate-settings-button"
+          title="翻译设置"
+          aria-label="翻译设置"
+          onClick={onTranslateSettings}
+        >
+          <TranslateIcon size={16} />
         </button>
       </div>
 

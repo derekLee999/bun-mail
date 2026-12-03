@@ -141,12 +141,25 @@ CREATE TABLE IF NOT EXISTS draft (
   attachments_json TEXT NOT NULL DEFAULT '[]',
   in_reply_to TEXT,
   references_json TEXT NOT NULL DEFAULT '[]',
+  message_id TEXT,
+  server_message_id INTEGER,
   updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- Translated paragraphs survive restarts. The key is a digest of
+-- target + format + source, so the same signature or quoted reply is only
+-- sent to the translation service once.
+CREATE TABLE IF NOT EXISTS translation_cache (
+  key TEXT PRIMARY KEY,
+  target TEXT NOT NULL,
+  format TEXT NOT NULL,
+  translated TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(

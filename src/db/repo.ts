@@ -56,6 +56,7 @@ export interface ThreadRow {
 export interface ThreadWithAccount extends ThreadRow {
   account_email: string;
   account_color: string;
+  account_provider: string;
   latest_message_id: number | null;
 }
 
@@ -293,7 +294,8 @@ export function getThreadRow(id: number): ThreadWithAccount | null {
   return (
     (getDb()
       .query(
-        `SELECT t.*, a.email AS account_email, a.color AS account_color
+        `SELECT t.*, a.email AS account_email, a.color AS account_color,
+                a.provider AS account_provider
          FROM thread t JOIN account a ON a.id = t.account_id
          WHERE t.id = ?`,
       )
@@ -439,6 +441,12 @@ export function listThreadRows(query: ThreadQuery & { limit: number; offset: num
       "EXISTS (SELECT 1 FROM message m WHERE m.thread_id = t.id AND m.account_id = ? AND m.mailbox_path = ?)",
     );
     params.push(query.accountId!, query.mailboxPath!);
+  } else if (query.view === "flagged") {
+    // 163 “红旗邮件”: only red-flagged messages that are still in the inbox.
+    where.push(
+      "t.account_id = ? AND EXISTS (SELECT 1 FROM message m WHERE m.thread_id = t.id AND m.in_inbox = 1 AND m.is_starred = 1)",
+    );
+    params.push(query.accountId!);
   } else if (query.view === "search") {
     const term = (query.q ?? "").trim();
     if (!term) return { rows: [], total: 0 };
@@ -478,6 +486,7 @@ export function listThreadRows(query: ThreadQuery & { limit: number; offset: num
   const rows = db
     .query(
       `SELECT t.*, a.email AS account_email, a.color AS account_color,
+              a.provider AS account_provider,
               (SELECT m.id FROM message m
                WHERE m.thread_id = t.id
                ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS latest_message_id
@@ -604,6 +613,19 @@ export function getMessageRow(id: number): MessageRow | null {
   return (getDb().query("SELECT * FROM message WHERE id = ?").get(id) as MessageRow) ?? null;
 }
 
+export function getMessageByMessageId(
+  accountId: string,
+  messageId: string,
+): MessageRow | null {
+  return (
+    (getDb()
+      .query(
+        "SELECT * FROM message WHERE account_id = ? AND message_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(accountId, messageId) as MessageRow) ?? null
+  );
+}
+
 export function getMessageByUid(
   accountId: string,
   path: string,
@@ -617,6 +639,20 @@ export function getMessageByUid(
       )
       .get(accountId, path, uidValidity, uid) as MessageRow) ?? null
   );
+}
+
+export function listMessageUids(
+  accountId: string,
+  path: string,
+  uidValidity: number,
+): number[] {
+  return (
+    getDb()
+      .query(
+        "SELECT uid FROM message WHERE account_id = ? AND mailbox_path = ? AND uid_validity = ? AND uid > 0",
+      )
+      .all(accountId, path, uidValidity) as Array<{ uid: number }>
+  ).map((row) => row.uid);
 }
 
 export function listMessagesByThread(threadId: number): MessageRow[] {
@@ -671,6 +707,48 @@ export function getMessageBody(
     .query("SELECT html, text FROM message_body WHERE message_id = ?")
     .get(messageId) as { html: string | null; text: string | null } | null;
   return row ?? null;
+}
+
+export function getMessageBodyRecord(
+  messageId: number,
+): { html: string | null; text: string | null; headers: string } | null {
+  return (
+    (getDb()
+      .query("SELECT html, text, headers FROM message_body WHERE message_id = ?")
+      .get(messageId) as {
+      html: string | null;
+      text: string | null;
+      headers: string;
+    } | null) ?? null
+  );
+}
+
+export function updateDraftMessageSummary(
+  id: number,
+  input: {
+    subject: string;
+    to: Array<{ name?: string; address: string }>;
+    cc: Array<{ name?: string; address: string }>;
+    snippet: string;
+    date: string;
+  },
+): void {
+  getDb()
+    .query(
+      `UPDATE message
+       SET subject = ?, to_json = ?, cc_json = ?, snippet = ?, sort_date = ?,
+           date_sent = ?
+       WHERE id = ?`,
+    )
+    .run(
+      input.subject,
+      JSON.stringify(input.to),
+      JSON.stringify(input.cc),
+      input.snippet,
+      input.date,
+      input.date,
+      id,
+    );
 }
 
 export function updateMessageSnippet(id: number, snippet: string): void {
@@ -827,6 +905,8 @@ export interface DraftRow {
   attachments_json: string;
   in_reply_to: string | null;
   references_json: string;
+  message_id: string | null;
+  server_message_id: number | null;
   updated_at: string;
 }
 
@@ -842,6 +922,8 @@ export interface DraftInput {
   attachments: OutgoingAttachment[];
   inReplyTo?: string | null;
   references: string[];
+  messageId?: string | null;
+  serverMessageId?: number | null;
 }
 
 export function saveDraft(row: DraftInput): void {
@@ -849,8 +931,9 @@ export function saveDraft(row: DraftInput): void {
     .query(
       `INSERT INTO draft (
          id, account_id, to_json, cc_json, bcc_json, subject, body, html,
-         attachments_json, in_reply_to, references_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         attachments_json, in_reply_to, references_json, message_id,
+         server_message_id, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          account_id = excluded.account_id,
          to_json = excluded.to_json,
@@ -862,6 +945,8 @@ export function saveDraft(row: DraftInput): void {
          attachments_json = excluded.attachments_json,
          in_reply_to = excluded.in_reply_to,
          references_json = excluded.references_json,
+         message_id = excluded.message_id,
+         server_message_id = excluded.server_message_id,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -876,6 +961,8 @@ export function saveDraft(row: DraftInput): void {
       JSON.stringify(row.attachments),
       row.inReplyTo ?? null,
       JSON.stringify(row.references),
+      row.messageId ?? null,
+      row.serverMessageId ?? null,
       new Date().toISOString(),
     );
 }
@@ -894,6 +981,59 @@ export function deleteDraft(id: string): void {
   getDb().query("DELETE FROM draft WHERE id = ?").run(id);
 }
 
+export function updateDraftServerLink(
+  id: string,
+  messageId: string,
+  serverMessageId: number | null,
+): void {
+  const db = getDb();
+  db.transaction(() => {
+    // A server draft has at most one local working copy; opening it in a new
+    // compose window must not leave older rows linked to the same message.
+    if (serverMessageId != null) {
+      db.query("DELETE FROM draft WHERE server_message_id = ? AND id <> ?").run(
+        serverMessageId,
+        id,
+      );
+    }
+    db.query("UPDATE draft SET message_id = ?, server_message_id = ? WHERE id = ?").run(
+      messageId,
+      serverMessageId,
+      id,
+    );
+  })();
+}
+
+export function getDraftByServerMessageId(serverMessageId: number): DraftRow | null {
+  return (
+    (getDb()
+      .query(
+        "SELECT * FROM draft WHERE server_message_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(serverMessageId) as DraftRow) ?? null
+  );
+}
+
+export function deleteDraftsByServerMessageId(serverMessageId: number): void {
+  getDb().query("DELETE FROM draft WHERE server_message_id = ?").run(serverMessageId);
+}
+
+export function listUnsyncedDrafts(accountId?: string): DraftRow[] {
+  return (
+    accountId
+      ? getDb()
+          .query(
+            "SELECT * FROM draft WHERE server_message_id IS NULL AND account_id = ? ORDER BY updated_at ASC",
+          )
+          .all(accountId)
+      : getDb()
+          .query(
+            "SELECT * FROM draft WHERE server_message_id IS NULL ORDER BY updated_at ASC",
+          )
+          .all()
+  ) as DraftRow[];
+}
+
 // --------------------------------------------------------------------- kv
 
 export function kvGet(key: string): string | null {
@@ -907,4 +1047,8 @@ export function kvSet(key: string, value: string): void {
   getDb()
     .query("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(key, value);
+}
+
+export function kvDelete(key: string): void {
+  getDb().query("DELETE FROM kv WHERE key = ?").run(key);
 }

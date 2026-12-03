@@ -26,6 +26,11 @@ export interface BuildMessageInput {
   references?: string[];
   messageId?: string;
   date?: Date;
+  /**
+   * Builds a draft copy stored in the Drafts folder: recipients are optional
+   * and the Bcc header is kept so reopening the draft restores blind copies.
+   */
+  draft?: boolean;
 }
 
 export interface BuiltMessage {
@@ -409,7 +414,7 @@ export function buildMessage(input: BuildMessageInput): BuiltMessage {
     if (!isValidAddress(address)) throw new Error(`收件地址无效：${address}`);
   }
   const envelope = [...new Set([...to, ...cc, ...bcc])];
-  if (!envelope.length) throw new Error("请至少填写一个收件人");
+  if (!envelope.length && !input.draft) throw new Error("请至少填写一个收件人");
 
   const subject = input.subject?.trim() ?? "";
   if (Buffer.byteLength(subject, "utf8") > MAX_SUBJECT_BYTES) {
@@ -486,6 +491,9 @@ export function buildMessage(input: BuildMessageInput): BuiltMessage {
     ),
   ];
   if (cc.length) headers.push(foldHeader("Cc", cc.join(", ")));
+  // A normal sent message never exposes Bcc; a draft has to, otherwise the
+  // blind recipients would be lost as soon as the composer is closed.
+  if (input.draft && bcc.length) headers.push(foldHeader("Bcc", bcc.join(", ")));
   headers.push(
     `Subject: ${encodeHeaderValue(subject)}`,
     `Message-ID: ${messageId}`,

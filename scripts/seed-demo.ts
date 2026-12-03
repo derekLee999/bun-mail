@@ -49,6 +49,14 @@ const now = Date.now();
 
 const demoMessages = [
   {
+    uid: 105,
+    from: { name: "Product Weekly", address: "digest@product.example" },
+    subject: "Your weekly product digest",
+    html: `<p>Hi Shuai,</p><p>This week we shipped <strong>faster IMAP sync</strong> and a cleaner reader. The full details are in the <a href="https://example.com/changelog">changelog</a>.</p><blockquote>Thanks for reading — see you next week.</blockquote>`,
+    text: "Hi Shuai, this week we shipped faster IMAP sync and a cleaner reader. The full details are in the changelog.",
+    minutesAgo: 8,
+  },
+  {
     uid: 101,
     from: { name: "张三", address: "zhangsan@example.com" },
     subject: "项目进度同步",

@@ -2,22 +2,27 @@ import type {
   Account,
   CreateAccountInput,
   Draft,
+  DraftContent,
   Mailbox,
   MessageBody,
   OutgoingAttachment,
+  SaveDraftResult,
   SendMessageInput,
   SendMessageResult,
   ThreadDetail,
 } from "@shared/types";
+import type { UpdateSnapshot } from "@shared/update";
+import type {
+  AiConfigInput,
+  AiTestResult,
+  AiTranslationConfig,
+  TranslateFormat,
+  TranslateTarget,
+} from "@shared/translate";
 
-export function isTauri(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    ("__TAURI_INTERNALS__" in window ||
-      window.location.protocol === "tauri:" ||
-      window.location.hostname === "tauri.localhost")
-  );
-}
+import { isTauri } from "./lib/native.ts";
+
+export { isTauri };
 
 export const API_BASE: string =
   (import.meta.env.VITE_API_BASE as string | undefined) ??
@@ -25,6 +30,7 @@ export const API_BASE: string =
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
+    cache: "no-store",
     ...init,
     headers: {
       ...(init?.body ? { "content-type": "application/json" } : {}),
@@ -107,6 +113,32 @@ export const api = {
       body: JSON.stringify({ threadIds }),
     }),
 
+  translate: (input: {
+    target: TranslateTarget;
+    segments: string[];
+    format: TranslateFormat;
+  }) =>
+    request<{ translations: string[]; provider: "ai" | "google" }>("/api/translate", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  aiStatus: () => request<AiTranslationConfig>("/api/translate/ai"),
+
+  testAi: (input: AiConfigInput) =>
+    request<AiTestResult>("/api/translate/ai/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  disableAi: () =>
+    request<AiTranslationConfig>("/api/translate/ai/disable", {
+      method: "POST",
+    }),
+
+  clearAi: () =>
+    request<AiTranslationConfig>("/api/translate/ai", { method: "DELETE" }),
+
   body: (messageId: number) =>
     request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),
 
@@ -148,8 +180,9 @@ export const api = {
     attachments?: OutgoingAttachment[];
     inReplyTo?: string | null;
     references?: string[];
+    previousMessageId?: number | null;
   }) =>
-    request<{ ok: true; id: string }>("/api/drafts", {
+    request<SaveDraftResult>("/api/drafts", {
       method: "POST",
       body: JSON.stringify(draft),
     }),
@@ -157,6 +190,14 @@ export const api = {
   deleteDraft: (id: string) =>
     request<{ ok: true }>(`/api/drafts/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    }),
+
+  draftMessage: (messageId: number) =>
+    request<DraftContent>(`/api/messages/${messageId}/draft`, { method: "POST" }),
+
+  discardDraft: (messageId: number) =>
+    request<{ ok: true }>(`/api/messages/${messageId}/discard-draft`, {
+      method: "POST",
     }),
 
   send: (input: SendMessageInput) =>
@@ -172,6 +213,7 @@ export interface ServerEvent {
   threadId?: number;
   added?: number;
   status?: Account["status"];
+  update?: UpdateSnapshot;
 }
 
 export function subscribeEvents(

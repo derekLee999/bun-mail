@@ -9,13 +9,18 @@ import {
   addAttachment,
   addThreadRef,
   createThread,
+  deleteDraftsByServerMessageId,
+  deleteFromIndex,
+  deleteMessageRow,
   deleteMessagesForMailbox,
   findThreadByRef,
   getMailboxState,
   getMessageBody,
+  getMessageByUid,
   getMessageRow,
   indexMessage,
   listAttachments,
+  listMessageUids,
   recomputeThread,
   saveMessageBody,
   updateMessageAttachmentFlag,
@@ -27,6 +32,8 @@ import {
 import { parseMessage } from "../mime/parse.ts";
 import { extractPreview } from "../mime/preview.ts";
 import {
+  errorMessage,
+  log,
   makeSnippet,
   parseAddressList,
   parseReferences,
@@ -260,6 +267,57 @@ export function ingestMessage(input: IngestInput): number {
   return id;
 }
 
+/**
+ * Drafts are special: IMAP has no in-place update, so every save appends a
+ * new UID and deletes the previous one. Remove local rows whose UID is no
+ * longer on the server, otherwise the Drafts list accumulates ghost entries
+ * that can never load a body.
+ */
+async function reconcileDraftMailbox(
+  context: SyncContext,
+  path: string,
+  uidValidity: number,
+  expectedCount: number,
+): Promise<void> {
+  const { client, accountId } = context;
+  if (typeof client.search !== "function") return;
+
+  let serverUids: number[];
+  try {
+    const found = await client.search({ all: true }, { uid: true });
+    if (Array.isArray(found)) {
+      serverUids = found
+        .map((uid) => Number(uid))
+        .filter((uid) => Number.isFinite(uid) && uid > 0);
+    } else if (found === false && expectedCount === 0) {
+      serverUids = [];
+    } else {
+      return;
+    }
+  } catch (error) {
+    log("imap", `reconcile drafts ${path} failed: ${errorMessage(error)}`);
+    return;
+  }
+
+  // A transient empty SEARCH result must not wipe a non-empty Drafts folder.
+  if (expectedCount > 0 && serverUids.length === 0) {
+    log("imap", `skip draft reconcile for ${path}: server reported ${expectedCount} messages but no UIDs`);
+    return;
+  }
+
+  const present = new Set(serverUids);
+  for (const uid of listMessageUids(accountId, path, uidValidity)) {
+    if (present.has(uid)) continue;
+    const row = getMessageByUid(accountId, path, uidValidity, uid);
+    if (!row) continue;
+    deleteMessageRow(row.id);
+    deleteFromIndex(row.id);
+    deleteDraftsByServerMessageId(row.id);
+    recomputeThread(row.thread_id);
+    log("imap", `removed stale draft ${row.id} (uid ${uid}) from ${path}`);
+  }
+}
+
 export async function syncMailbox(
   context: SyncContext,
   path: string,
@@ -277,16 +335,22 @@ export async function syncMailbox(
     // COUNT from SELECT; if a server omits it, treat the folder as empty
     // rather than binding undefined/NULL.
     const existsCount = safeNonNegativeInt(mailbox.exists);
+    const isDrafts = role === "drafts";
     let state = getMailboxState(accountId, path);
     if (state && Number(state.uid_validity) !== uidValidity) {
       deleteMessagesForMailbox(accountId, path);
       state = null;
     }
 
-    const startUid = state ? safeNonNegativeInt(state.uid_next) : 0;
+    // Drafts are small and are replaced by UID on every save; scan the whole
+    // folder so deleted/replaced copies can be reconciled reliably.
+    const startUid = isDrafts ? 0 : state ? safeNonNegativeInt(state.uid_next) : 0;
     const empty = existsCount === 0;
 
     if (empty && !state) {
+      if (isDrafts) {
+        await reconcileDraftMailbox(context, path, uidValidity, existsCount);
+      }
       // Without a server UIDNEXT, the first possible UID is a safe placeholder.
       // It lets the next open reuse the cached state instead of re-scanning.
       const nextUid = serverUidNext > 0 ? serverUidNext : 1;
@@ -302,7 +366,13 @@ export async function syncMailbox(
       return { added: 0, scanned: 0, uidValidity, uidNext: nextUid, limitHit: false };
     }
 
-    if (!empty && startUid > 0 && startUid >= serverUidNext && state?.exists_count === existsCount) {
+    if (
+      !isDrafts &&
+      !empty &&
+      startUid > 0 &&
+      startUid >= serverUidNext &&
+      state?.exists_count === existsCount
+    ) {
       upsertMailboxState({
         accountId,
         path,
@@ -364,6 +434,10 @@ export async function syncMailbox(
       }
     }
     flushBatch();
+
+    if (isDrafts) {
+      await reconcileDraftMailbox(context, path, uidValidity, existsCount);
+    }
 
     // If the server never supplied UIDNEXT, derive it from the highest UID
     // we actually saw. This is also the correct value after a limited sync.

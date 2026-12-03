@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -7,13 +8,22 @@ import {
 import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import type { MessageBody, MessageDetail, ThreadDetail } from "@shared/types";
+import { targetLabel, type TranslateTarget } from "@shared/translate";
 import { API_BASE, api } from "../api.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { fullDate, personLabel } from "../lib/format.ts";
+import { needsTranslation } from "../lib/translate/language.ts";
+import {
+  translateHtmlCached,
+  translatePlainTextCached,
+  translateTextCached,
+} from "../lib/translate/client.ts";
 import Avatar from "./Avatar.tsx";
+import redFlag from "../assets/red-flag.png";
 import {
   CopyIcon,
   DownloadIcon,
+  EditIcon,
   ExternalLinkIcon,
   ImageIcon,
   PaperclipIcon,
@@ -21,30 +31,56 @@ import {
   StarIcon,
   TrashIcon,
 } from "./Icons.tsx";
+import TranslateIcon from "./TranslateIcon.tsx";
 
 interface ReaderProps {
   detail: ThreadDetail | null;
   loading: boolean;
   bodies: Record<number, MessageBody>;
   bodyLoading: Record<number, boolean>;
+  bodyErrors: Record<number, string>;
   onLoadBody: (messageId: number) => void;
+  onRetryBody: (messageId: number) => void;
   onToggleStar: (message: MessageDetail) => void;
   onToggleUnread: (message: MessageDetail) => void;
   onDelete: (message: MessageDetail) => void;
   onReply: (message: MessageDetail) => void;
+  onWriteDraft: (message: MessageDetail) => void;
+  writingDraft: boolean;
+  draftMode: boolean;
   onEnableImages: (message: MessageDetail) => void;
+  translated: boolean;
+  translateOffered: boolean;
+  translateTarget: TranslateTarget;
+  onToggleTranslate: () => void;
+  onTranslateError: (message: string) => void;
+  translationRevision: number;
 }
 
 
-function prepareHtml(html: string, showImages: boolean): { html: string; blocked: number } {
-  const sanitized = DOMPurify.sanitize(html, {
+interface PreparedHtml {
+  html: string;
+  blocked: number;
+}
+
+/**
+ * Sanitizes and rewrites one message body.
+ *
+ * DOMPurify already parses the HTML into a DOM, so the image/link rewrite runs
+ * on the sanitized fragment directly: a second DOMParser round-trip would
+ * build the whole document twice. Marketing emails are large and are parsed
+ * again on every thread switch / image toggle, so this halves the transient
+ * DOM (and the WebContent memory it peaks at).
+ */
+function prepareHtml(html: string, showImages: boolean): PreparedHtml {
+  const fragment = DOMPurify.sanitize(html, {
     FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "input", "button", "link", "meta"],
     FORBID_ATTR: ["srcset", "ping"],
     ADD_ATTR: ["target"],
-  });
-  const doc = new DOMParser().parseFromString(sanitized, "text/html");
+    RETURN_DOM_FRAGMENT: true,
+  }) as unknown as DocumentFragment;
   let blocked = 0;
-  doc.querySelectorAll("img").forEach((img) => {
+  fragment.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") ?? "";
     if (/^https?:/i.test(src)) {
       if (!showImages) {
@@ -67,11 +103,56 @@ function prepareHtml(html: string, showImages: boolean): { html: string; blocked
     }
     img.setAttribute("loading", "lazy");
   });
-  doc.querySelectorAll("a").forEach((anchor) => {
+  fragment.querySelectorAll("a").forEach((anchor) => {
     anchor.setAttribute("target", "_blank");
     anchor.setAttribute("rel", "noreferrer noopener");
   });
-  return { html: doc.body.innerHTML, blocked };
+  const holder = document.createElement("div");
+  holder.appendChild(fragment);
+  return { html: holder.innerHTML, blocked };
+}
+
+/**
+ * Recently prepared bodies. Switching threads back and forth (j/k), toggling
+ * images or translation all re-render the same message; caching the string
+ * avoids re-sanitizing dozens of KB of HTML each time. Small LRU: prepared
+ * bodies are ~tens of KB.
+ */
+const PREPARED_CACHE_LIMIT = 12;
+const preparedCache = new Map<string, PreparedHtml>();
+
+/** FNV-1a keeps the cache key small while still noticing edited drafts. */
+function hashHtml(value: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function preparedHtmlFor(
+  messageId: number,
+  html: string,
+  showImages: boolean,
+): PreparedHtml {
+  // A draft's body changes when the user saves it; messageId alone would
+  // keep serving the first prepared version from this cache.
+  const key = `${showImages ? 1 : 0}:${messageId}:${html.length}:${hashHtml(html)}`;
+  const cached = preparedCache.get(key);
+  if (cached) {
+    preparedCache.delete(key);
+    preparedCache.set(key, cached);
+    return cached;
+  }
+  const prepared = prepareHtml(html, showImages);
+  preparedCache.set(key, prepared);
+  while (preparedCache.size > PREPARED_CACHE_LIMIT) {
+    const oldest = preparedCache.keys().next().value;
+    if (oldest === undefined) break;
+    preparedCache.delete(oldest);
+  }
+  return prepared;
 }
 
 function selectedUrl(text: string): string | null {
@@ -96,14 +177,32 @@ function emailLinkTarget(href: string): string | null {
   return null;
 }
 
+type TranslateStatus = "idle" | "working" | "done" | "partial" | "error";
+
 function MessageBodyView({
+  messageId,
   body,
+  loadError,
+  onRetry,
   initialShowImages,
   onEnableImages,
+  translated,
+  translateTarget,
+  translationRevision,
+  onTranslateStatus,
+  onTranslateError,
 }: {
+  messageId: number;
   body: MessageBody | null;
+  loadError?: string;
+  onRetry?: () => void;
   initialShowImages: boolean;
   onEnableImages: () => void;
+  translated: boolean;
+  translateTarget: TranslateTarget;
+  translationRevision: number;
+  onTranslateStatus: (messageId: number, status: TranslateStatus) => void;
+  onTranslateError: (message: string) => void;
 }) {
   const [showImages, setShowImages] = useState(initialShowImages);
 
@@ -167,11 +266,91 @@ function MessageBodyView({
   };
 
   const prepared = useMemo(
-    () => (body?.html ? prepareHtml(body.html, showImages) : null),
-    [body?.html, showImages],
+    () => (body?.html ? preparedHtmlFor(messageId, body.html, showImages) : null),
+    [messageId, body?.html, showImages],
   );
 
+  const [translation, setTranslation] = useState<{
+    html?: string;
+    text?: string;
+    failed: boolean;
+  } | null>(null);
+  const [status, setStatus] = useState<TranslateStatus>("idle");
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!body || !translated) {
+      setTranslation(null);
+      setStatus("idle");
+      return;
+    }
+
+    let cancelled = false;
+    setStatus("working");
+    setTranslation(null);
+
+    const run = async () => {
+      try {
+        if (prepared) {
+          const result = await translateHtmlCached(prepared.html, translateTarget);
+          if (cancelled) return;
+          if (result.translated > 0) {
+            setTranslation({ html: result.html, failed: result.failed });
+          }
+          setStatus(result.failed ? (result.translated > 0 ? "partial" : "error") : "done");
+          if (result.failed) {
+            onTranslateError(
+              result.translated > 0
+                ? "部分段落未能翻译，已保留原文"
+                : "翻译失败，已显示原文",
+            );
+          }
+        } else if (body.text) {
+          const result = await translatePlainTextCached(body.text, translateTarget);
+          if (cancelled) return;
+          if (!result.failed && result.text !== body.text) {
+            setTranslation({ text: result.text, failed: false });
+          }
+          setStatus(result.failed ? "error" : "done");
+          if (result.failed) onTranslateError("翻译失败，已显示原文");
+        } else {
+          setStatus("done");
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setStatus("error");
+        onTranslateError(
+          `翻译失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [body, translated, translateTarget, translationRevision, prepared, attempt, onTranslateError]);
+
+  useEffect(() => {
+    onTranslateStatus(messageId, status);
+  }, [messageId, onTranslateStatus, status]);
+
+  useEffect(() => {
+    return () => onTranslateStatus(messageId, "idle");
+  }, [messageId, onTranslateStatus]);
+
   if (!body) {
+    if (loadError) {
+      return (
+        <div className="body-error">
+          <strong>正文加载失败</strong>
+          <p>{loadError}</p>
+          <button type="button" className="secondary" onClick={onRetry}>
+            重试
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="body-loading">
         <span className="spinner" /> 正在从服务器加载正文…
@@ -179,8 +358,20 @@ function MessageBodyView({
     );
   }
 
+  const shownHtml = translated && translation?.html ? translation.html : prepared?.html;
+  const shownText = translated && translation?.text ? translation.text : body.text;
+  const translationFailed = translated && (status === "error" || Boolean(translation?.failed));
+
   return (
     <div className="message-body">
+      {translationFailed ? (
+        <div className="translate-warning">
+          <span>翻译未完成，已保留原文</span>
+          <button className="link" onClick={() => setAttempt((value) => value + 1)}>
+            重试
+          </button>
+        </div>
+      ) : null}
       {prepared?.blocked ? (
         <div className="images-blocked">
           <ImageIcon size={15} />
@@ -196,16 +387,16 @@ function MessageBodyView({
           </button>
         </div>
       ) : null}
-      {prepared ? (
+      {prepared && shownHtml ? (
         <div
           className="mail-html"
           onClick={onBodyClick}
           onContextMenu={onBodyContextMenu}
-          dangerouslySetInnerHTML={{ __html: prepared.html }}
+          dangerouslySetInnerHTML={{ __html: shownHtml }}
         />
-      ) : body.text ? (
+      ) : shownText ? (
         <pre className="mail-text" onContextMenu={onBodyContextMenu}>
-          {body.text}
+          {shownText}
         </pre>
       ) : (
         <div className="body-empty">（无正文）</div>
@@ -254,32 +445,50 @@ function MessageCard({
   message,
   body,
   loading,
+  bodyError,
   onLoadBody,
+  onRetryBody,
   onToggleStar,
   onToggleUnread,
   onDelete,
   onReply,
   onEnableImages,
+  translated,
+  translateTarget,
+  translationRevision,
+  onTranslateStatus,
+  onTranslateError,
   isLast,
   isFirst,
+  draftMode,
+  redFlagMode,
 }: {
   message: MessageDetail;
   body: MessageBody | undefined;
   loading: boolean;
+  bodyError?: string;
   onLoadBody: (messageId: number) => void;
+  onRetryBody: (messageId: number) => void;
   onToggleStar: (message: MessageDetail) => void;
   onToggleUnread: (message: MessageDetail) => void;
   onDelete: (message: MessageDetail) => void;
   onReply: (message: MessageDetail) => void;
   onEnableImages: (message: MessageDetail) => void;
+  translated: boolean;
+  translateTarget: TranslateTarget;
+  translationRevision: number;
+  onTranslateStatus: (messageId: number, status: TranslateStatus) => void;
+  onTranslateError: (message: string) => void;
   isLast: boolean;
   isFirst: boolean;
+  draftMode: boolean;
+  redFlagMode: boolean;
 }) {
   const [expanded, setExpanded] = useState(isLast || isFirst);
 
   useEffect(() => {
-    if (expanded && !body && !loading) onLoadBody(message.id);
-  }, [expanded, body, loading, message.id, onLoadBody]);
+    if (expanded && !body && !loading && !bodyError) onLoadBody(message.id);
+  }, [expanded, body, bodyError, loading, message.id, onLoadBody]);
 
   return (
     <article className={`message-card ${message.isUnread ? "unread" : ""}`}>
@@ -299,40 +508,78 @@ function MessageCard({
           <time title={message.dateSent || message.dateReceived}>
             {fullDate(message.dateSent || message.dateReceived)}
           </time>
-          <div className="message-actions">
-            <button
-              className={`icon-button small ${message.isStarred ? "active" : ""}`}
-              title={message.isStarred ? "取消星标" : "加星标"}
-              onClick={() => onToggleStar(message)}
-            >
-              <StarIcon size={15} filled={message.isStarred} />
-            </button>
-            <button
-              className="icon-button small"
-              title={message.isUnread ? "标为已读" : "标为未读"}
-              onClick={() => onToggleUnread(message)}
-            >
-              <span className={`unread-toggle ${message.isUnread ? "is-unread" : ""}`} />
-            </button>
-            <button className="icon-button small" title="回复" onClick={() => onReply(message)}>
-              <ReplyIcon size={15} />
-            </button>
-            <button
-              className="icon-button small danger"
-              title="删除"
-              onClick={() => onDelete(message)}
-            >
-              <TrashIcon size={15} />
-            </button>
-          </div>
+          {!draftMode && (
+            <div className="message-actions">
+              <button
+                className={`icon-button small ${message.isStarred ? "active" : ""} ${
+                  redFlagMode ? "flag-toggle" : ""
+                }`}
+                title={
+                  redFlagMode
+                    ? message.isStarred
+                      ? "取消红旗"
+                      : "设为红旗"
+                    : message.isStarred
+                      ? "取消星标"
+                      : "加星标"
+                }
+                aria-label={
+                  redFlagMode
+                    ? message.isStarred
+                      ? "取消红旗"
+                      : "设为红旗"
+                    : undefined
+                }
+                onClick={() => onToggleStar(message)}
+              >
+                {redFlagMode ? (
+                  <img
+                    className="red-flag-icon"
+                    src={redFlag}
+                    width={14}
+                    height={15}
+                    alt=""
+                    draggable={false}
+                  />
+                ) : (
+                  <StarIcon size={15} filled={message.isStarred} />
+                )}
+              </button>
+              <button
+                className="icon-button small"
+                title={message.isUnread ? "标为已读" : "标为未读"}
+                onClick={() => onToggleUnread(message)}
+              >
+                <span className={`unread-toggle ${message.isUnread ? "is-unread" : ""}`} />
+              </button>
+              <button className="icon-button small" title="回复" onClick={() => onReply(message)}>
+                <ReplyIcon size={15} />
+              </button>
+              <button
+                className="icon-button small danger"
+                title="删除"
+                onClick={() => onDelete(message)}
+              >
+                <TrashIcon size={15} />
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
       {expanded || body ? (
         <MessageBodyView
+          messageId={message.id}
           body={body ?? null}
+          loadError={bodyError}
+          onRetry={() => onRetryBody(message.id)}
           initialShowImages={message.showImages}
           onEnableImages={() => onEnableImages(message)}
+          translated={translated}
+          translateTarget={translateTarget}
+          translationRevision={translationRevision}
+          onTranslateStatus={onTranslateStatus}
+          onTranslateError={onTranslateError}
         />
       ) : (
         <button
@@ -383,13 +630,91 @@ export default function Reader({
   loading,
   bodies,
   bodyLoading,
+  bodyErrors,
   onLoadBody,
+  onRetryBody,
   onToggleStar,
   onToggleUnread,
   onDelete,
   onReply,
+  onWriteDraft,
+  writingDraft,
+  draftMode,
   onEnableImages,
+  translated,
+  translateOffered,
+  translateTarget,
+  onToggleTranslate,
+  onTranslateError,
+  translationRevision,
 }: ReaderProps) {
+  const thread = detail?.thread ?? null;
+  const [translatedSubject, setTranslatedSubject] = useState<string | null>(null);
+  const [subjectStatus, setSubjectStatus] = useState<TranslateStatus>("idle");
+  const [bodyStatus, setBodyStatus] = useState<Record<number, TranslateStatus>>({});
+
+  useEffect(() => {
+    setBodyStatus({});
+  }, [thread?.id]);
+
+  useEffect(() => {
+    if (!translated || !thread?.subject) {
+      setTranslatedSubject(null);
+      setSubjectStatus("idle");
+      return;
+    }
+    if (!needsTranslation(thread.subject, translateTarget, 1)) {
+      setTranslatedSubject(null);
+      setSubjectStatus("done");
+      return;
+    }
+
+    let cancelled = false;
+    setTranslatedSubject(null);
+    setSubjectStatus("working");
+    void translateTextCached(thread.subject, translateTarget)
+      .then((value) => {
+        if (cancelled) return;
+        setTranslatedSubject(value);
+        setSubjectStatus("done");
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setSubjectStatus("error");
+        onTranslateError(
+          `主题翻译失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    translated,
+    translateTarget,
+    translationRevision,
+    thread?.id,
+    thread?.subject,
+    onTranslateError,
+  ]);
+
+  const handleBodyStatus = useCallback(
+    (messageId: number, status: TranslateStatus) => {
+      setBodyStatus((previous) =>
+        previous[messageId] === status ? previous : { ...previous, [messageId]: status },
+      );
+    },
+    [],
+  );
+
+  const busy =
+    translated &&
+    (subjectStatus === "working" ||
+      Object.values(bodyStatus).some((status) => status === "working"));
+  const failed =
+    translated &&
+    (subjectStatus === "error" ||
+      Object.values(bodyStatus).some((status) => status === "error"));
+
   if (loading) {
     return (
       <section className="reader">
@@ -412,37 +737,122 @@ export default function Reader({
     );
   }
 
-  const { thread, messages } = detail;
+  const activeThread = detail.thread;
+  const { messages } = detail;
   const last = messages[messages.length - 1];
+  // A thread in the Drafts folder is edited/deleted as a draft, even when it
+  // also contains earlier copies or a sent message.
+  const draftMessage =
+    [...messages].reverse().find((message) => message.isDraft) ?? last;
+  // 163 exposes IMAP \Flagged as “红旗邮件”. Keep Gmail/QQ on the star model.
+  const redFlagMode = activeThread.accountProvider === "163";
+  const threadFlagged = messages.some((message) => message.isStarred);
+  const flagTarget = messages.find((message) => message.isStarred) ?? last;
+  const subject = translated && translatedSubject ? translatedSubject : activeThread.subject;
 
   return (
     <section className="reader">
       <header className="reader-header" data-tauri-drag-region="deep">
         <div className="reader-title">
-          <h1>{thread.subject}</h1>
+          <h1
+            className={redFlagMode && threadFlagged ? "is-red-flag" : undefined}
+            title={translated && translatedSubject ? activeThread.subject : undefined}
+          >
+            {subject}
+          </h1>
           <div className="reader-sub">
-            <span className="account-pill" style={{ background: thread.accountColor }}>
-              {thread.accountEmail}
+            <span className="account-pill" style={{ background: activeThread.accountColor }}>
+              {activeThread.accountEmail}
             </span>
             <span>{messages.length} 封邮件</span>
           </div>
         </div>
         <div className="reader-actions">
-          <button
-            className="secondary"
-            onClick={() => last && onReply(last)}
-            disabled={!last}
-          >
-            <ReplyIcon size={15} /> 回复
-          </button>
-          <button
-            className={`icon-button ${last?.isStarred ? "active" : ""}`}
-            title="加星标"
-            onClick={() => last && onToggleStar(last)}
-            disabled={!last}
-          >
-            <StarIcon size={17} filled={Boolean(last?.isStarred)} />
-          </button>
+          {draftMode ? (
+            <>
+              <button
+                className="secondary"
+                onClick={() => draftMessage && onWriteDraft(draftMessage)}
+                disabled={!draftMessage || writingDraft}
+              >
+                <EditIcon size={15} /> {writingDraft ? "正在打开…" : "写邮件"}
+              </button>
+              <button
+                className="icon-button danger"
+                title="删除草稿"
+                aria-label="删除草稿"
+                onClick={() => draftMessage && onDelete(draftMessage)}
+                disabled={!draftMessage}
+              >
+                <TrashIcon size={17} />
+              </button>
+            </>
+          ) : (
+            <>
+              {translateOffered || translated ? (
+                <div className="translate-control">
+                  <button
+                    className={`icon-button translate-button ${translated ? "active" : ""} ${
+                      busy ? "is-working" : ""
+                    } ${failed ? "has-error" : ""}`}
+                    title={`${translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}（T）`}
+                    aria-label={translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}
+                    aria-pressed={translated}
+                    onClick={onToggleTranslate}
+                  >
+                    <TranslateIcon size={17} />
+                  </button>
+                  <span className="translate-hint" role="tooltip">
+                    <span>{translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}</span>
+                    <kbd>T</kbd>
+                  </span>
+                </div>
+              ) : null}
+              <button
+                className="secondary"
+                onClick={() => last && onReply(last)}
+                disabled={!last}
+              >
+                <ReplyIcon size={15} /> 回复
+              </button>
+              <button
+                className={`icon-button ${threadFlagged ? "active" : ""} ${
+                  redFlagMode ? "flag-toggle" : ""
+                }`}
+                title={
+                  redFlagMode
+                    ? threadFlagged
+                      ? "取消红旗"
+                      : "设为红旗"
+                    : threadFlagged
+                      ? "取消星标"
+                      : "加星标"
+                }
+                aria-label={
+                  redFlagMode
+                    ? threadFlagged
+                      ? "取消红旗"
+                      : "设为红旗"
+                    : undefined
+                }
+                onClick={() => flagTarget && onToggleStar(flagTarget)}
+                disabled={!flagTarget}
+              >
+                {redFlagMode ? (
+                  <img
+                    className="red-flag-icon"
+                    src={redFlag}
+                    width={17}
+                    height={18}
+                    alt=""
+                    draggable={false}
+                  />
+                ) : (
+                  <StarIcon size={17} filled={threadFlagged} />
+                )}
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -453,14 +863,23 @@ export default function Reader({
             message={message}
             body={bodies[message.id]}
             loading={Boolean(bodyLoading[message.id])}
+            bodyError={bodyErrors[message.id]}
             onLoadBody={onLoadBody}
+            onRetryBody={onRetryBody}
             onToggleStar={onToggleStar}
             onToggleUnread={onToggleUnread}
             onDelete={onDelete}
             onReply={onReply}
             onEnableImages={onEnableImages}
+            translated={translated}
+            translateTarget={translateTarget}
+            translationRevision={translationRevision}
+            onTranslateStatus={handleBodyStatus}
+            onTranslateError={onTranslateError}
             isLast={index === messages.length - 1}
             isFirst={index === 0}
+            draftMode={draftMode}
+            redFlagMode={redFlagMode}
           />
         ))}
       </div>

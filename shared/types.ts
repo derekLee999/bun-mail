@@ -65,6 +65,8 @@ export interface ThreadSummary {
   accountId: string;
   accountEmail: string;
   accountColor: string;
+  /** Provider of the account that owns the thread (used for 163 red flags). */
+  accountProvider: ProviderId;
   subject: string;
   snippet: string;
   participants: Participant[];
@@ -155,6 +157,35 @@ export interface Draft {
   inReplyTo: string | null;
   references: string[];
   updatedAt: string;
+  /** Local message row for the copy currently stored in the Drafts folder. */
+  serverMessageId?: number | null;
+}
+
+export interface SaveDraftResult {
+  ok: true;
+  id: string;
+  /** Local message row created/updated in the Drafts folder, when synced. */
+  serverMessageId: number | null;
+  synced: boolean;
+  warning?: string;
+}
+
+/** Everything needed to reopen a server-side draft in the composer. */
+export interface DraftContent {
+  messageId: number;
+  threadId: number;
+  accountId: string;
+  /** Local draft row reused when the composer is saved again. */
+  draftId?: string | null;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  html: string;
+  text: string;
+  attachments: OutgoingAttachment[];
+  inReplyTo: string | null;
+  references: string[];
 }
 
 export interface SendMessageInput {
@@ -169,6 +200,8 @@ export interface SendMessageInput {
   inReplyTo?: string | null;
   references?: string[];
   draftId?: string | null;
+  /** Server draft this compose session is replacing when it saves again. */
+  draftMessageId?: number | null;
 }
 
 export interface SendMessageResult {
@@ -215,7 +248,7 @@ export interface CreateAccountInput {
 export interface ThreadQuery {
   accountId?: string;
   mailboxPath?: string;
-  view?: "unified" | "account" | "mailbox" | "sent" | "search";
+  view?: "unified" | "account" | "mailbox" | "sent" | "search" | "flagged";
   q?: string;
   /** Keep only threads that still have an unread message. */
   unreadOnly?: boolean;

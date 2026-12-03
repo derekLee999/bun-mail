@@ -15,6 +15,7 @@
   --danger: #c93b3b;
   --green: #34a853;
   --amber: #d9a021;
+  --red-flag: #cc0000;
   --shadow: 0 18px 50px rgba(20, 20, 18, 0.18);
   --radius: 10px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
@@ -38,6 +39,7 @@
     --danger: #ef6b6b;
     --green: #5bbf74;
     --amber: #e0b34a;
+    --red-flag: #ff5b5b;
     --shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
   }
 }
@@ -1512,8 +1514,60 @@ a {
   color: var(--muted);
 }
 
+.composer-draft-state.local {
+  color: var(--amber);
+}
+
 .composer-draft-state.error {
   color: var(--danger);
+}
+
+.composer-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.composer-save:hover:not(:disabled) {
+  background: #fff;
+  border-color: rgba(0, 0, 0, 0.16);
+}
+
+.composer-save:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.composer-save:disabled {
+  color: var(--faint);
+  background: rgba(255, 255, 255, 0.45);
+  box-shadow: none;
+}
+
+.composer-save svg {
+  color: var(--muted);
+}
+
+.composer-save.is-saving svg {
+  display: none;
+}
+
+.composer-save-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
 }
 
 .composer-send-state {
@@ -1568,62 +1622,6 @@ a {
   height: 16px;
   border-color: rgba(255, 255, 255, 0.38);
   border-top-color: #fff;
-}
-
-.composer-recover {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 20px 3px 28px;
-  padding: 5px 7px 5px 10px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  font-size: 11.5px;
-}
-
-.composer-recover-label {
-  flex: none;
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.composer-recover-subject {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-}
-
-.composer-recover-restore {
-  flex: none;
-  padding: 3px 9px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 11.5px;
-}
-
-.composer-recover-restore:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-
-.composer-recover-dismiss {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  flex: none;
-  color: var(--muted);
-}
-
-.composer-recover-dismiss:hover {
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 9%, transparent);
 }
 
 .composer-meta {
@@ -2289,6 +2287,21 @@ a {
 
   .composer-close:hover {
     background: rgba(255, 255, 255, 0.08);
+  }
+
+  .composer-save {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.1);
+    box-shadow: none;
+  }
+
+  .composer-save:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .composer-save:disabled {
+    background: rgba(255, 255, 255, 0.03);
   }
 
   .composer-from:hover,
@@ -4443,4 +4456,591 @@ select {
   .rename-mark {
     background: linear-gradient(145deg, #3f6fdd, #274fae);
   }
+}
+
+/* ------------------------------------------------------------- translation */
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sidebar-footer .add-account-button {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.translate-settings-button {
+  flex: none;
+  width: 34px;
+  height: 33px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.5);
+  color: var(--muted);
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.65), 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.translate-settings-button:hover {
+  color: var(--accent);
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(0, 0, 0, 0.1);
+}
+
+.translate-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.translate-button {
+  color: var(--muted);
+}
+
+.translate-button:hover {
+  color: var(--text);
+}
+
+.translate-button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.translate-button.has-error {
+  color: var(--danger);
+}
+
+.translate-button.is-working svg {
+  animation: translate-pulse 1.15s ease-in-out infinite;
+}
+
+@keyframes translate-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+}
+
+.translate-hint {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 6px 20px rgba(20, 20, 18, 0.12);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -3px);
+  transition: opacity 0.13s ease, transform 0.13s ease;
+}
+
+.translate-control:hover .translate-hint,
+.translate-control:focus-within .translate-hint {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.translate-hint kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.translate-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 9px;
+  padding: 6px 10px;
+  border: 1px solid rgba(217, 160, 33, 0.35);
+  border-radius: 8px;
+  background: rgba(217, 160, 33, 0.1);
+  color: #8a5b00;
+  font-size: 11.5px;
+}
+
+.translate-warning .link {
+  flex: none;
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.modal.translate-settings {
+  width: 560px;
+}
+
+.translate-settings-mark {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex: none;
+}
+
+.translate-target-field {
+  margin-top: 2px;
+}
+
+.translate-target-field select {
+  height: 36px;
+  font-size: 13px;
+}
+
+.translate-divider {
+  height: 1px;
+  margin: 14px 0;
+  background: var(--border);
+}
+
+.ai-settings {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 72%, var(--bg));
+}
+
+.ai-settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ai-settings-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.ai-settings-head p {
+  margin: 2px 0 0;
+  font-size: 10.8px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.ai-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10.2px;
+  white-space: nowrap;
+}
+
+.ai-status.on {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 38%, var(--border));
+  background: color-mix(in srgb, var(--green) 9%, transparent);
+}
+
+.ai-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ai-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 9px;
+  margin-top: 11px;
+}
+
+.ai-form-grid .field span {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.ai-form-grid input,
+.ai-form-grid select {
+  height: 34px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.ai-wide {
+  grid-column: 1 / -1;
+}
+
+.ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.ai-actions .primary {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.ai-actions .link {
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.ai-clear {
+  color: var(--faint) !important;
+}
+
+.ai-dirty {
+  color: var(--amber);
+  font-size: 10.5px;
+}
+
+.ai-test-result {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--green) 28%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--green) 7%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.ai-test-result strong {
+  color: var(--green);
+  font-size: 11.5px;
+}
+
+.ai-test-result code {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (prefers-color-scheme: dark) {
+  .translate-settings-button {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.09);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.06);
+  }
+
+  .translate-settings-button:hover {
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .translate-hint {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+
+  .translate-warning {
+    color: #e8c37a;
+    background: rgba(217, 160, 33, 0.14);
+  }
+}
+
+/* ------------------------------------------------------- update status pill */
+/* Sits in the window title bar, right of the traffic lights. The sidecar owns
+   update state; this only renders it. */
+
+.titlebar-status {
+  position: fixed;
+  top: 0;
+  left: 88px;
+  height: 30px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  font-size: 11.5px;
+  letter-spacing: -0.005em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.titlebar-status .update-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(560px, calc(100vw - 220px));
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--muted);
+  pointer-events: auto;
+}
+
+.titlebar-status.is-error .update-pill {
+  padding-right: 4px;
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
+}
+
+.titlebar-status .update-message {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.titlebar-status .update-action {
+  height: 17px;
+  margin-right: -3px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.titlebar-status .update-action:hover {
+  filter: brightness(1.08);
+}
+
+.titlebar-status .update-action:active {
+  transform: scale(0.97);
+}
+
+.titlebar-status .update-dismiss {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.titlebar-status .update-dismiss:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  opacity: 1;
+}
+
+.titlebar-status .update-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: update-spin 0.7s linear infinite;
+}
+
+.titlebar-status .update-progress {
+  width: 54px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  overflow: hidden;
+}
+
+.titlebar-status .update-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+@keyframes update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* --------------------------------------------------------- list date groups */
+/* 今天 / 昨天 / 本周 / 月份 的小标题；滚动时吸顶。 */
+
+.thread-group-label {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -8px;
+  padding: 13px 16px 4px 18px;
+  background: var(--list-pane);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.thread-list > .thread-group-label:first-child {
+  padding-top: 6px;
+}
+
+
+/* --------------------------------------------------------- 163 red flags */
+/* 163 exposes IMAP FLAGGED as a red flag instead of the Gmail-style star. */
+
+.mailbox-item.flag-item {
+  width: calc(100% - 56px);
+  margin-left: 40px;
+  margin-right: 16px;
+  gap: 7px;
+}
+
+.mailbox-item.flag-item .mailbox-name {
+  font-weight: 500;
+}
+
+.mailbox-item.flag-item.active {
+  color: var(--red-flag);
+}
+
+.mailbox-item.flag-item.active .mailbox-name {
+  font-weight: 600;
+}
+
+.red-flag-icon {
+  display: block;
+  flex: none;
+  object-fit: contain;
+}
+
+.mailbox-item.flag-item .red-flag-icon {
+  width: 14px;
+  height: 15px;
+}
+
+.thread-red-flag {
+  display: block;
+  width: 12px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.thread-row.red-flag .thread-people,
+.thread-row.red-flag .thread-preview,
+.thread-row.red-flag.unread .thread-people,
+.thread-row.red-flag.unread .thread-preview {
+  color: var(--red-flag);
+}
+
+.reader-title h1.is-red-flag {
+  color: var(--red-flag);
+}
+
+.flag-toggle .red-flag-icon {
+  opacity: 0.5;
+  filter: grayscale(1);
+  transition: opacity 0.14s ease, filter 0.14s ease;
+}
+
+.flag-toggle:hover .red-flag-icon {
+  opacity: 0.85;
+  filter: grayscale(0.25);
+}
+
+.flag-toggle.active .red-flag-icon {
+  opacity: 1;
+  filter: none;
+}
+
+.flag-toggle.active {
+  color: var(--red-flag);
+}
+
+/* --------------------------------------------------- body load error */
+/* A missing server message must not loop forever; show one inline error
+   with an explicit retry action instead. */
+
+.body-error {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 72%, var(--panel));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  max-width: 560px;
+}
+
+.body-error strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.body-error p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.body-error .secondary {
+  margin-top: 4px;
+}
+
+/* --------------------------------------------------- confirm modal */
+
+.modal.confirm-modal {
+  width: 420px;
+}
+
+.confirm-message {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.primary.danger {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.primary.danger:hover:not(:disabled) {
+  filter: brightness(1.06);
 }

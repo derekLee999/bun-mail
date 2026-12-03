@@ -6,24 +6,46 @@ import type {
   Account,
   CreateAccountInput,
   Draft,
+  DraftContent,
   Mailbox,
   MessageDetail,
   OutgoingAttachment,
   ProviderId,
+  SaveDraftResult,
   SendMessageInput,
   ThreadDetail,
   ThreadSummary,
 } from "../shared/types.ts";
-import { APP_NAME, APP_VERSION, ATTACHMENTS_DIR, HOST, PORT, WEB_DIST } from "./config.ts";
+import {
+  APP_BUNDLE_PATH,
+  APP_NAME,
+  ATTACHMENTS_DIR,
+  HOST,
+  PORT,
+  RUNTIME_APP_VERSION,
+  UPDATE_AUTO_CHECK,
+  UPDATE_CHECK_INTERVAL_MS,
+  UPDATE_DOWNLOAD_DIR,
+  UPDATE_FEED_URL,
+  UPDATE_STARTUP_DELAY_MS,
+  UPDATE_VERIFY_DOWNLOAD,
+  WEB_DIST,
+} from "./config.ts";
 import {
   deleteAccountRow,
   deleteDraft,
+  deleteDraftsByServerMessageId,
+  deleteFromIndex,
+  deleteMessageRow,
   getAccountRow,
   getAttachment,
   getDraft,
+  getDraftByServerMessageId,
   getMessageBody,
+  getMessageBodyRecord,
   getMessageRow,
   getThreadRow,
+  indexMessage,
   insertAccount,
   listAccountRows,
   listAttachments,
@@ -31,11 +53,16 @@ import {
   listMailboxRows,
   listMessagesByThread,
   listThreadRows,
+  listUnsyncedDrafts,
   mailboxCounts,
+  recomputeThread,
   saveDraft as saveDraftRow,
+  saveMessageBody,
   setMessageShowImages,
   updateAccountAvatar,
   updateAccountDisplayName,
+  updateDraftMessageSummary,
+  updateDraftServerLink,
   type AccountRow,
   type DraftRow,
   type MessageRow,
@@ -43,11 +70,25 @@ import {
 } from "./db/repo.ts";
 import { deletePassword, getPassword, savePassword } from "./auth/keychain.ts";
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
+import { UpdateManager } from "./update/manager.ts";
 import { providerPreset } from "./imap/providers.ts";
 import { buildMessage, parseRecipientList } from "./smtp/mime.ts";
 import { sendSmtp, SmtpError } from "./smtp/client.ts";
-import { avatarColor, errorMessage, log } from "./util.ts";
+import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from "./util.ts";
+import { ByteLruCache } from "./util/lru-cache.ts";
 import { closeDb, initDb } from "./db/index.ts";
+import { isTranslateTarget, type AiConfigInput } from "../shared/translate.ts";
+import {
+  AiConfigError,
+  clearAi,
+  disableAi,
+  getAiStatus,
+  testAndSaveAi,
+} from "./translate/ai.ts";
+import {
+  clearTranslationCache,
+  translateSegments,
+} from "./translate/index.ts";
 
 const CORS_ORIGINS = new Set([
   "http://localhost:5173",
@@ -87,7 +128,11 @@ function corsHeaders(request: Request): Record<string, string> {
 function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", ...extra },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...extra,
+    },
   });
 }
 
@@ -101,7 +146,7 @@ export interface ServerHandle {
   stop: () => void;
 }
 
-export function startServer(manager: AccountManager): ServerHandle {
+export function startServer(manager: AccountManager, updates: UpdateManager): ServerHandle {
   const clients = new Set<SseClient>();
 
   function broadcast(event: Record<string, unknown>) {
@@ -147,6 +192,7 @@ export function startServer(manager: AccountManager): ServerHandle {
       accountId: row.account_id,
       accountEmail: row.account_email,
       accountColor: row.account_color,
+      accountProvider: row.account_provider as ProviderId,
       subject: row.subject || "(无主题)",
       snippet: row.snippet,
       participants: visibleParticipants.length ? visibleParticipants : participants,
@@ -239,11 +285,31 @@ export function startServer(manager: AccountManager): ServerHandle {
       }
 
       if (pathname === "/api/health") {
-        return json({ ok: true, name: APP_NAME, version: APP_VERSION }, 200, cors);
+        return json({ ok: true, name: APP_NAME, version: RUNTIME_APP_VERSION }, 200, cors);
       }
 
       if (pathname === "/api/events" && method === "GET") {
         return sseResponse(request, clients, cors);
+      }
+
+      // ------------------------------------------------------------- updates
+      if (pathname === "/api/update" && method === "GET") {
+        return json(updates.snapshot(), 200, cors);
+      }
+
+      if (pathname === "/api/update/check" && method === "POST") {
+        // Resolve asynchronously: the UI follows the SSE `update` events.
+        void updates.check("manual");
+        return json(updates.snapshot(), 202, cors);
+      }
+
+      if (pathname === "/api/update/download" && method === "POST") {
+        void updates.downloadAndInstall();
+        return json(updates.snapshot(), 202, cors);
+      }
+
+      if (pathname === "/api/update/dismiss" && method === "POST") {
+        return json(updates.dismiss(), 200, cors);
       }
 
       if (!pathname.startsWith("/api/")) {
@@ -419,10 +485,12 @@ export function startServer(manager: AccountManager): ServerHandle {
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 50)));
         const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0));
 
-        let view: "unified" | "account" | "mailbox" | "sent" | "search" = "unified";
+        let view: "unified" | "account" | "mailbox" | "sent" | "search" | "flagged" =
+          "unified";
         if (q) view = "search";
         else if (mailboxPath) view = "mailbox";
         else if (viewParam === "sent") view = "sent";
+        else if (viewParam === "flagged") view = "flagged";
         else if (accountId) view = "account";
 
         const { rows, total } = listThreadRows({
@@ -482,7 +550,7 @@ export function startServer(manager: AccountManager): ServerHandle {
             headers: { ...cors, "cache-control": "no-store" },
           });
         }
-        return new Response(avatar.data, {
+        return new Response(avatar.data as unknown as BodyInit, {
           headers: {
             ...cors,
             "content-type": avatar.type,
@@ -498,8 +566,10 @@ export function startServer(manager: AccountManager): ServerHandle {
           return fail("缺少图片地址", 400, cors);
         }
         try {
-          const image = await loadRemoteImage(rawUrl);
-          return new Response(image.data, {
+          const image = await singleFlight(imageLoads, rawUrl, () =>
+            loadRemoteImage(rawUrl),
+          );
+          return new Response(image.data as unknown as BodyInit, {
             headers: {
               ...cors,
               "content-type": image.type,
@@ -509,6 +579,75 @@ export function startServer(manager: AccountManager): ServerHandle {
         } catch (error) {
           log("api", `image proxy failed: ${errorMessage(error)}`);
           return fail("图片加载失败", 502, cors);
+        }
+      }
+
+      // -------------------------------------------------------- translation
+      if (pathname === "/api/translate/ai" && method === "GET") {
+        return json(await getAiStatus(), 200, cors);
+      }
+
+      if (pathname === "/api/translate/ai/test" && method === "POST") {
+        const body = (await request.json()) as AiConfigInput;
+        try {
+          const result = await testAndSaveAi(body);
+          clearTranslationCache();
+          return json(result, 200, cors);
+        } catch (error) {
+          const status = error instanceof AiConfigError ? 400 : 502;
+          log("api", `AI test failed: ${errorMessage(error)}`);
+          return fail(`AI 测试失败：${errorMessage(error)}`, status, cors);
+        }
+      }
+
+      if (pathname === "/api/translate/ai/disable" && method === "POST") {
+        const status = await disableAi();
+        clearTranslationCache();
+        return json(status, 200, cors);
+      }
+
+      if (pathname === "/api/translate/ai" && method === "DELETE") {
+        const status = await clearAi();
+        clearTranslationCache();
+        return json(status, 200, cors);
+      }
+
+      if (pathname === "/api/translate" && method === "POST") {
+        const body = (await request.json()) as {
+          target?: unknown;
+          segments?: unknown;
+          format?: unknown;
+        };
+        if (!isTranslateTarget(body.target)) {
+          return fail("不支持的翻译目标语言", 400, cors);
+        }
+        if (
+          !Array.isArray(body.segments) ||
+          body.segments.length === 0 ||
+          body.segments.length > 64
+        ) {
+          return fail("一次需要翻译 1 到 64 个段落", 400, cors);
+        }
+        const segments: string[] = [];
+        let totalChars = 0;
+        for (const value of body.segments) {
+          if (typeof value !== "string" || value.length > 12_000) {
+            return fail("翻译段落格式不正确", 400, cors);
+          }
+          totalChars += value.length;
+          segments.push(value);
+        }
+        if (totalChars > 120_000) {
+          return fail("一次翻译的内容过长", 413, cors);
+        }
+
+        const format = body.format === "html" ? "html" : "text";
+        try {
+          const result = await translateSegments(segments, body.target, format);
+          return json(result, 200, cors);
+        } catch (error) {
+          log("api", `translate failed: ${errorMessage(error)}`);
+          return fail(`翻译失败：${errorMessage(error)}`, 502, cors);
         }
       }
 
@@ -569,6 +708,86 @@ export function startServer(manager: AccountManager): ServerHandle {
         return json(body, 200, cors);
       }
 
+      const draftContentMatch = pathname.match(/^\/api\/messages\/(\d+)\/draft$/);
+      if (draftContentMatch && method === "POST") {
+        const messageId = Number(draftContentMatch[1]);
+        const row = getMessageRow(messageId);
+        if (!row) return fail("草稿不存在", 404, cors);
+        if (!row.is_draft && row.role !== "drafts") {
+          return fail("这不是草稿", 400, cors);
+        }
+        // Drafts written here have a richer local working copy (data-URL
+        // images, original attachments, Bcc). Prefer it so reopening works
+        // offline and does not round-trip through IMAP.
+        const localDraft = getDraftByServerMessageId(messageId);
+        if (localDraft) {
+          const localContent: DraftContent = {
+            messageId,
+            threadId: row.thread_id,
+            accountId: row.account_id,
+            draftId: localDraft.id,
+            to: safeStringArray(localDraft.to_json),
+            cc: safeStringArray(localDraft.cc_json),
+            bcc: safeStringArray(localDraft.bcc_json),
+            subject: localDraft.subject,
+            html: localDraft.html,
+            text: localDraft.body,
+            attachments: storedAttachments(localDraft.attachments_json),
+            inReplyTo: localDraft.in_reply_to,
+            references: safeStringArray(localDraft.references_json),
+          };
+          return json(localContent, 200, cors);
+        }
+        if (!getMessageBodyRecord(messageId)) {
+          await manager.loadBody(row.account_id, messageId);
+        }
+        const stored = getMessageBodyRecord(messageId);
+        const headers = stored?.headers ?? "";
+        const bccText = headerValueFromText(headers, "bcc");
+        const bcc = bccText
+          ? parseAddressList(bccText).map((person) => person.address)
+          : [];
+        let html = stored?.html ?? "";
+        const attachments: OutgoingAttachment[] = [];
+        for (const attachment of listAttachments(messageId)) {
+          if (!attachment.local_path || !existsSync(attachment.local_path)) continue;
+          const bytes = await Bun.file(attachment.local_path).arrayBuffer();
+          const dataBase64 = Buffer.from(bytes).toString("base64");
+          const contentId = (attachment.content_id ?? "").replace(/^<|>$/g, "");
+          if (attachment.is_inline && contentId && html) {
+            // The composer edits data URLs; sent drafts store CID references.
+            const safeId = contentId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            html = html.replace(
+              new RegExp(`cid:${safeId}`, "gi"),
+              `data:${attachment.mime_type};base64,${dataBase64}`,
+            );
+            continue;
+          }
+          attachments.push({
+            filename: attachment.filename,
+            mimeType: attachment.mime_type,
+            size: attachment.size,
+            dataBase64,
+          });
+        }
+        const content: DraftContent = {
+          messageId,
+          threadId: row.thread_id,
+          accountId: row.account_id,
+          draftId: null,
+          to: parseAddressList(safeJson(row.to_json)).map((person) => person.address),
+          cc: parseAddressList(safeJson(row.cc_json)).map((person) => person.address),
+          bcc,
+          subject: row.subject === "(无主题)" ? "" : row.subject,
+          html,
+          text: stored?.text ?? "",
+          attachments,
+          inReplyTo: row.in_reply_to,
+          references: safeStringArray(row.references_json),
+        };
+        return json(content, 200, cors);
+      }
+
       const flagsMatch = pathname.match(/^\/api\/messages\/(\d+)\/flags$/);
       if (flagsMatch && method === "POST") {
         const messageId = Number(flagsMatch[1]);
@@ -595,6 +814,29 @@ export function startServer(manager: AccountManager): ServerHandle {
         const row = getMessageRow(messageId);
         if (!row) return fail("邮件不存在", 404, cors);
         await manager.deleteMessage(row.account_id, messageId);
+        return json({ ok: true }, 200, cors);
+      }
+
+      const discardDraftMatch = pathname.match(/^\/api\/messages\/(\d+)\/discard-draft$/);
+      if (discardDraftMatch && method === "POST") {
+        const messageId = Number(discardDraftMatch[1]);
+        const row = getMessageRow(messageId);
+        if (!row) return fail("草稿不存在", 404, cors);
+        if (!row.is_draft && row.role !== "drafts") {
+          return fail("这不是草稿", 400, cors);
+        }
+        const account = getAccountRow(row.account_id);
+        if (!account || account.disabled) {
+          // Disabled demo/local accounts never reconnect; remove the indexed
+          // draft directly instead of requiring an IMAP connection.
+          deleteMessageRow(row.id);
+          deleteFromIndex(row.id);
+          deleteDraftsByServerMessageId(row.id);
+          recomputeThread(row.thread_id);
+          broadcast({ type: "thread", accountId: row.account_id, threadId: row.thread_id });
+        } else {
+          await manager.deleteDraftMessage(row.account_id, messageId);
+        }
         return json({ ok: true }, 200, cors);
       }
 
@@ -626,14 +868,19 @@ export function startServer(manager: AccountManager): ServerHandle {
           typeof body.id === "string" && body.id.trim()
             ? body.id.trim().slice(0, 200)
             : crypto.randomUUID();
-        // Autosave omits `attachments` when the files did not change, so keep
-        // the previously stored bytes instead of wiping them on every keypress.
+        const existing = getDraft(id);
+        const accountId =
+          typeof body.accountId === "string" && body.accountId
+            ? body.accountId
+            : null;
+        const account = accountId ? getAccountRow(accountId) : null;
+        // The composer keeps explicit attachments on every save now, but keep
+        // the old partial-payload behaviour for API compatibility.
         let attachments: OutgoingAttachment[];
         try {
           if (Object.prototype.hasOwnProperty.call(body, "attachments")) {
             attachments = normalizeOutgoingAttachments(body.attachments);
           } else {
-            const existing = getDraft(id);
             attachments = existing ? storedAttachments(existing.attachments_json) : [];
           }
         } catch (error) {
@@ -646,21 +893,171 @@ export function startServer(manager: AccountManager): ServerHandle {
             : typeof body.body === "string"
               ? body.body.slice(0, 5 * 1024 * 1024)
               : "";
+        const to = stringList(body.to).slice(0, 100);
+        const cc = stringList(body.cc).slice(0, 100);
+        const bcc = stringList(body.bcc).slice(0, 100);
+        const subject = typeof body.subject === "string" ? body.subject.slice(0, 4000) : "";
+        const inReplyTo =
+          typeof body.inReplyTo === "string" ? body.inReplyTo.slice(0, 2000) : null;
+        const references = stringList(body.references).slice(0, 200);
+        const requestedPrevious =
+          typeof body.previousMessageId === "number" ? body.previousMessageId : null;
+        const requestedRow = requestedPrevious ? getMessageRow(requestedPrevious) : null;
+        const linkedRow = existing?.server_message_id
+          ? getMessageRow(existing.server_message_id)
+          : null;
+        const previous =
+          (requestedRow && account && requestedRow.account_id === account.id
+            ? requestedRow
+            : null) ??
+          (linkedRow && account && linkedRow.account_id === account.id ? linkedRow : null);
+        // Keep one Message-ID for the lifetime of a draft. IMAP has no
+        // in-place update, so the same id is what lets a later save replace
+        // the earlier server copy instead of creating a second draft.
+        const messageId =
+          existing?.message_id ??
+          previous?.message_id ??
+          makeDraftMessageId(account?.email ?? "bunmail.local");
+        // The composer stores bare addresses. When a draft is reopened and
+        // saved, keep the recipient display names already known locally so
+        // the Drafts list does not degrade to "1352282621@qq.com".
+        const previousTo = previous
+          ? parseAddressList(safeJson(previous.to_json))
+          : [];
+        const previousCc = previous
+          ? parseAddressList(safeJson(previous.cc_json))
+          : [];
+        const withName = (
+          addresses: string[],
+          known: typeof previousTo,
+        ): Array<{ name?: string; address: string }> =>
+          addresses.map((address) => {
+            const name = known.find(
+              (person) => person.address.toLowerCase() === address.toLowerCase(),
+            )?.name;
+            return name ? { name, address } : { address };
+          });
+        const toPeople = withName(to, previousTo);
+        const ccPeople = withName(cc, previousCc);
+
         saveDraftRow({
           id,
-          accountId: typeof body.accountId === "string" ? body.accountId : null,
-          to: stringList(body.to).slice(0, 100),
-          cc: stringList(body.cc).slice(0, 100),
-          bcc: stringList(body.bcc).slice(0, 100),
-          subject: typeof body.subject === "string" ? body.subject.slice(0, 4000) : "",
+          accountId,
+          to,
+          cc,
+          bcc,
+          subject,
           text,
           html,
           attachments,
-          inReplyTo:
-            typeof body.inReplyTo === "string" ? body.inReplyTo.slice(0, 2000) : null,
-          references: stringList(body.references).slice(0, 200),
+          inReplyTo,
+          references,
+          messageId,
+          serverMessageId: previous?.id ?? null,
         });
-        return json({ ok: true, id }, 200, cors);
+        // Keep a single local working copy for a server draft; opening the
+        // same draft in a new compose window must update the existing row
+        // rather than accumulating one row per session.
+        updateDraftServerLink(id, messageId, previous?.id ?? null);
+
+        let result: SaveDraftResult = {
+          ok: true,
+          id,
+          serverMessageId: previous?.id ?? null,
+          synced: false,
+        };
+        // Without an IMAP round-trip the indexed copy is still the old one;
+        // reflect the just-saved content so the Drafts list and reader do not
+        // keep showing stale text until the next sync.
+        const updateLocalPreview = () => {
+          if (!previous) return;
+          const now = new Date().toISOString();
+          updateDraftMessageSummary(previous.id, {
+            subject: subject || "(无主题)",
+            to: toPeople,
+            cc: ccPeople,
+            snippet: makeSnippet(text, html),
+            date: now,
+          });
+          saveMessageBody(previous.id, {
+            html: html || null,
+            text: text || null,
+            headers: [
+              `Message-ID: ${messageId}`,
+              `Subject: ${subject}`,
+              `To: ${to.join(", ")}`,
+              ...(cc.length ? [`Cc: ${cc.join(", ")}`] : []),
+              ...(bcc.length ? [`Bcc: ${bcc.join(", ")}`] : []),
+            ].join("\n"),
+          });
+          indexMessage(previous.id);
+          recomputeThread(previous.thread_id);
+          broadcast({
+            type: "thread",
+            accountId: previous.account_id,
+            threadId: previous.thread_id,
+          });
+        };
+        if (!account) {
+          updateLocalPreview();
+          result.warning = "草稿已保存到本地";
+          return json(result, 200, cors);
+        }
+        if (!manager.isRunning(account.id)) {
+          updateLocalPreview();
+          result.warning = "账号未连接，草稿只保存在本地";
+          return json(result, 200, cors);
+        }
+
+        const from = {
+          name: account.display_name || account.email,
+          address: account.email,
+        };
+        try {
+          const built = buildMessage({
+            from,
+            to,
+            cc,
+            bcc,
+            subject,
+            html,
+            text,
+            attachments,
+            inReplyTo,
+            references,
+            messageId,
+            draft: true,
+          });
+          const saved = await manager.saveDraft(account.id, {
+            raw: built.raw,
+            messageId,
+            subject: built.subject,
+            text,
+            html,
+            from,
+            to,
+            cc,
+            toPeople,
+            ccPeople,
+            inReplyTo,
+            references,
+            previousMessageId: previous?.id ?? null,
+            date: new Date(),
+          });
+          updateDraftServerLink(id, messageId, saved.messageId);
+          result = {
+            ok: true,
+            id,
+            serverMessageId: saved.messageId,
+            synced: true,
+            warning: saved.warning,
+          };
+        } catch (error) {
+          updateLocalPreview();
+          result.warning = `草稿已保存到本地，但未能同步到服务器：${errorMessage(error)}`;
+          log("draft", `${account.email} save failed: ${errorMessage(error)}`);
+        }
+        return json(result, 200, cors);
       }
 
       const draftMatch = pathname.match(/^\/api\/drafts\/([^/]+)$/);
@@ -769,8 +1166,34 @@ export function startServer(manager: AccountManager): ServerHandle {
           log("smtp", `${account.email} append sent failed: ${errorMessage(error)}`);
         }
 
+        // The sent copy now lives in Sent; remove both the local working
+        // draft and the copy in the Drafts folder so it cannot be reopened.
+        const draftsToRemove = new Set<number>();
         if (typeof body.draftId === "string" && body.draftId) {
+          const localDraft = getDraft(body.draftId);
+          if (localDraft?.server_message_id) {
+            draftsToRemove.add(localDraft.server_message_id);
+          }
           deleteDraft(body.draftId);
+        }
+        if (typeof body.draftMessageId === "number" && body.draftMessageId > 0) {
+          draftsToRemove.add(body.draftMessageId);
+        }
+        for (const draftMessageId of draftsToRemove) {
+          const draftRow = getMessageRow(draftMessageId);
+          if (
+            !draftRow ||
+            draftRow.account_id !== account.id ||
+            (!draftRow.is_draft && draftRow.role !== "drafts")
+          ) {
+            continue;
+          }
+          try {
+            await manager.deleteDraftMessage(account.id, draftMessageId);
+          } catch (error) {
+            warning = `${warning ? `${warning}；` : ""}草稿未能从服务器删除：${errorMessage(error)}`;
+            log("smtp", `${account.email} delete sent draft failed: ${errorMessage(error)}`);
+          }
         }
         broadcast({ type: "mail", accountId: account.id });
         return json(
@@ -806,6 +1229,10 @@ export function startServer(manager: AccountManager): ServerHandle {
   const server = Bun.serve({
     hostname: HOST,
     port: PORT,
+    // SSE is a long-lived response with no body traffic between events; the
+    // default idle timeout would close it every few seconds and real-time
+    // updates (draft saves, new mail) would only arrive by luck.
+    idleTimeout: 0,
     fetch: handler,
   });
 
@@ -872,8 +1299,39 @@ function sseResponse(
 }
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const IMAGE_CACHE_LIMIT = 60;
-const imageCache = new Map<string, { data: Uint8Array; type: string }>();
+// Proxied remote images are cached in memory. A byte budget (instead of a
+// fixed entry count) keeps an image-heavy email — or a long session — from
+// pinning hundreds of megabytes: entries are roughly counted once each, but
+// a photo can be several MB.
+const IMAGE_CACHE_BYTES = 24 * 1024 * 1024;
+const IMAGE_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+
+interface CachedImage {
+  data: Uint8Array;
+  type: string;
+}
+
+const imageCache = new ByteLruCache<CachedImage>({
+  maxEntries: 240,
+  maxBytes: IMAGE_CACHE_BYTES,
+  maxEntryBytes: IMAGE_CACHE_MAX_ENTRY_BYTES,
+  sizeOf: (image) => image.data.byteLength,
+});
+
+/**
+ * Coalesces concurrent loads of the same URL. One newsletter can reference the
+ * same logo a dozen times; without this every view would fetch, buffer and
+ * decode it again in parallel (and race to fill the cache).
+ */
+function singleFlight<T>(pending: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  const running = pending.get(key);
+  if (running) return running;
+  const promise = load().finally(() => pending.delete(key));
+  pending.set(key, promise);
+  return promise;
+}
+
+const imageLoads = new Map<string, Promise<CachedImage>>();
 
 function isPrivateAddress(address: string): boolean {
   const version = isIP(address);
@@ -925,6 +1383,7 @@ async function loadRemoteImage(
   rawUrl: string,
   redirects = 0,
   timeoutMs = 12_000,
+  maxBytes = MAX_IMAGE_BYTES,
 ): Promise<{ data: Uint8Array; type: string }> {
   const cached = imageCache.get(rawUrl);
   if (cached) return cached;
@@ -959,6 +1418,7 @@ async function loadRemoteImage(
       new URL(location, target).toString(),
       redirects + 1,
       timeoutMs,
+      maxBytes,
     );
   }
 
@@ -972,25 +1432,37 @@ async function loadRemoteImage(
     throw new Error(`unsupported content type ${type}`);
   }
   const length = Number(response.headers.get("content-length") ?? 0);
-  if (length > MAX_IMAGE_BYTES) throw new Error("image too large");
+  if (length > maxBytes) throw new Error("image too large");
 
   const data = new Uint8Array(await response.arrayBuffer());
-  if (data.byteLength > MAX_IMAGE_BYTES) throw new Error("image too large");
+  if (data.byteLength > maxBytes) throw new Error("image too large");
 
   const result = { data, type };
   imageCache.set(rawUrl, result);
-  if (imageCache.size > IMAGE_CACHE_LIMIT) {
-    const oldest = imageCache.keys().next().value;
-    if (oldest) imageCache.delete(oldest);
-  }
   return result;
 }
 
 const AVATAR_CACHE_LIMIT = 200;
-const avatarCache = new Map<
-  string,
-  { data: Uint8Array; type: string } | null
->();
+// Avatars render at 27px; 256 KB is already generous for a favicon, and the
+// byte budget bounds the many whole-origin icons a long mailbox can collect.
+const AVATAR_MAX_BYTES = 256 * 1024;
+const AVATAR_CACHE_BYTES = 4 * 1024 * 1024;
+const EMPTY_AVATAR_BYTES = 128;
+
+interface CachedAvatar {
+  data: Uint8Array;
+  type: string;
+}
+
+// A `null` value is a negative cache entry (no favicon for that domain).
+const avatarCache = new ByteLruCache<CachedAvatar | null>({
+  maxEntries: AVATAR_CACHE_LIMIT,
+  maxBytes: AVATAR_CACHE_BYTES,
+  maxEntryBytes: AVATAR_MAX_BYTES,
+  sizeOf: (avatar) => (avatar ? avatar.data.byteLength : EMPTY_AVATAR_BYTES),
+});
+
+const avatarLoads = new Map<string, Promise<CachedAvatar | null>>();
 
 function normalizeDomain(raw: string): string | null {
   const domain = raw.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
@@ -1008,8 +1480,12 @@ function normalizeDomain(raw: string): string | null {
 
 async function loadAvatar(
   domain: string,
-): Promise<{ data: Uint8Array; type: string } | null> {
+): Promise<CachedAvatar | null> {
   if (avatarCache.has(domain)) return avatarCache.get(domain) ?? null;
+  return singleFlight(avatarLoads, domain, () => fetchAvatar(domain));
+}
+
+async function fetchAvatar(domain: string): Promise<CachedAvatar | null> {
 
   // Mail often comes from a subdomain (notification.ucloud.cn); the brand
   // icon normally lives on the registrable-ish parent domain.
@@ -1023,12 +1499,8 @@ async function loadAvatar(
   ]);
   for (const candidate of candidates) {
     try {
-      const image = await loadRemoteImage(candidate, 0, 4_000);
+      const image = await loadRemoteImage(candidate, 0, 4_000, AVATAR_MAX_BYTES);
       avatarCache.set(domain, image);
-      if (avatarCache.size > AVATAR_CACHE_LIMIT) {
-        const oldest = avatarCache.keys().next().value;
-        if (oldest) avatarCache.delete(oldest);
-      }
       return image;
     } catch {
       // try the next candidate; a missing favicon is normal
@@ -1036,10 +1508,6 @@ async function loadAvatar(
   }
 
   avatarCache.set(domain, null);
-  if (avatarCache.size > AVATAR_CACHE_LIMIT) {
-    const oldest = avatarCache.keys().next().value;
-    if (oldest) avatarCache.delete(oldest);
-  }
   return null;
 }
 
@@ -1101,8 +1569,8 @@ function draftView(row: DraftRow, includeContent = false): Draft {
     cc: safeStringArray(row.cc_json),
     bcc: safeStringArray(row.bcc_json),
     subject: row.subject,
-    // The list endpoint is only used for the "上次草稿" prompt; skip the
-    // potentially multi-megabyte HTML/attachment payloads there.
+    // The list endpoint only needs the summary; skip the potentially
+    // multi-megabyte HTML/attachment payloads there.
     html: includeContent ? row.html : "",
     text: includeContent ? row.body : "",
     attachments: includeContent
@@ -1111,7 +1579,29 @@ function draftView(row: DraftRow, includeContent = false): Draft {
     inReplyTo: row.in_reply_to,
     references: safeStringArray(row.references_json),
     updatedAt: row.updated_at,
+    serverMessageId: row.server_message_id,
   };
+}
+
+function makeDraftMessageId(email: string): string {
+  const domain =
+    (email.split("@")[1] ?? "bunmail.local").replace(/[^A-Za-z0-9.-]/g, "") ||
+    "bunmail.local";
+  return `<draft.${Date.now().toString(36)}.${crypto.randomUUID()}@${domain}>`;
+}
+
+/** Find one header value in the stored (unfolded) header block. */
+function headerValueFromText(headers: string, name: string): string {
+  const target = name.toLowerCase();
+  const unfolded = headers.replace(/\r?\n[ \t]+/g, " ");
+  for (const line of unfolded.split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    if (line.slice(0, colon).trim().toLowerCase() === target) {
+      return line.slice(colon + 1).trim();
+    }
+  }
+  return "";
 }
 
 function normalizeOutgoingAttachments(input: unknown): OutgoingAttachment[] {
@@ -1162,6 +1652,61 @@ function serveStatic(pathname: string): Response | null {
   }
   return null;
 }
+/**
+ * Drafts used to live only in SQLite, with a "last draft" banner as their
+ * only entry point. The banner is gone now, so upload any unsynced local
+ * draft once the account connections are up: from then on it is a normal
+ * draft in the Drafts folder and can be reopened from the reader.
+ */
+async function syncPendingDrafts(manager: AccountManager, delay = 4_000): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, delay));
+  for (const row of listUnsyncedDrafts()) {
+    if (!row.account_id) continue;
+    // A save from the composer may still be uploading this row; let that
+    // request own it instead of appending a second copy.
+    const updated = Date.parse(row.updated_at);
+    if (Number.isFinite(updated) && Date.now() - updated < 5_000) continue;
+    const account = getAccountRow(row.account_id);
+    if (!account || account.disabled || !manager.isRunning(account.id)) continue;
+    try {
+      const messageId = row.message_id ?? makeDraftMessageId(account.email);
+      const attachments = storedAttachments(row.attachments_json);
+      const built = buildMessage({
+        from: { name: account.display_name || account.email, address: account.email },
+        to: safeStringArray(row.to_json),
+        cc: safeStringArray(row.cc_json),
+        bcc: safeStringArray(row.bcc_json),
+        subject: row.subject,
+        html: row.html,
+        text: row.body,
+        attachments,
+        inReplyTo: row.in_reply_to,
+        references: safeStringArray(row.references_json),
+        messageId,
+        draft: true,
+      });
+      const saved = await manager.saveDraft(account.id, {
+        raw: built.raw,
+        messageId,
+        subject: built.subject,
+        text: row.body,
+        html: row.html,
+        from: { name: account.display_name || account.email, address: account.email },
+        to: safeStringArray(row.to_json),
+        cc: safeStringArray(row.cc_json),
+        inReplyTo: row.in_reply_to,
+        references: safeStringArray(row.references_json),
+        previousMessageId: null,
+        date: new Date(),
+      });
+      updateDraftServerLink(row.id, messageId, saved.messageId);
+      log("draft", `${account.email} migrated a local draft to the server`);
+    } catch (error) {
+      log("draft", `${account.email} migrate local draft failed: ${errorMessage(error)}`);
+    }
+  }
+}
+
 // ------------------------------------------------------------------ boot
 
 if (import.meta.main) {
@@ -1170,10 +1715,23 @@ if (import.meta.main) {
 
   let broadcastFn: (event: Record<string, unknown>) => void = () => {};
   const manager = new AccountManager((event) => broadcastFn(event));
-  const handle = startServer(manager);
+  const updates = new UpdateManager({
+    currentVersion: RUNTIME_APP_VERSION,
+    appBundlePath: APP_BUNDLE_PATH,
+    feedUrl: UPDATE_FEED_URL,
+    downloadDir: UPDATE_DOWNLOAD_DIR,
+    autoCheck: UPDATE_AUTO_CHECK,
+    intervalMs: UPDATE_CHECK_INTERVAL_MS,
+    startupDelayMs: UPDATE_STARTUP_DELAY_MS,
+    verifyDownloads: UPDATE_VERIFY_DOWNLOAD,
+    onSnapshot: (snapshot) => broadcastFn({ type: "update", update: snapshot }),
+  });
+  const handle = startServer(manager, updates);
   broadcastFn = handle.broadcast;
 
   manager.startAll(listAccountRows());
+  void syncPendingDrafts(manager);
+  updates.start();
 
   log("server", `${APP_NAME} API listening on http://${HOST}:${PORT}`);
   log("server", `data dir: ${ATTACHMENTS_DIR}`);
@@ -1184,6 +1742,7 @@ if (import.meta.main) {
     shuttingDown = true;
     log("server", "shutting down");
     for (const account of listAccountRows()) manager.stop(account.id);
+    updates.stop();
     handle.stop();
     closeDb();
     process.exit(0);

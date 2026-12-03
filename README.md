@@ -1,74 +1,107 @@
 # Bun Mail
 
-本地优先的多账号邮件客户端（macOS），Bun + Tauri。IMAP 收信、SQLite 全量缓存、线程聚合、中文全文搜索，并内置参考 Fog 撰写的富文本写信窗口：SMTP 发信、抄送/密送、附件、内联图片、本地草稿自动保存。
+**macOS 上本地优先的多账号邮件客户端** · Bun + Tauri
 
-![收件箱](docs/screenshot-inbox.png)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![macOS 13+](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey.svg)](#快速开始)
+[![Bun 1.4+](https://img.shields.io/badge/Bun-1.4%2B-000000.svg)](https://bun.sh)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
 
-![阅读器](docs/screenshot-reader.png)
+Bun Mail 把 Gmail、QQ 邮箱和 163 邮箱同步到本机：邮件头、正文、附件和线程都落在 SQLite，
+FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管收件箱，富文本写信窗口管发信、
+抄送密送、附件、内联图片和草稿，账号凭据只进 macOS 钥匙串。
 
-![写邮件](docs/screenshot-compose.png)
+![三栏主界面：统一收件箱、按日期分组的线程列表和阅读器](docs/screenshot-inbox.png)
 
-参考了 Fog 的数据模型与同步思路（Keychain 凭据、`mailbox_state` 增量游标、`remote_location` UID 映射、线程/正文分离、离线缓存），但代码是独立实现。
+![写信窗口：发件账号、富文本工具栏、附件与存草稿](docs/screenshot-compose.png)
 
-## 当前能力
+## 功能
 
-- 多账号：Gmail（应用专用密码）、QQ 邮箱（授权码）、163 邮箱（授权码）
-- 添加账号：侧栏底部「添加邮箱账号」按钮打开 Fog 风格左右分栏，Gmail / QQ 官方图标 / 163 品牌图标、右侧授权码步骤与官方跳转链接；可上传头像，写邮件时显示为发件人头像
-- IMAP over TLS；INBOX 启动时同步，随后用 **IMAP IDLE** 实时收信；不支持 IDLE 的服务器自动回退轮询；其他文件夹首次打开时按需同步
-- 增量同步：`UIDVALIDITY` / `UIDNEXT` 游标，UID 失效自动重建
-- 本地 SQLite：邮件头、正文、附件、线程、文件夹状态
-- FTS5（trigram）搜索：主题、发件人、收件人、正文，中文可直接搜
-- 三栏界面：账号/文件夹、线程列表、阅读器；列表工具栏可在「全部 / 未读」之间切换筛选，选择会记住
-- 点击账号直接进入该账号收件箱，列表标题显示账号的显示名称；其他文件夹显示文件夹名
-- 账号连接状态显示在头像上：连接/同步时头像外圈转圈且账号名变灰，出错时头像角标变色、账号名变红，正常状态不显示绿点
-- 头像选择调用系统文件选择框，跟随系统语言显示，只允许 PNG / JPEG / GIF / WebP / BMP / TIFF 等常见图片格式
-- Fog 风格外观：SF 系统字体、发件人品牌头像（域名 favicon，取不到才回退首字母渐变）、原生 Liquid Glass 窗口材质（macOS 26+，旧系统回退 `underWindowBackground`）、圆角浮层与玻璃按钮
-- 顶部品牌区、列表工具栏和阅读器标题区都可以拖动窗口
-- 账号右键菜单：折叠/展开、刷新、复制账号、修改名称、修改头像、移除账号；悬停时在折叠按钮左侧显示刷新按钮，折叠状态会记住
-- 只有邮件正文文字可选择；正文右键仅「复制」，选中网址时增加「用默认浏览器打开」
-- 邮件正文中的链接点击后直接交给系统默认浏览器打开
-- 侧栏和收件列表不可选择文字，并屏蔽浏览器默认右键菜单
-- 显示图片按单封邮件记忆；HTTP/HTTPS 图片经本地代理加载，不再被 WKWebView ATS 拦截
-- 已读/未读、星标、删除（移到垃圾箱）、附件下载
-- Fog 风格写邮件窗口：发件账号切换、收件人/抄送/密送标签、主题、富文本工具栏（粗体/斜体/下划线/删除线、颜色、列表、引用、链接、清除格式）、内联图片、附件、⌘↩ 发送、Esc 关闭
-- 阅读器「回复」会带入原收件人、`Re:` 主题、引用正文和 `In-Reply-To` / `References`，回复在收件人端仍归入同一线程
-- SMTP over TLS 发信（Gmail / QQ / 163），发件成功后把副本 APPEND 到服务器「已发送」并同步到本地
-- 本地草稿自动保存（含正文 HTML、抄送/密送、附件和回复头）；关闭窗口或按 Esc 时保存
-- SSE 实时刷新、账号状态指示、文件夹未读数
+### 账号与同步
+
+- **多账号**：Gmail（应用专用密码）、QQ 邮箱（授权码）、163 邮箱（授权码）各自独立连接，互不影响
+- **添加账号**：左右分栏，品牌图标 + 授权码获取步骤 + 官方设置页链接；头像走系统文件面板（PNG / JPEG / GIF / WebP 等），写信时作为发件人头像
+- **IMAP over TLS**：启动时同步 INBOX；支持 IDLE 的服务器实时收信，不支持时自动回退轮询
+- **增量同步**：`UIDVALIDITY` / `UIDNEXT` 游标，UID 失效自动重建；首次同步最多回填 2000 封
+- **后台同步**：INBOX 之后顺序拉取 Sent / Drafts / Trash / Archive（各最近 300 封），其他文件夹首次打开时按需同步
+- **统一收件箱**：所有账号的收件箱合并查看，未读数汇总；点账号名直接进入该账号收件箱
+- **文件夹**：按收件箱 / 已发送 / 草稿 / 归档 / 垃圾邮件等角色排序，显示未读数
+- **账号状态**：连接/同步时头像外圈转圈、账号名变灰；连接失败或授权过期时角标变色，可重新填写授权码
+- **账号菜单**：折叠/展开、刷新、复制地址、修改名称、更换头像、移除账号；折叠状态会记住
+- **163 红旗邮件**：在「收件箱」下额外提供 `\Flagged` 筛选；红旗邮件的发件人和预览在列表中显示红色，
+  阅读器仅标题显示红色。Gmail / QQ 继续使用星标
+
+### 列表与阅读
+
+- **三栏布局**：账号/文件夹、线程列表、阅读器；SF 系统字体、原生 Liquid Glass 窗口材质（macOS 26+，旧系统回退 `underWindowBackground`）、圆角浮层；品牌区、列表工具栏和阅读器标题区都可以拖动窗口
+- **按日期分组**：今天 / 昨天 / 本周（周一为界）/ 月份（跨年份带年份前缀），分组标题滚动时吸顶
+- **筛选与分页**：`全部 / 未读` 切换会记住；每页 50 个线程，列表底部「加载更多」
+- **搜索**：FTS5 trigram 索引主题、发件人、收件人、摘要和正文，中文不需要分词，不足 3 个字符时回退 LIKE；按 `/` 直接聚焦搜索框
+- **线程聚合**：按 `References` / `In-Reply-To` 合并会话，列表显示参与者、封数、附件和未读标记
+- **阅读器**：清洗后的 HTML 正文、远程图片默认拦截并按单封邮件放行、附件下载、草稿箱专用工具栏
+- **邮件操作**：回复（带入收件人、`Re:` 主题、引用正文和回复头）、已读/未读、星标 / 红旗、删除到垃圾箱
+- **正文交互**：只有正文文字可选中；正文右键提供「复制」，选中网址时增加「用默认浏览器打开」
+- **安全边界**：HTTP(S) 图片经本地代理加载（只允许公网地址、单张不超过 4 MB），正文链接交给系统默认浏览器；正文之外的界面不可选择文字、右键菜单已屏蔽
+- **发件人头像**：优先请求域名 favicon（子域失败回退父域），取不到才用首字母渐变，不使用第三方头像服务
+
+### 写信与发信
+
+- **富文本写信窗口**：发件账号切换、收件人地址标签、抄送/密送、格式工具栏
+- **附件与内联图片**：拖入或粘贴图片，发送时转成 CID 内联图；附件单封 20 MB、合计 25 MB
+- **草稿**：手动存到服务器「草稿箱」，重复保存替换同一份；离线先落本地，连上后补传
+- **发信**：SMTP over TLS（465），成功后把原始 MIME APPEND 到「已发送」；`⌘↩` 发送
+
+### 翻译
+
+- **按需出现**：用主题 + 摘要判断语言，正文还没下载就能提示；`T` 翻译，再按恢复原文
+- **保留结构**：按段落翻译，链接、粗体、颜色、图片都留在原位
+- **可选 AI**：OpenAI / Anthropic 协议，失败自动回退 Google；译文落 SQLite 缓存
+
+### 自动更新
+
+菜单「检查更新…」或定时自动检查；标题栏显示进度，下载后校验并替换 App。细节见
+[自动更新与发布](#自动更新与发布)。
 
 ## 技术栈
 
 | 层 | 选型 |
 |---|---|
 | 运行时 | Bun 1.4+ |
-| IMAP | `imapflow` |
-| SMTP | 内置 TLS 客户端 + 自建 MIME（无额外依赖） |
-| MIME | `postal-mime`（解析）、`src/smtp/mime.ts`（生成） |
-| 数据库 | `bun:sqlite`（WAL + FTS5） |
-| UI | React 19 + Vite 8 |
 | 桌面壳 | Tauri 2（Bun sidecar） |
+| UI | React 19 + Vite 8 |
+| IMAP | `imapflow` |
+| SMTP | 自建 TLS 客户端 + 自建 MIME 构建（无额外依赖） |
+| MIME 解析 | `postal-mime` |
+| 数据库 | `bun:sqlite`（WAL + FTS5 trigram） |
 | HTML 清洗 | DOMPurify |
+| 翻译 | Google `translate_a/t`（本地 Bun 代理 + SQLite 缓存）；可选 OpenAI / Anthropic |
 | 凭据 | macOS Keychain（`security` CLI） |
 
-## 目录
+## 项目结构
 
 ```
-src/                 Bun 后端
-  main.ts            HTTP API + SSE + 启动
-  config.ts          端口、数据目录、轮询参数
+src/                 Bun 后端（HTTP API + SSE）
+  main.ts            路由、SSE、发信、翻译与更新接入
+  config.ts          端口、数据目录、同步与更新参数
   db/                schema、仓储、FTS 维护
   imap/              provider 预设、同步、账号运行时
-  smtp/              发信 MIME 构建、SMTP TLS 客户端
-  mime/              MIME 解析
+  smtp/              SMTP TLS 客户端、MIME 构建
+  mime/              MIME 解析、列表摘要提取
+  translate/         Google / AI 翻译、批处理、缓存
+  update/            latest.json 解析、下载、校验、安装
   auth/              Keychain 读写
+  util/              LRU 等小工具
+shared/              前后端共享类型、翻译与更新常量
 web/                 React 前端
-  src/components/    Sidebar / ThreadList / Reader / Composer / AddAccount
+  src/components/    Sidebar / ThreadList / Reader / Composer / AddAccount / Translate / Update
+  src/lib/           日期分组、格式化、剪贴板、翻译客户端、头像、原生桥
 src-tauri/           Tauri 外壳（Rust）
-scripts/             开发与 sidecar 构建脚本
+scripts/             开发、sidecar 构建、生产打包、冒烟测试
 tests/               bun:test
+docs/                截图与设计文档
 ```
 
-## 开发
+## 快速开始
 
 要求：macOS 13+、Bun 1.4+、Rust 1.95（见 `src-tauri/rust-toolchain.toml`）、Xcode Command Line Tools。
 
@@ -84,18 +117,17 @@ bun run tauri dev
 
 > 两种方式都会占用 `127.0.0.1:43117`，不要同时启动。
 
-构建：
+不需要真实邮箱也能看界面：
 
 ```bash
-bun run build          # 构建前端 + 编译 Bun sidecar
-bun run tauri build    # 打包 .app / dmg
+# 终端 1：启动 API（会创建数据目录）
+BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run src/main.ts
+
+# 终端 2：写入一个禁用的演示账号和 5 封邮件
+BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 ```
 
-测试：
-
-```bash
-bun test
-```
+然后打开 <http://127.0.0.1:43117>。
 
 ## 账号准备
 
@@ -123,46 +155,84 @@ bun test
 
 发信使用同一份账号密码/授权码：Gmail 走 `smtp.gmail.com:465`，QQ 走 `smtp.qq.com:465`，163 走 `smtp.163.com:465`。如果收信能登录但发信提示认证失败，通常是该服务商的 SMTP 开关没有打开，或者授权码已重置。
 
-## 写邮件
+## 使用
 
-点击顶部工具栏的「+」或按 `c` 打开写信窗口。界面参考 Fog：
+### 写邮件
 
-- 左上角依次是关闭、添加附件、插入图片、格式工具栏、更多；右上角蓝色按钮发送
+点击顶部工具栏的「+」或按 `c` 打开写信窗口：
+
+- 左上角依次是关闭、添加附件、插入图片、格式工具栏、更多；右上角是「存草稿」和蓝色发送按钮
 - 「发件人」可以切换账号；「收件人」支持回车/逗号/分号生成地址标签，也可以直接粘贴多个地址
 - 「抄送」「密送」按需展开
-- 格式工具栏与 Fog 一致：粗体、斜体、下划线、删除线、文字颜色、无序/有序列表、引用、链接、清除格式
-- 可直接把图片拖进正文或粘贴剪贴板图片；图片在发送时会转成 `multipart/related` 的 CID 内联图，不依赖图床
+- 格式工具栏：粗体、斜体、下划线、删除线、文字颜色、无序/有序列表、引用、链接、清除格式
+- 可直接把图片拖进正文或粘贴剪贴板图片；发送时转成 CID 内联图，不依赖图床
 - 附件限制：单个 20 MB、合计 25 MB；超过会在发送前提示
-- 草稿在输入后自动保存到本地 SQLite；关闭窗口时会再保存一次
-- 如果本地有未发送的草稿，新写信窗口顶部会出现「上次草稿」提示，可以一键恢复（目前只提示最近一份）
-- `⌘↩` 发送，`Esc` 关闭并保存草稿
+- 「存草稿」把草稿 APPEND 到服务器「草稿箱」并同步到本地列表；草稿会带上收件人、抄送/密送、主题、正文、附件和回复头
+- 在「草稿箱」里打开草稿时，右上角是「写邮件」和删除；「写邮件」会带入原内容继续编辑，删除前可以反复打开
+- 连续点击「存草稿」有 3 秒合并窗口，多次保存更新的是同一份草稿（Message-ID 保持不变，服务器上的旧副本会被替换）
+- 关闭按钮和 `Esc` 只关闭窗口，不会自动保存；需要保留内容时先点「存草稿」
+- 账号离线时草稿先保存在本地 SQLite，下次启动账号连上后自动补传到「草稿箱」
+- `⌘↩` 发送
 
 发送流程：
 
 1. 用 Keychain 中的账号凭据连接服务商 SMTP（TLS，证书校验开启）；
 2. 生成 UTF-8 的 `multipart/alternative`（纯文本 + HTML）；有内联图片时套 `multipart/related`，有附件时再套 `multipart/mixed`；
 3. 收件人放进 SMTP envelope，`密送` 不写入邮件头；
-4. 发送成功后把原始 MIME APPEND 到服务器的「已发送」，并同步到本地；APPEND 失败不会把已发出的邮件误报为发送失败，只在结果里返回提示。
+4. 发送成功后把原始 MIME APPEND 到服务器「已发送」并同步到本地；APPEND 失败不会把已发出的邮件误报为发送失败，只在结果里返回提示。
 
-> 当前草稿只保存在本地，不会同步到服务器 Drafts；恢复入口只提供最近一份草稿，完整草稿列表尚未实现。
+### 快捷键
 
-## 演示数据（无需真实邮箱）
+| 快捷键 | 作用 |
+|---|---|
+| `/` | 聚焦搜索框 |
+| `c` | 写邮件 |
+| `j` / `k` | 下一封 / 上一封邮件 |
+| `t` | 在阅读器里翻译 / 显示原文 |
+| `⌘↩` | 在写信窗口中发送 |
+| `Esc` | 关闭写信窗口、弹窗或菜单 |
+
+### 翻译
+
+阅读器右上角的「文A」按钮只在邮件语言与目标语言不同时出现。它先看主题和摘要，
+所以正文还没下载就能判断；点击后按段落翻译正文（保留链接、粗体、颜色和图片），
+主题也会一起翻译。再点一次或按 `T` 恢复原文。
+
+| 检测到外文 | 翻译之后 |
+| --- | --- |
+| ![](docs/screenshot-translate-offer.png) | ![](docs/screenshot-translate.png) |
+
+- 目标语言：侧栏底部「翻译设置」中的下拉框，可选简体中文 / 繁體中文 / 英语 / 日语 /
+  韩语 / 法语 / 德语 / 西班牙语；默认跟随系统首选语言（优先非英语，回退英语）
+- AI 翻译（可选）：在同一设置中填协议、Base URL、模型 ID、API Key，点「测试并启用」；
+  测试通过后优先使用 AI，未启用、调用失败或返回格式不合法时自动回退 Google。支持
+  OpenAI 兼容 `/v1/chat/completions`、OpenAI Responses `/v1/responses`、Anthropic
+  Messages `/v1/messages`。API Key 存在 macOS 钥匙串，不返回给界面、不写入邮件数据库
+- DeepSeek 示例：协议「OpenAI 兼容」，Base URL `https://api.deepseek.com`，模型
+  `deepseek-flash`
+- 语言判定：脚本比例 + 简繁标记，零运行时依赖；置信度低时也会提供按钮
+- 缓存：段落译文写入 `translation_cache` 表，按 `provider + target + format + sha256(源文)`
+  分开缓存；同一段签名/引用只请求一次，重启后仍有效
+- 失败：已成功的段落保留译文，失败段落显示原文，并提供「重试」
+
+默认使用 Google 的网页翻译端点 `https://translate.googleapis.com/translate_a/t`，不需要
+API key。该端点是非官方接口，可能限流或不可用；在大陆网络下通常需要代理。可以把它指向
+自建的兼容代理：
 
 ```bash
-# 终端 1：启动 API（会创建数据目录）
-BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run src/main.ts
-
-# 终端 2：写入一个禁用的演示账号和 4 封邮件
-BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
+BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 ```
 
-然后打开 <http://127.0.0.1:43117>。
+实现细节（语言判定、占位符重建、缓存、AI 提示词）见 [docs/translate.md](docs/translate.md)。
 
 ## 数据与凭据
 
 - 数据库：`~/Library/Application Support/BunMail/mail.db`
 - 附件：`~/Library/Application Support/BunMail/attachments/<accountId>/<messageId>/`
-- 凭据：macOS 钥匙串，service = `com.bunmail.desktop`，account = 邮箱地址
+- 更新包：`~/Library/Application Support/BunMail/updates/`
+- 账号凭据：macOS 钥匙串，service = `com.bunmail.desktop`，account = 邮箱地址
+- AI Key：同一 service，account = `translate:ai`；删除：
+  `security delete-generic-password -s com.bunmail.desktop -a translate:ai`
 
 重置某个账号：
 
@@ -171,6 +241,10 @@ BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 rm -rf "$HOME/Library/Application Support/BunMail"
 security delete-generic-password -s com.bunmail.desktop -a you@gmail.com
 ```
+
+邮件内容只在本机与邮箱服务商之间传输：正文渲染、搜索、线程聚合都在本地完成，不会上传到
+任何第三方。例外是明确触发的外部请求——翻译会把对应段落发给 Google（或你配置的代理 / AI
+服务），远程图片会访问图片所在域名，发件人头像会请求发件人域名，检查更新会读取 GitHub Release。
 
 ## 同步机制
 
@@ -185,65 +259,141 @@ security delete-generic-password -s com.bunmail.desktop -a you@gmail.com
 9. 线程：`References` / `In-Reply-To` + `message_ref` 映射聚合；
 10. 搜索：正文或预览写入后更新 FTS5 索引。
 
-端口/参数可用环境变量覆盖：
+前端通过 SSE（`/api/events`）接收账号、文件夹和同步状态变化，不需要轮询刷新。
+
+## 环境变量
+
+同步与运行时：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `BUN_MAIL_PORT` | `43117` | 本地 API 端口 |
+| `BUN_MAIL_DATA_DIR` | `~/Library/Application Support/BunMail` | 数据目录 |
+| `BUN_MAIL_IDLE` | `1` | `0` = 关闭 IDLE，只用轮询 |
+| `BUN_MAIL_IDLE_DELAY_MS` | `1000` | 连接空闲多久后进入 IDLE |
+| `BUN_MAIL_MAX_IDLE_MS` | `1500000` | 每 25 分钟重启一次 IDLE |
+| `BUN_MAIL_POLL_MS` | `600000` | IDLE 开启时的兜底轮询；无 IDLE 时固定 60 秒 |
+| `BUN_MAIL_HEADER_LIMIT` | `2000` | 首次同步最多回填多少封 |
+| `BUN_MAIL_BACKGROUND_SYNC` | `1` | `0` = 不同步 Sent/Drafts/Trash |
+| `BUN_MAIL_SECONDARY_LIMIT` | `300` | 每个后台文件夹同步最近多少封 |
+| `BUN_MAIL_GOOGLE_TRANSLATE_URL` | Google 官方端点 | 替换翻译端点，用于自建代理 |
+
+更新：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `BUN_MAIL_UPDATE_FEED` | GitHub Release 的 `latest.json` | 更新源 |
+| `BUN_MAIL_UPDATE_AUTO` | `1` | `0` = 关闭自动检查 |
+| `BUN_MAIL_UPDATE_INTERVAL_MS` | `21600000`（6 小时） | 自动检查间隔 |
+| `BUN_MAIL_UPDATE_STARTUP_DELAY_MS` | `5000` | 启动后首次检查延迟 |
+| `BUN_MAIL_UPDATE_VERIFY` | `1` | `0` = 跳过下载校验（不建议） |
+
+Tauri 启动 sidecar 时还会注入 `BUN_MAIL_APP_VERSION`、`BUN_MAIL_APP_BUNDLE`；调试外壳可用
+`BUN_MAIL_BUN` 指定 Bun 可执行文件。
+
+## 构建与发行
 
 ```bash
-BUN_MAIL_PORT=43117
-BUN_MAIL_DATA_DIR="$HOME/Library/Application Support/BunMail"
-BUN_MAIL_IDLE=1                 # 0 = 关闭 IDLE，只用轮询
-BUN_MAIL_IDLE_DELAY_MS=1000     # 连接空闲多久后进入 IDLE
-BUN_MAIL_MAX_IDLE_MS=1500000    # 每 25 分钟重启一次 IDLE
-BUN_MAIL_POLL_MS=600000         # IDLE 开启时的兜底轮询；无 IDLE 时固定 60 秒
-BUN_MAIL_HEADER_LIMIT=2000
-BUN_MAIL_BACKGROUND_SYNC=1       # 0 = 不同步 Sent/Drafts/Trash
-BUN_MAIL_SECONDARY_LIMIT=300     # 每个后台文件夹同步最近多少封
+bun run build          # 构建前端 + 编译 Bun sidecar
+bun run tauri build    # 打包 .app / dmg
 ```
 
-## 已验证
+### 正式发行包（Developer ID 签名 + 公证）
 
-- `bun test`：40 个测试通过（线程、搜索、MIME 解析/生成、SMTP 会话与认证错误、邮箱 UIDNEXT 缺失、预览提取、图片偏好、文件夹显示名、文件夹角色、provider、IDLE 参数）
-- GreenMail IMAP IDLE 集成测试：另一个 IMAP 会话 `APPEND` 后 **810 ms** 入库（轮询兜底是 10 分钟）
-- GreenMail 预览/后台同步测试：纯文本、multipart/alternative、Sent 后台同步均通过
+```bash
+scripts/build-production-app.sh                      # 完整：签名 + 公证 + zip + dmg
+scripts/build-production-app.sh --skip-notarization  # 只签名（本地验证 / 协议未就绪时用）
+scripts/build-production-app.sh --ad-hoc             # ad-hoc 签名，不需要开发者证书
+```
+
+产物在 `dist/release/`：
+
+- `Bun Mail.app`：Developer ID 签名、启用硬化运行时；Bun sidecar 额外带 JIT 权限
+- `Bun Mail.zip`：分发用压缩包（用 `ditto` 打包，保留公证票据）
+- `Bun Mail.dmg`：带 Finder 布局的 UDZO 镜像，已签名（完整模式下还会公证并装订票据）
+- `latest.json`：自动更新清单，指向同目录的版本化 DMG
+
+签名身份从钥匙串里的 `Developer ID Application` 证书自动挑一个，署名时用 SHA-1 指纹以
+避开同名证书的歧义（可用 `BUNMAIL_CODESIGN_IDENTITY` 指定）；公证凭据读取钥匙串 profile
+`NOTARY_KEYCHAIN_PROFILE`（默认 `DerekNotary`）。每次构建会把 `BUILD_NUMBER` 文件里的数字
++1 写进 `CFBundleVersion`（该文件不进 git）。其余可调项见
+`scripts/build-production-app.sh --help`。
+
+### 自动更新与发布
+
+App 侧：
+
+- 菜单栏「Bun Mail」→「检查更新…」；启动约 5 秒后自动检查，之后每 6 小时一次
+- 状态显示在窗口标题栏红绿灯右侧：检查中 / 发现新版本 / 下载进度 / 已安装待重启
+- 有新版本时点「更新」自动下载并安装；装好后按钮变成「重启完成安装」，点击后自动重启到新版本
+- 检查失败时显示红色提示，点右侧 × 关闭
+
+| 发现新版本 | 已安装待重启 | 检查失败 |
+| --- | --- | --- |
+| ![](docs/update-available.png) | ![](docs/update-installed.png) | ![](docs/update-error.png) |
+
+更新源是 GitHub Release 里的 `latest.json`，App 读取
+`https://github.com/derekLee999/bun-mail/releases/latest/download/latest.json`。该地址走
+Release 资产重定向，不消耗 GitHub API 限流、也不需要任何凭据。下载后先校验 SHA-256，再用
+Gatekeeper 确认 DMG 与 App 的公证状态，然后挂载、替换、卸载；旧版本进程在重启前继续可用。
+
+发布带更新能力的版本：
+
+1. 改版本号：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、
+   `src/config.ts` 里的 `APP_VERSION`
+2. 运行 `scripts/build-production-app.sh`，它会额外生成 `dist/release/latest.json` 和
+   `dist/release/Bun-Mail-<版本>.dmg`
+3. 按脚本末尾打印的命令上传，例如：
+
+   ```bash
+   gh release create v0.1.1 \
+     "dist/release/Bun-Mail-0.1.1.dmg" \
+     "dist/release/latest.json" \
+     --title "Bun Mail 0.1.1"
+   ```
+
+> 自动更新从 0.1.1 开始提供；更早的安装包需要手动装一次。
+
+## 测试与验证
+
+```bash
+bun test
+```
+
+### 自动化测试
+
+- `bun test`：106 个测试通过（18 个文件、381 个断言），覆盖线程聚合、FTS 搜索、MIME 解析/生成、SMTP 会话与认证错误、邮箱 UIDNEXT 缺失、列表预览提取、图片偏好、文件夹显示名/角色、provider 预设、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验
 - `bunx tsc`（服务端 + 前端）：通过
 - `bun run build`：前端 + 约 86 MB 的 Bun sidecar
 - `bunx tauri build --debug`：`.app` 与 `.dmg` 打包成功，sidecar 位于 `Contents/MacOS/bun-mail-server`
-- 浏览器 UI：收件箱、阅读器、写邮件/富文本编辑/抄送密送/附件/内联图片/草稿保存、添加账号弹窗
-- 用本地假 SMTP 服务器验证了发信命令、认证失败提示、收件人拒绝和点号转义
+- `scripts/build-production-app.sh --skip-notarization`：`.app` / `.zip` / `.dmg` 全部产出，
+  Developer ID 签名、硬化运行时、sidecar JIT 权限、`codesign --verify --deep --strict` 均通过
 
-**未验证**：真实 Gmail / QQ / 163 账号登录和真实发信（需要你的授权码）、release 签名与公证。
+### 集成与端到端
 
-## 已知限制
+- GreenMail IMAP IDLE：另一个 IMAP 会话 `APPEND` 后 **810 ms** 入库（兜底轮询是 10 分钟）
+- GreenMail 预览/后台同步：纯文本、multipart/alternative、Sent 后台同步均通过
+- 本地假 SMTP 服务器：发信命令、认证失败提示、收件人拒绝和点号转义
+- 翻译：真实请求 Google `translate_a/t`，英文 → 简体中文（主题与正文），链接和粗体保留；切换目标为英语后中文邮件反向翻译；简繁判断与失败重试有单元测试
+- AI 翻译：用 DeepSeek `deepseek-flash` 通过设置页测试并启用，正文/主题改走 AI；清除配置后自动回退 Google；密钥从钥匙串删除
+- 检查更新（本地 feed）：0.1.1 检测到伪造的 0.1.2 → 下载 45 MB → SHA-256 / Gatekeeper 校验 → 安装 → 按钮变「重启完成安装」→ 点击后以 0.1.2 重新启动
+- 检查更新（真实 GitHub Release）：模拟旧版本 0.0.9 → 从 `releases/latest/download/latest.json` 读到 0.1.0 → 下载已公证的官方 DMG 并安装成功
+- 自动检查：启动延迟 + 定时器两条路径都验证过
 
-- **只支持 Gmail / QQ / 163**，无 OAuth2、无自定义 IMAP/SMTP。
-- 草稿只存在本地，不会 APPEND 到服务器 Drafts；只提供最近一份草稿的恢复提示，没有完整草稿列表。
-- 富文本编辑基于 contenteditable + `document.execCommand`，不做服务端 HTML 清洗；粘贴的复杂网页样式可能被带进正文。
-- 收件人补全、联系人建议、签名、模板、定时发送尚未实现。
-- 附件单封上限 20 MB、合计 25 MB；内联图片单张 8 MB，正文图片与附件合计 25 MB。
-- 「已发送」副本依赖 IMAP APPEND；服务器没有 Sent 文件夹或连接不可用时，邮件已经发出但本地不会出现副本。
-- 如果服务商已经自动把 SMTP 发件保存到「已发送」，再 APPEND 可能产生一份重复副本。
-- IDLE 依赖服务器支持；不支持 IDLE 的服务器会回退到轮询（约 60 秒）。
-- 非 INBOX 文件夹首次打开才同步，不做后台全量同步。
-- 已读/星标只对“新拉取的邮件”回写服务器状态；历史邮件的服务器端变更不会自动对账。
-- 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
-- 列表预览是启发式解析 `BODY[1]`；极端 MIME 结构可能没有预览，需要时可以改用 BODYSTRUCTURE 精确定位文本 part。
-- 远程图片代理只允许 http/https、单张 4 MB 以内，并拒绝内网/回环地址；`cid:` 内嵌图片暂未映射到本地附件。
-- 「显示图片」按单封邮件记忆；不会自动对同一发件人的其他邮件放行。
-- 账号头像保存为 192×192 的 JPEG data URL，随该账号显示在侧栏和写邮件窗口；文件选择框由 Tauri 侧调用 macOS `NSOpenPanel`，扩展名过滤在面板内生效
-- 头像优先请求发件人域名的 favicon（子域失败时回退父域），失败才用首字母渐变；不抓取个人照片/BIMI，也不使用第三方头像服务。头像由本地代理请求，会访问发件人域名。
-- 后台只同步各文件夹最近 300 封，更早的邮件在打开文件夹时按需同步。
-- 无签名/公证配置、无 CSP（`tauri.conf.json` 中 `csp: null`），发布前需要补。
-- 数据库和附件未加密（依赖 FileVault）；不要在没有磁盘加密的机器上存敏感邮件。
+### 界面与资源
 
-## 路线图
+- 收件箱、阅读器、写信（富文本 / 抄送密送 / 附件 / 内联图片 / 草稿）、添加账号、翻译按钮/提示/设置/原文切换、AI 设置表单
+- 草稿流程：写邮件 → 存草稿 → 草稿箱出现/更新同一份 → 写邮件回显收件人、密送、主题、正文 → 关闭窗口不保存 → 删除后列表清空
+- 列表日期分组：用受控数据集实测「今天 / 昨天 / 本周 / 十一月 / 十月 / 2025年十二月」的标题与顺序；
+  跨周边界（今天为周一）、跨月昨天、跨年份月份均有单元测试
+- 内存：静置 3 分钟 footprint 稳定（无泄漏）；sidecar 稳态 31–33 MB、WebKit 82–113 MB、Tauri 壳 31 MB。
+  远程图片/头像/翻译缓存都改为字节预算，正文渲染从两遍 DOM 减为一遍，详见 [docs/memory.md](docs/memory.md)
 
-1. IMAP IDLE + 断线重连补齐（替换轮询）
-2. 历史邮件标志位对账、文件夹全量后台同步
-3. OAuth2（Gmail / Outlook）与自定义 IMAP
-4. 桌面通知、归档、稍后处理、标签
-5. 服务端草稿同步、联系人补全、签名与模板
-6. 签名、公证、CSP、自动更新
+**未验证**：真实 Gmail / QQ / 163 账号登录与真实发信（需要授权码）；真实账号上的草稿
+APPEND/替换（会改动服务器「草稿箱」，目前用本地模拟 IMAP 与单元测试覆盖）；连续两个正式版本
+之间的真实自更新（本机用本地 feed 和已发布的 0.1.0 Release 验证了检查、下载、安装、重启全流程）。
 
-## IDLE 冒烟测试（可选）
+### IDLE 冒烟测试（可选）
 
 需要 Java 和 GreenMail：
 
@@ -254,6 +404,60 @@ BUN_MAIL_IDLE=1 bun run scripts/idle-smoke.ts
 bun run scripts/preview-smoke.ts
 ```
 
+## 已知限制
+
+**兼容性**
+
+- 只支持 Gmail / QQ / 163，无 OAuth2、无自定义 IMAP/SMTP；只构建 macOS 版本。
+- 收件人补全、联系人建议、签名、模板、转发、定时发送尚未实现。
+- 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
+
+**同步**
+
+- IDLE 依赖服务器支持；不支持 IDLE 的服务器会回退到轮询（约 60 秒）。
+- 非 INBOX 文件夹首次打开才同步，不做后台全量同步；后台只同步各文件夹最近 300 封。
+- 已读/星标只对“新拉取的邮件”回写服务器状态；历史邮件的服务器端变更不会自动对账。
+- 列表预览是启发式解析 `BODY[1]`；极端 MIME 结构可能没有预览，必要时可以改用
+  BODYSTRUCTURE 精确定位文本 part。
+
+**写信与草稿**
+
+- 草稿同步依赖 IMAP APPEND；账号离线时「存草稿」只写入本地 SQLite，下次连接成功后自动补传。
+  个别服务商（例如 Gmail）对 Drafts 文件夹的 APPEND/删除语义可能产生额外的「所有邮件」副本。
+- 「已发送」副本依赖 IMAP APPEND；服务器没有 Sent 文件夹或连接不可用时，邮件已经发出但本地
+  不会出现副本。如果服务商已经自动保存到「已发送」，再 APPEND 可能产生一份重复副本。
+- 富文本编辑基于 contenteditable + `document.execCommand`，不做服务端 HTML 清洗；粘贴的
+  复杂网页样式可能被带进正文。
+- 附件单封上限 20 MB、合计 25 MB；内联图片单张 8 MB，正文图片与附件合计 25 MB。
+
+**界面与资源**
+
+- 「显示图片」按单封邮件记忆，不会自动对同一发件人的其他邮件放行；`cid:` 内嵌图片暂未映射到
+  本地附件。远程图片代理只允许 http/https、单张 4 MB 以内，并拒绝内网/回环地址。
+- 账号头像保存为 192×192 的 JPEG data URL，文件选择框由 Tauri 调用 macOS `NSOpenPanel`；
+  头像只取域名 favicon，不抓取个人照片/BIMI。
+- 数据库和附件未加密（依赖 FileVault）；不要在没有磁盘加密的机器上存敏感邮件。
+
+**安全**
+
+- `tauri.conf.json` 中仍是 `csp: null`，尚未启用 CSP；正式包已签名并公证。
+
+**翻译**
+
+- 依赖 Google 的非官方网页接口，没有 API key、没有 SLA；大陆网络需要代理或自建转发。
+  语言判定是脚本启发式，拉丁语系之间可能混淆；主题/摘要太短时不显示按钮。
+- AI 翻译的质量和延迟取决于所配置的模型；模型返回的占位符/JSON 不合法时该次请求会回退
+  Google。未启用 AI 时不会读取 Keychain，也不会访问 AI 服务。
+- 翻译是 thread 级、按需触发的；不会自动翻译，也不翻译列表摘要行。
+
+## 路线图
+
+1. 历史邮件标志位对账、文件夹全量后台同步
+2. OAuth2（Gmail / Outlook）与自定义 IMAP/SMTP
+3. 桌面通知、归档、稍后处理、标签
+4. 联系人补全、签名、模板、定时发送、转发
+5. CSP 与更严格的进程沙箱
+
 ## 故障排查
 
 | 现象 | 处理 |
@@ -263,11 +467,16 @@ bun run scripts/preview-smoke.ts
 | 163 提示 Unsafe Login | 确认网页端已开启 IMAP；客户端会自动发 `ID`，仍失败请重新生成授权码 |
 | 发信提示认证失败 | 确认该邮箱已开启 SMTP；Gmail 用应用专用密码、QQ/163 用授权码；收信与发信通常共用同一份凭据 |
 | 发信提示找不到发件服务器 | 检查网络/代理是否拦截 465 端口；客户端使用隐式 TLS |
-| open 调试 App 后一直“无法连接本地服务” | debug 外壳会依次尝试 `~/.bun/bin/bun`、`/opt/homebrew/bin/bun`、`/usr/local/bin/bun`；仍找不到时可 `BUN_MAIL_BUN=/path/to/bun open ...` |
+| 检查更新失败 | 确认能访问 GitHub；公司网络或代理可能拦截 `releases/latest/download` |
+| open 调试 App 后一直“无法连接本地服务” | debug 外壳会依次尝试 `~/.bun/bin/bun`、`/opt/homebrew/bin/bun`、`/usr/local/bin/bun`；仍找不到时可用 `BUN_MAIL_BUN=/path/to/bun open ...` |
 | Tauri 构建报 rustc 版本低 | 项目已锁 `1.95.0`；执行 `rustup toolchain install 1.95.0` |
 | 钥匙串弹窗 | 首次读写凭据时允许 `security` 访问 |
 | 界面空白 | 确认 API 在 `http://127.0.0.1:43117/api/health` 可访问 |
 
-## 说明
+## 许可证
 
-本项目仅用于收自己的邮件，不包含任何绕过授权或破解第三方软件的功能。Fog 仅作为产品与数据模型参考。
+本项目以 **GPL-3.0-or-later**（GNU General Public License v3.0 或更新版本）发布，全文见
+[LICENSE](LICENSE)。
+
+你可以自由使用、修改和再分发；分发修改后的版本时需要同样以 GPL 开放源代码，并且不提供
+任何担保。项目只用于管理自己的邮箱，不包含绕过服务商授权、破解第三方软件的功能。

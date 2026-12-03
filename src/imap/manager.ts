@@ -12,6 +12,7 @@ import {
   SECONDARY_HEADER_LIMIT,
 } from "../config.ts";
 import {
+  deleteDraftsByServerMessageId,
   deleteFromIndex,
   deleteMessageRow,
   getMailboxState,
@@ -31,18 +32,46 @@ import { getPassword } from "../auth/keychain.ts";
 import {
   fetchAndStoreBody,
   fetchPreview,
+  ingestMessage,
   mailboxRole,
   syncMailbox,
   toMailboxDescriptors,
 } from "./sync.ts";
 import { providerPreset } from "./providers.ts";
-import { errorMessage, log, withTimeout } from "../util.ts";
+import { errorMessage, log, makeSnippet, withTimeout } from "../util.ts";
 
 export type EventSink = (event: Record<string, unknown>) => void;
 
 export interface FlagPatch {
   isUnread?: boolean;
   isStarred?: boolean;
+}
+
+export interface SaveServerDraftInput {
+  /** Raw RFC 5322 message built with `buildMessage({ draft: true })`. */
+  raw: string;
+  /** Stable Message-ID reused when the same draft is saved again. */
+  messageId: string;
+  subject: string;
+  text: string;
+  html: string;
+  from: { name?: string; address: string };
+  to: string[];
+  cc: string[];
+  /** Recipient display names recovered from the previous draft copy. */
+  toPeople?: Array<{ name?: string; address: string }>;
+  ccPeople?: Array<{ name?: string; address: string }>;
+  inReplyTo: string | null;
+  references: string[];
+  /** Local row of the previous server copy; replaced after the new append. */
+  previousMessageId?: number | null;
+  date?: Date;
+}
+
+export interface SaveServerDraftResult {
+  messageId: number;
+  threadId: number;
+  warning?: string;
 }
 
 export function imapOptions(
@@ -551,6 +580,152 @@ export class AccountRuntime {
   }
 
   /**
+   * APPEND a draft to the account's Drafts folder and index it locally.
+   *
+   * IMAP has no in-place update, so saving an already-synced draft appends
+   * the new copy first and only then removes the previous UID. Doing it in
+   * that order means a failed append never destroys the last good copy.
+   */
+  saveDraft(input: SaveServerDraftInput): Promise<SaveServerDraftResult> {
+    return this.enqueue(async () => {
+      const client = this.requireClient();
+      const boxes = listMailboxRows(this.account.id);
+      const drafts =
+        boxes.find((box) => box.role === "drafts") ??
+        boxes.find((box) => /(^|[/.])(drafts|草稿|草稿箱)$/i.test(box.path));
+      if (!drafts) throw new Error("找不到“草稿箱”文件夹");
+
+      const previous = input.previousMessageId
+        ? getMessageRow(input.previousMessageId)
+        : null;
+      const replace =
+        previous &&
+        previous.account_id === this.account.id &&
+        (previous.is_draft === 1 || previous.role === "drafts")
+          ? previous
+          : null;
+
+      const draftDate = input.date ?? new Date();
+      const flags = new Set(["\\Seen", "\\Draft"]);
+      let newId = 0;
+      let newThreadId = 0;
+
+      const lock = await client.getMailboxLock(drafts.path);
+      try {
+        const mailbox = client.mailbox;
+        let uidValidity = mailbox ? Number(mailbox.uidValidity ?? 0) : 0;
+        const appended = await client.append(
+          drafts.path,
+          Buffer.from(input.raw, "utf8"),
+          [...flags],
+          draftDate,
+        );
+        if (!appended) throw new Error("服务器没有接受草稿");
+        if (appended.uidValidity) {
+          uidValidity = Number(appended.uidValidity) || uidValidity;
+        }
+        let uid = appended.uid ? Number(appended.uid) : 0;
+        if (!uid) {
+          // Servers without UIDPLUS omit APPENDUID. Locate the copy we just
+          // added by Message-ID instead of scanning the whole folder.
+          const found = await client.search(
+            { header: { "message-id": input.messageId } },
+            { uid: true },
+          );
+          if (Array.isArray(found) && found.length) {
+            uid = Math.max(...found.map(Number).filter(Number.isFinite));
+          }
+        }
+        if (!uid) {
+          throw new Error("草稿已上传，但服务器没有返回 UID，请稍后重新同步草稿箱");
+        }
+        newId = ingestMessage({
+          accountId: this.account.id,
+          mailboxPath: drafts.path,
+          role: "drafts",
+          uidValidity,
+          msg: {
+            uid,
+            size: Buffer.byteLength(input.raw, "utf8"),
+            flags,
+            internalDate: draftDate,
+            envelope: {
+              date: draftDate,
+              subject: input.subject,
+              messageId: input.messageId,
+              inReplyTo: input.inReplyTo ?? undefined,
+              from: [input.from],
+              to: input.toPeople ?? input.to.map((address) => ({ address })),
+              cc: input.ccPeople ?? input.cc.map((address) => ({ address })),
+            },
+          },
+        });
+        updateMessageSnippet(newId, makeSnippet(input.text, input.html));
+        newThreadId = getMessageRow(newId)?.thread_id ?? 0;
+      } finally {
+        lock.release();
+      }
+
+      let warning: string | undefined;
+      if (replace && replace.id !== newId) {
+        try {
+          const previousLock = await client.getMailboxLock(replace.mailbox_path);
+          try {
+            await client.messageDelete(replace.uid, { uid: true });
+          } finally {
+            previousLock.release();
+          }
+        } catch (error) {
+          warning = `旧草稿未能从服务器移除：${errorMessage(error)}`;
+          log(
+            "imap",
+            `${this.account.email} delete previous draft failed: ${errorMessage(error)}`,
+          );
+        }
+        // The new copy is already on the server. Keeping a stale local row
+        // would show the draft twice, so drop it even if IMAP delete failed.
+        deleteMessageRow(replace.id);
+        deleteFromIndex(replace.id);
+        recomputeThread(replace.thread_id);
+      }
+
+      await this.reselectInbox(client);
+      if (newThreadId) recomputeThread(newThreadId);
+      this.emit({ type: "thread", accountId: this.account.id, threadId: newThreadId });
+      return { messageId: newId, threadId: newThreadId, warning };
+    });
+  }
+
+  /** Permanently remove a draft instead of moving it to Trash. */
+  deleteDraftMessage(messageId: number): Promise<void> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) throw new Error("草稿不存在");
+      if (row.account_id !== this.account.id) throw new Error("草稿不属于该账号");
+      if (!row.is_draft && row.role !== "drafts") throw new Error("这不是草稿");
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      try {
+        // A local row can outlive the server copy (for example after an old
+        // save replaced the draft with a new UID). Treat a missing UID as
+        // already deleted instead of blocking local cleanup forever.
+        const exists = await client.fetchOne(row.uid, { uid: true }, { uid: true });
+        if (exists) {
+          await client.messageDelete(row.uid, { uid: true });
+        }
+      } finally {
+        lock.release();
+      }
+      await this.reselectInbox(client);
+      deleteMessageRow(row.id);
+      deleteFromIndex(row.id);
+      deleteDraftsByServerMessageId(row.id);
+      recomputeThread(row.thread_id);
+      this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+    });
+  }
+
+  /**
    * Save a copy of an SMTP-sent message in the server's Sent folder. Gmail
    * (and most IMAP servers) do not do this automatically for messages sent
    * through SMTP, so the copy has to be APPENDed and then indexed locally.
@@ -636,6 +811,14 @@ export class AccountManager {
 
   deleteMessage(accountId: string, messageId: number): Promise<void> {
     return this.requireRuntime(accountId).deleteMessage(messageId);
+  }
+
+  saveDraft(accountId: string, input: SaveServerDraftInput) {
+    return this.requireRuntime(accountId).saveDraft(input);
+  }
+
+  deleteDraftMessage(accountId: string, messageId: number): Promise<void> {
+    return this.requireRuntime(accountId).deleteDraftMessage(messageId);
   }
 
   appendSent(accountId: string, raw: string): Promise<{ path: string }> {
