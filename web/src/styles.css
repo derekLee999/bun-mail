@@ -5352,7 +5352,10 @@ html[data-theme="dark"] .translate-warning {
   top: 0;
   left: 88px;
   height: 30px;
-  z-index: 40;
+  /* Above .titlebar-drag (z-index 90): that transparent strip is the window
+     drag region, and if it covered the pill, every mousedown on 更新/重启
+     would start a window drag instead of reaching the button. */
+  z-index: 95;
   display: flex;
   align-items: center;
   pointer-events: none;
