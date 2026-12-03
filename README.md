@@ -155,7 +155,7 @@ BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 
 普通 Google 密码不能用于 IMAP；若组织管理员禁用了应用专用密码，需要改用 OAuth（当前版本未实现）。
 
-### Outlook
+### Outlook（未验证）
 
 Outlook、Hotmail 和 Microsoft 365 邮箱只接受 Microsoft OAuth 登录，因此需要先配置一个
 Azure 应用（client ID 不是密钥，可以安全地保存在本机）：
@@ -464,7 +464,8 @@ bun run scripts/preview-smoke.ts
 
 **兼容性**
 
-- 目前只有 Outlook 使用 OAuth2；Gmail 仍用应用专用密码，自定义 IMAP 使用服务商提供的密码或授权码。
+- 目前只有 Outlook 使用 OAuth2，未成功注册和订阅Azure,因此Outlook邮箱还未经过验证；
+- Gmail 仍用应用专用密码，自定义 IMAP 使用服务商提供的密码或授权码。
   仅构建 macOS 版本。
 - 收件人补全、联系人建议、签名、模板、转发、定时发送尚未实现。
 - 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
