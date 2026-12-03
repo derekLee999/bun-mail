@@ -5,6 +5,9 @@ import type {
   DraftContent,
   Mailbox,
   MessageBody,
+  MicrosoftDeviceFlowPoll,
+  MicrosoftDeviceFlowStart,
+  MicrosoftOAuthConfig,
   OutgoingAttachment,
   SaveDraftResult,
   SendMessageInput,
@@ -93,6 +96,32 @@ export const api = {
     request<{ ok: true }>(`/api/accounts/${id}/password`, {
       method: "POST",
       body: JSON.stringify({ password }),
+    }),
+
+  microsoftOAuth: () => request<MicrosoftOAuthConfig>("/api/oauth/microsoft"),
+
+  setMicrosoftOAuth: (clientId: string) =>
+    request<MicrosoftOAuthConfig>("/api/oauth/microsoft", {
+      method: "POST",
+      body: JSON.stringify({ clientId }),
+    }),
+
+  startMicrosoftLogin: (input: {
+    mode?: "add" | "reauth";
+    accountId?: string;
+    displayName?: string;
+    senderName?: string;
+    avatar?: string;
+  }) =>
+    request<MicrosoftDeviceFlowStart>("/api/oauth/microsoft/start", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  pollMicrosoftLogin: (flowId: string) =>
+    request<MicrosoftDeviceFlowPoll>("/api/oauth/microsoft/poll", {
+      method: "POST",
+      body: JSON.stringify({ flowId }),
     }),
 
   mailboxes: (accountId?: string) =>

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { Account, Mailbox, MailboxRole } from "@shared/types";
+import { PROVIDERS } from "@shared/providers";
 import {
   ArchiveIcon,
   CameraIcon,
@@ -221,7 +222,7 @@ export default function Sidebar({
         </div>
         <button
           className="icon-button brand-compose"
-          title="写邮件 (c)"
+          title="写邮件 (w)"
           onClick={onCompose}
         >
           <ComposeIcon size={17} />
@@ -415,7 +416,9 @@ export default function Sidebar({
                   <span>{account.status.message || "连接失败"}</span>
                   {account.status.state === "auth" && (
                     <button className="reauth-inline" onClick={() => onReauth(account)}>
-                      更新授权码
+                      {PROVIDERS[account.provider].auth === "oauth"
+                        ? "重新登录"
+                        : "更新授权码"}
                     </button>
                   )}
                 </div>

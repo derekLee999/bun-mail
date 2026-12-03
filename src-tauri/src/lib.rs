@@ -290,7 +290,57 @@ fn restart_app(app: &tauri::AppHandle) {
     }
 }
 
+/// WKWebView keeps a disk network cache keyed by the app's custom scheme.
+/// Without invalidation, a freshly installed build can keep serving the
+/// previous index.html (and its hashed JS/CSS), so an update appears to do
+/// nothing. Clear only the network cache when CFBundleVersion changes; the
+/// WebKit website data store (localStorage, theme choices) is left alone.
+fn refresh_webview_cache_for_new_build() {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(bundle) = app_bundle_path() else {
+            return;
+        };
+        let plist = bundle.join("Contents/Info.plist");
+        let read_plist = |key: &str| -> Option<String> {
+            let output = Command::new("/usr/bin/plutil")
+                .args(["-extract", key, "raw", "-o", "-"])
+                .arg(&plist)
+                .output()
+                .ok()?;
+            let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!value.is_empty()).then_some(value)
+        };
+        let Some(build) = read_plist("CFBundleVersion") else {
+            return;
+        };
+        let Some(identifier) = read_plist("CFBundleIdentifier") else {
+            return;
+        };
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let cache_root = PathBuf::from(home).join("Library/Caches").join(identifier);
+        let marker = cache_root.join("webview-cache-build.txt");
+        let previous = std::fs::read_to_string(&marker)
+            .ok()
+            .map(|value| value.trim().to_string());
+        if previous.as_deref() == Some(build.as_str()) {
+            return;
+        }
+        let network_cache = cache_root.join("WebKit/NetworkCache");
+        if network_cache.exists() {
+            let _ = std::fs::remove_dir_all(&network_cache);
+        }
+        if std::fs::create_dir_all(&cache_root).is_ok() {
+            let _ = std::fs::write(&marker, &build);
+        }
+    }
+}
+
 pub fn run() {
+    refresh_webview_cache_for_new_build();
+
     tauri::Builder::default()
         .on_window_event(|window, event| {
             if window.label() == "main" {

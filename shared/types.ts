@@ -1,6 +1,44 @@
 // Shared types used by both the Bun backend and the React UI.
 
-export type ProviderId = "gmail" | "qq" | "163";
+export type ProviderId = "gmail" | "outlook" | "icloud" | "qq" | "163" | "imap";
+
+/**
+ * How an account authenticates. OAuth providers sign in through their own
+ * service; custom accounts point at any IMAP/SMTP server with a password or
+ * authorization code.
+ */
+export type ProviderAuth = "password" | "oauth" | "custom";
+
+/** Wire security for a mail server port. */
+export type ServerSecurity = "tls" | "starttls" | "none";
+
+/**
+ * Fully resolved server endpoints for one account. Preset providers derive
+ * this from their preset; custom accounts store it in `servers_json`.
+ */
+export interface ServerSettings {
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  imapStartTLS: boolean;
+  imapUser?: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpStartTLS: boolean;
+  smtpUser?: string;
+}
+
+/** Server fields collected by the add-account sheet for custom IMAP. */
+export interface CustomServerInput {
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ServerSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ServerSecurity;
+  username?: string;
+}
 
 export type MailboxRole =
   | "inbox"
@@ -40,6 +78,8 @@ export interface Account {
    */
   senderName: string;
   provider: ProviderId;
+  /** Present for custom IMAP accounts; presets resolve to their own servers. */
+  servers?: ServerSettings;
   color: string;
   /** Optional square avatar chosen by the user, stored as an image data URL. */
   avatar?: string;
@@ -233,6 +273,9 @@ export interface ProviderPreset {
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
+  /** SMTP upgrade-on-connect (587) instead of implicit TLS (465). */
+  smtpStartTLS?: boolean;
+  auth: ProviderAuth;
   authLabel: string;
   /** One-line explanation shown next to the provider name. */
   authHint: string;
@@ -246,11 +289,36 @@ export interface CreateAccountInput {
   email: string;
   password: string;
   provider: ProviderId;
+  /** Required for the custom IMAP provider. */
+  servers?: CustomServerInput;
   displayName?: string;
   /** Empty values fall back to the display name when sending. */
   senderName?: string;
   /** Optional square avatar as an image data URL. */
   avatar?: string;
+}
+
+/** One Microsoft device-code sign-in round, returned by the API. */
+export interface MicrosoftDeviceFlowStart {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  /** Seconds until the code expires. */
+  expiresIn: number;
+  /** Seconds the client should wait between polls. */
+  interval: number;
+}
+
+export interface MicrosoftDeviceFlowPoll {
+  status: "pending" | "slow_down" | "connected";
+  /** Suggested delay before the next poll, in seconds. */
+  retryAfter?: number;
+  account?: Account;
+}
+
+export interface MicrosoftOAuthConfig {
+  configured: boolean;
+  clientId: string;
 }
 
 export interface ThreadQuery {

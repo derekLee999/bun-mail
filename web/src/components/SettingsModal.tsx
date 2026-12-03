@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
+import type { MicrosoftOAuthConfig } from "@shared/types";
 import {
   AI_PROTOCOLS,
   TRANSLATE_TARGETS,
@@ -8,11 +9,17 @@ import {
   type TranslateTarget,
 } from "@shared/translate";
 import { api } from "../api.ts";
-import { CloseIcon, SettingsIcon, SlidersIcon } from "./Icons.tsx";
+import {
+  ArrowUpRightIcon,
+  CloseIcon,
+  SettingsIcon,
+  SlidersIcon,
+  UserIcon,
+} from "./Icons.tsx";
 import TranslateIcon from "./TranslateIcon.tsx";
 import { THEME_OPTIONS, type ThemePreference } from "../lib/theme.ts";
 
-type SettingsSection = "appearance" | "translate";
+type SettingsSection = "appearance" | "translate" | "accounts";
 
 interface SettingsModalProps {
   themePreference: ThemePreference;
@@ -31,6 +38,7 @@ const SECTIONS: Array<{
 }> = [
   { id: "appearance", label: "通用设置", icon: SlidersIcon },
   { id: "translate", label: "翻译设置", icon: TranslateIcon },
+  { id: "accounts", label: "账户登录", icon: UserIcon },
 ];
 
 /**
@@ -58,6 +66,11 @@ export default function SettingsModal({
   const [testing, setTesting] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [tested, setTested] = useState<AiTestResult | null>(null);
+  const [oauth, setOauth] = useState<MicrosoftOAuthConfig | null>(null);
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthSaving, setOauthSaving] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [oauthSaved, setOauthSaved] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,10 +95,41 @@ export default function SettingsModal({
         if (!cancelled) setAiLoading(false);
       });
 
+    void api
+      .microsoftOAuth()
+      .then((config) => {
+        if (cancelled) return;
+        setOauth(config);
+        setOauthClientId(config.clientId);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setOauthError(
+          `读取 Microsoft 登录配置失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const saveMicrosoftConfig = async () => {
+    setOauthSaving(true);
+    setOauthError(null);
+    setOauthSaved(false);
+    try {
+      const config = await api.setMicrosoftOAuth(oauthClientId.trim());
+      setOauth(config);
+      setOauthClientId(config.clientId);
+      setOauthSaved(true);
+      window.setTimeout(() => setOauthSaved(false), 2_400);
+    } catch (error) {
+      setOauthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setOauthSaving(false);
+    }
+  };
 
   const dirty = Boolean(
     ai &&
@@ -237,6 +281,71 @@ export default function SettingsModal({
                       );
                     })}
                   </div>
+                </div>
+              </section>
+            ) : section === "accounts" ? (
+              <section aria-label="账户登录">
+                <h3 className="settings-panel-title">账户登录</h3>
+                <p className="settings-panel-hint">
+                  Outlook 使用 Microsoft OAuth 登录。填写你自己的 Azure 公共客户端 ID 后，
+                  添加 Outlook 账号时即可完成授权。
+                </p>
+
+                <div className="settings-card oauth-setting">
+                  <div className="oauth-setting-head">
+                    <span className="settings-card-label">Microsoft 登录</span>
+                    <span className={`ai-status ${oauth?.configured ? "on" : ""}`}>
+                      <span className="ai-status-dot" />
+                      {oauth?.configured ? "已配置" : "未配置"}
+                    </span>
+                  </div>
+
+                  <label className="field">
+                    <span>应用程序(客户端) ID</span>
+                    <input
+                      value={oauthClientId}
+                      onChange={(event) => {
+                        setOauthClientId(event.target.value);
+                        setOauthSaved(false);
+                      }}
+                      placeholder="00000000-0000-0000-0000-000000000000"
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  </label>
+
+                  <div className="ai-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => void saveMicrosoftConfig()}
+                      disabled={oauthSaving}
+                    >
+                      {oauthSaving ? "正在保存…" : "保存"}
+                    </button>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() =>
+                        void api.openExternal(
+                          "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+                        )
+                      }
+                    >
+                      打开 Azure 应用注册
+                      <ArrowUpRightIcon size={12} />
+                    </button>
+                    {oauthSaved ? <span className="ai-dirty">已保存</span> : null}
+                  </div>
+
+                  {oauthError ? <div className="form-error">{oauthError}</div> : null}
+
+                  <p className="field-hint">
+                    在 Azure 门户注册一个「公共客户端」应用：平台选「移动和桌面应用程序」，
+                    并在「身份验证」里把「允许公共客户端流」设为「是」（不需要 client secret）。
+                    再添加 <code>IMAP.AccessAsUser.All</code> 和 <code>SMTP.Send</code> 委派权限。
+                    client ID 不是密钥，可以安全地保存在本机；清空后保存即可移除。
+                  </p>
                 </div>
               </section>
             ) : (

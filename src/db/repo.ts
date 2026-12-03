@@ -8,6 +8,7 @@ export interface AccountRow {
   display_name: string;
   sender_name: string;
   provider: string;
+  servers_json: string;
   color: string;
   avatar: string;
   sort_order: number;
@@ -123,6 +124,7 @@ export function insertAccount(row: {
   display_name: string;
   sender_name?: string;
   provider: string;
+  servers_json?: string;
   color: string;
   avatar?: string;
   sort_order: number;
@@ -130,8 +132,8 @@ export function insertAccount(row: {
 }): void {
   getDb()
     .query(
-      `INSERT INTO account (id, email, display_name, sender_name, provider, color, avatar, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO account (id, email, display_name, sender_name, provider, servers_json, color, avatar, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.id,
@@ -139,6 +141,7 @@ export function insertAccount(row: {
       row.display_name,
       row.sender_name ?? "",
       row.provider,
+      row.servers_json ?? "{}",
       row.color,
       row.avatar ?? "",
       row.sort_order,

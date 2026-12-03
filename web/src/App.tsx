@@ -948,7 +948,15 @@ export default function App() {
         searchRef.current?.focus();
         return;
       }
-      if (event.key === "c") {
+      // Compose answers a bare "w" only. Cmd+W must keep closing the window,
+      // and any chord that merely contains w belongs to the system, not us.
+      if (
+        event.key === "w" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
         if (composer) return;
         event.preventDefault();
         setComposer({
@@ -1174,6 +1182,10 @@ export default function App() {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         onAdded={(account) => void handleAccountAdded(account)}
+        onOpenSettings={() => {
+          setAddOpen(false);
+          setSettingsOpen(true);
+        }}
       />
 
       <Composer
@@ -1232,7 +1244,7 @@ export default function App() {
             const email = reauthAccount.email;
             setReauthAccount(null);
             void refreshAccounts();
-            showToast(`已更新 ${email} 的授权码，正在重新连接`);
+            showToast(`已更新 ${email} 的登录授权，正在重新连接`);
           }}
         />
       )}

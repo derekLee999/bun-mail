@@ -1,5 +1,15 @@
 export {
   PROVIDERS,
+  PROVIDER_ORDER,
   providerPreset,
   detectProvider,
+  defaultImapPort,
+  defaultSmtpPort,
+  isOAuthProvider,
+  isCustomProvider,
+  normalizeCustomServers,
+  parseServerSettings,
+  resolveServers,
+  resolveAccountServers,
+  ServerSettingsError,
 } from "../../shared/providers.ts";

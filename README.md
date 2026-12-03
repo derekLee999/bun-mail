@@ -7,7 +7,7 @@
 [![Bun 1.4+](https://img.shields.io/badge/Bun-1.4%2B-000000.svg)](https://bun.sh)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
 
-Bun Mail 把 Gmail、QQ 邮箱和 163 邮箱同步到本机：邮件头、正文、附件和线程都落在 SQLite，
+Bun Mail 把 Gmail、Outlook、iCloud 邮箱、QQ 邮箱、163 邮箱和其他 IMAP 邮箱同步到本机：邮件头、正文、附件和线程都落在 SQLite，
 FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管收件箱，富文本写信窗口管发信、
 抄送密送、附件、内联图片和草稿，账号凭据只进 macOS 钥匙串。
 
@@ -15,12 +15,14 @@ FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管
 
 ![写信窗口：发件账号、富文本工具栏、附件与存草稿](docs/screenshot-compose.png)
 
+![添加邮箱账号：Gmail、Outlook、iCloud、QQ、163 与其他 IMAP 六个入口](docs/screenshot-add-account.png)
+
 ## 功能
 
 ### 账号与同步
 
-- **多账号**：Gmail（应用专用密码）、QQ 邮箱（授权码）、163 邮箱（授权码）各自独立连接，互不影响
-- **添加账号**：左右分栏，品牌图标 + 授权码获取步骤 + 官方设置页链接；显示名称与发件人名称并排填写，头像走系统文件面板（PNG / JPEG / GIF / WebP 等），写信时作为发件人头像
+- **多账号**：Gmail、Outlook、iCloud 邮箱、QQ 邮箱、163 邮箱和其他 IMAP 邮箱各自独立连接，互不影响
+- **添加账号**：顶部一行六宫格选择服务商（Gmail / Outlook / iCloud / QQ / 163 / 其他邮箱），选中后下方显示对应的授权步骤和官方设置页链接；Outlook 走 Microsoft OAuth 设备码登录，iCloud 用 App 专用密码，其他邮箱手动填写 IMAP / SMTP；显示名称与发件人名称并排填写，头像走系统文件面板（PNG / JPEG / GIF / WebP 等），写信时作为发件人头像
 - **IMAP over TLS**：启动时同步 INBOX；支持 IDLE 的服务器实时收信，不支持时自动回退轮询
 - **增量同步**：`UIDVALIDITY` / `UIDNEXT` 游标，UID 失效自动重建；首次同步最多回填 2000 封
 - **后台同步**：INBOX 之后顺序拉取 Sent / Drafts / Trash / Archive（各最近 300 封），其他文件夹首次打开时按需同步
@@ -140,6 +142,9 @@ BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 
 ## 账号准备
 
+添加账号时顶部有六个入口：Gmail、Outlook、iCloud 邮箱、QQ 邮箱、163 邮箱和其他邮箱（IMAP）。
+卡片只显示服务商名称，具体的服务器和端口在选中后由内置预设决定。
+
 ### Gmail
 
 1. Google 账号 → 安全性 → 开启两步验证；
@@ -147,6 +152,31 @@ BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 3. 在 Bun Mail 里选 Gmail，填邮箱 + 16 位应用专用密码。
 
 普通 Google 密码不能用于 IMAP；若组织管理员禁用了应用专用密码，需要改用 OAuth（当前版本未实现）。
+
+### Outlook
+
+Outlook、Hotmail 和 Microsoft 365 邮箱只接受 Microsoft OAuth 登录，因此需要先配置一个
+Azure 应用（client ID 不是密钥，可以安全地保存在本机）：
+
+1. 打开 [Azure 应用注册](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade)，
+   新建一个应用；账户类型选「任何组织目录中的账户和个人 Microsoft 账户」
+   （只添加公司账号时也可以选单租户）；
+2. 在「身份验证」中添加平台「移动和桌面应用程序」，并把
+   **「允许公共客户端流」设为「是」**；设备码登录要求公共客户端，且不需要 client secret。
+   如果看到 `AADSTS70002` / `AADSTS7000218`，通常就是这一步没开；
+3. 在「API 权限」里添加 **Office 365 Exchange Online** 的委派权限：
+   `IMAP.AccessAsUser.All` 和 `SMTP.Send`，并为组织账号授予管理员同意；
+4. 把「应用程序(客户端) ID」填到 Bun Mail 的 设置 → 账户登录；
+5. 添加账号时选 Outlook，点「使用 Microsoft 登录」，在浏览器里输入弹出的一次性代码并同意权限。
+
+登录令牌保存在 macOS 钥匙串；过期后会在后台自动刷新，刷新失败时账号菜单会提示重新登录。
+
+### iCloud 邮箱
+
+1. 确保 Apple 账号已开启双重认证，并且 iCloud 设置中已启用「iCloud 邮件」；
+2. 打开 [Apple 账号 → 登录与安全](https://account.apple.com/account/manage/section/security)，
+   生成一个「App 专用密码」（形如 `xxxx-xxxx-xxxx-xxxx`）；
+3. 在 Bun Mail 里选 iCloud 邮箱，填邮箱 + App 专用密码。
 
 ### QQ 邮箱
 
@@ -162,13 +192,23 @@ BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 
 客户端会自动发送 IMAP `ID` 命令，避免 163 的 “Unsafe Login” 拒绝。
 
-发信使用同一份账号密码/授权码：Gmail 走 `smtp.gmail.com:465`，QQ 走 `smtp.qq.com:465`，163 走 `smtp.163.com:465`。如果收信能登录但发信提示认证失败，通常是该服务商的 SMTP 开关没有打开，或者授权码已重置。
+### 其他邮箱（IMAP）
+
+选择「其他邮箱」后填写服务商提供的收信 / 发信服务器、端口和加密方式：
+
+- 收信通常是 `993`（TLS）或 `143`（STARTTLS）；
+- 发信通常是 `465`（TLS）或 `587`（STARTTLS）；
+- 用户名默认使用邮箱地址，服务商另有要求时可单独填写。
+
+保存前会先用这份配置测试 IMAP 连接，通过后才会写入账号。发信使用同一套服务器设置：
+Gmail 走 `smtp.gmail.com:465`，Outlook / iCloud 走 587 端口的 STARTTLS，QQ / 163 走 465 端口的隐式 TLS。
+如果收信能登录但发信提示认证失败，通常是服务商的 SMTP 开关没有打开，或者授权码已重置。
 
 ## 使用
 
 ### 写邮件
 
-点击顶部工具栏的「+」或按 `c` 打开写信窗口：
+点击顶部工具栏的「+」或按 `w` 打开写信窗口：
 
 - 左上角依次是关闭、添加附件、插入图片、格式工具栏、更多；右上角是「存草稿」和蓝色发送按钮
 - 「发件人」可以切换账号；「收件人」支持回车/逗号/分号生成地址标签，也可以直接粘贴多个地址
@@ -196,7 +236,7 @@ BUN_MAIL_DATA_DIR=/tmp/bunmail-demo bun run scripts/seed-demo.ts
 | 快捷键 | 作用 |
 |---|---|
 | `/` | 聚焦搜索框 |
-| `c` | 写邮件 |
+| `w` | 写邮件（仅单键，带修饰键不触发） |
 | `j` / `k` | 下一封 / 上一封邮件 |
 | `t` | 在阅读器里翻译 / 显示原文 |
 | `⌘↩` | 在写信窗口中发送 |
@@ -373,7 +413,7 @@ bun test
 
 ### 自动化测试
 
-- `bun test`：123 个测试通过（21 个文件、447 个断言），覆盖线程聚合、FTS 搜索、MIME 解析/生成、SMTP 会话与认证错误、邮箱 UIDNEXT 缺失、列表预览提取、图片偏好、文件夹显示名/角色、账号单击展开与双击折叠、显示名称/发件人名称回退、provider 预设、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验
+- `bun test`：135 个测试通过（22 个文件、526 个断言），覆盖线程聚合、FTS 搜索、MIME 解析/生成、SMTP 会话与认证错误、XOAUTH2 编码、邮箱 UIDNEXT 缺失、列表预览提取、图片偏好、文件夹显示名/角色、账号单击展开与双击折叠、显示名称/发件人名称回退、provider 预设与自定义服务器校验、Microsoft id_token 解析、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验
 - `bunx tsc`（服务端 + 前端）：通过
 - `bun run build`：前端 + 约 86 MB 的 Bun sidecar
 - `bunx tauri build --debug`：`.app` 与 `.dmg` 打包成功，sidecar 位于 `Contents/MacOS/bun-mail-server`
@@ -419,7 +459,8 @@ bun run scripts/preview-smoke.ts
 
 **兼容性**
 
-- 只支持 Gmail / QQ / 163，无 OAuth2、无自定义 IMAP/SMTP；只构建 macOS 版本。
+- 目前只有 Outlook 使用 OAuth2；Gmail 仍用应用专用密码，自定义 IMAP 使用服务商提供的密码或授权码。
+  仅构建 macOS 版本。
 - 收件人补全、联系人建议、签名、模板、转发、定时发送尚未实现。
 - 无桌面通知、无归档/稍后处理、无标签体系、无规则/过滤器。
 
@@ -464,7 +505,7 @@ bun run scripts/preview-smoke.ts
 ## 路线图
 
 1. 历史邮件标志位对账、文件夹全量后台同步
-2. OAuth2（Gmail / Outlook）与自定义 IMAP/SMTP
+2. Gmail OAuth2（不再依赖应用专用密码）
 3. 桌面通知、归档、稍后处理、标签
 4. 联系人补全、签名、模板、定时发送、转发
 5. CSP 与更严格的进程沙箱
@@ -475,6 +516,9 @@ bun run scripts/preview-smoke.ts
 |---|---|
 | `EADDRINUSE 43117` | 先退出另一个 `bun run dev` / Tauri 实例 |
 | Gmail 认证失败 | 确认用的是应用专用密码（16 位），不是 Google 密码 |
+| Outlook 提示 client ID / AADSTS | 设置 → 账户登录 检查 Azure 应用的 client ID，并确认已启用公共客户端流与 IMAP / SMTP 权限 |
+| iCloud 认证失败 | 确认双重认证已开启，并用 Apple 账号页面生成的 App 专用密码，不是登录密码 |
+| 其他邮箱连不上 | 核对主机名、端口和加密方式；143 端口通常配 STARTTLS，993 配 TLS |
 | 163 提示 Unsafe Login | 确认网页端已开启 IMAP；客户端会自动发 `ID`，仍失败请重新生成授权码 |
 | 发信提示认证失败 | 确认该邮箱已开启 SMTP；Gmail 用应用专用密码、QQ/163 用授权码；收信与发信通常共用同一份凭据 |
 | 发信提示找不到发件服务器 | 检查网络/代理是否拦截 465 端口；客户端使用隐式 TLS |

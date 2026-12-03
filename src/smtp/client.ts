@@ -2,19 +2,20 @@
 // enough of RFC 5321 (EHLO, AUTH LOGIN/PLAIN, MAIL, RCPT, DATA, QUIT) and
 // enforces TLS certificate validation for real sends.
 
-import { createConnection, type Socket } from "node:net";
+import { createConnection, isIP, type Socket } from "node:net";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
 
-export interface SmtpAuth {
-  user: string;
-  pass: string;
-}
+export type SmtpAuth =
+  | { user: string; pass: string }
+  | { user: string; accessToken: string };
 
 export interface SmtpOptions {
   host: string;
   port: number;
   /** Implicit TLS on 465 for Gmail / QQ / 163. Tests use false. */
   secure?: boolean;
+  /** Upgrade a plaintext 587 connection with STARTTLS before AUTH. */
+  starttls?: boolean;
   auth?: SmtpAuth;
   envelopeFrom: string;
   recipients: string[];
@@ -163,7 +164,9 @@ class SmtpConnection {
           {
             host: this.host,
             port: this.port,
-            servername: this.host,
+            // Node rejects an IP literal as TLS ServerName (SNI); omit it and
+            // still validate against the certificate chain.
+            servername: isIP(this.host) ? undefined : this.host,
             rejectUnauthorized,
           },
           onConnect,
@@ -175,15 +178,56 @@ class SmtpConnection {
         this.socket = socket;
         socket.once("error", onError);
       }
-      this.socket!.setEncoding("utf8");
-      this.socket!.on("data", (chunk: string) => this.onData(chunk));
-      this.socket!.on("error", (error: Error) => this.failPending(networkFailure("unknown", error, this.host, this.port)));
-      this.socket!.on("close", () => {
-        this.closed = true;
-        this.failPending(
-          new SmtpError("发件服务器提前关闭了连接", "unknown"),
-        );
-      });
+      this.attachSocket();
+    });
+  }
+
+  /**
+   * Wrap the existing plaintext socket in TLS after a successful STARTTLS
+   * command. Only call this once the server has replied 220 to STARTTLS.
+   */
+  async upgradeToTls(rejectUnauthorized: boolean): Promise<void> {
+    const plain = this.socket;
+    if (!plain) throw new SmtpError("尚未连接发件服务器", "connect");
+    plain.removeAllListeners("data");
+    plain.removeAllListeners("error");
+    plain.removeAllListeners("close");
+    // Nothing may be buffered between the 220 and the TLS handshake.
+    this.buffer = "";
+    this.pendingLines = [];
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        reject(networkFailure("connect", error, this.host, this.port));
+      };
+      const socket = tlsConnect(
+        {
+          socket: plain as Socket,
+          servername: isIP(this.host) ? undefined : this.host,
+          rejectUnauthorized,
+        },
+        () => {
+          socket.off("error", onError);
+          resolve();
+        },
+      );
+      socket.once("error", onError);
+      this.socket = socket;
+      this.closed = false;
+      this.attachSocket();
+    });
+  }
+
+  private attachSocket(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => this.onData(chunk));
+    socket.on("error", (error: Error) =>
+      this.failPending(networkFailure("unknown", error, this.host, this.port)),
+    );
+    socket.on("close", () => {
+      this.closed = true;
+      this.failPending(new SmtpError("发件服务器提前关闭了连接", "unknown"));
     });
   }
 
@@ -305,11 +349,35 @@ class SmtpConnection {
   }
 }
 
+export function xoauth2Token(user: string, accessToken: string): string {
+  return Buffer.from(`user=${user}\x01auth=Bearer ${accessToken}\x01\x01`, "utf8").toString(
+    "base64",
+  );
+}
+
 async function authenticate(
   connection: SmtpConnection,
   auth: SmtpAuth,
   capabilities: Set<string>,
 ): Promise<void> {
+  if ("accessToken" in auth) {
+    if (!capabilities.has("XOAUTH2")) {
+      throw new SmtpError("发件服务器没有提供 XOAUTH2 登录方式", "auth");
+    }
+    const token = xoauth2Token(auth.user, auth.accessToken);
+    const response = await connection.command(`AUTH XOAUTH2 ${token}`, "auth");
+    if (response.code === 334) {
+      // The server sent a base64 error challenge; an empty line terminates it.
+      await connection.command("", "auth").catch(() => {});
+      throw new SmtpError(
+        "Microsoft 登录没有通过发件服务器验证，请重新登录后再试",
+        "auth",
+        response.code,
+      );
+    }
+    if ([235, 503].includes(response.code)) return;
+    throw smtpFailure("auth", response);
+  }
   const login = capabilities.has("LOGIN");
   const plain = capabilities.has("PLAIN");
   if (!login && !plain) {
@@ -367,7 +435,19 @@ export async function sendSmtp(options: SmtpOptions): Promise<SmtpResult> {
       response = await connection.command(`HELO ${heloName}`, "ehlo");
       if (response.code !== 250) throw smtpFailure("ehlo", response);
     }
-    const capabilities = capabilitiesFrom(response);
+    let capabilities = capabilitiesFrom(response);
+
+    if (options.starttls && options.secure === false) {
+      if (!capabilities.has("STARTTLS")) {
+        throw new SmtpError("发件服务器不支持 STARTTLS 加密连接", "ehlo");
+      }
+      response = await connection.command("STARTTLS", "ehlo");
+      if (response.code !== 220) throw smtpFailure("ehlo", response);
+      await connection.upgradeToTls(options.rejectUnauthorized !== false);
+      response = await connection.command(`EHLO ${heloName}`, "ehlo");
+      if (response.code !== 250) throw smtpFailure("ehlo", response);
+      capabilities = capabilitiesFrom(response);
+    }
 
     if (options.auth) await authenticate(connection, options.auth, capabilities);
 

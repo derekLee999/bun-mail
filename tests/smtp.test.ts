@@ -354,3 +354,13 @@ describe("smtp client", () => {
     }
   });
 });
+
+describe("smtp oauth", () => {
+  test("encodes the XOAUTH2 bearer token", async () => {
+    const { xoauth2Token } = await import("../src/smtp/client.ts");
+    const token = xoauth2Token("a@outlook.com", "access-token");
+    expect(Buffer.from(token, "base64").toString("utf8")).toBe(
+      "user=a@outlook.com\u0001auth=Bearer access-token\u0001\u0001",
+    );
+  });
+});

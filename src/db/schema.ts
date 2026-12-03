@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS account (
   display_name TEXT NOT NULL DEFAULT '',
   sender_name TEXT NOT NULL DEFAULT '',
   provider TEXT NOT NULL,
+  servers_json TEXT NOT NULL DEFAULT '{}',
   color TEXT NOT NULL,
   avatar TEXT NOT NULL DEFAULT '',
   sort_order INTEGER NOT NULL DEFAULT 0,

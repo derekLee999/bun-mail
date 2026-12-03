@@ -1,6 +1,6 @@
 import { ImapFlow } from "imapflow";
 import type { ImapFlowOptions } from "imapflow";
-import type { ProviderId, SyncStatus } from "../../shared/types.ts";
+import type { ProviderId, ServerSettings, SyncStatus } from "../../shared/types.ts";
 import {
   APP_VERSION,
   BACKGROUND_SYNC,
@@ -31,6 +31,11 @@ import {
 } from "../db/repo.ts";
 import { getPassword } from "../auth/keychain.ts";
 import {
+  getMicrosoftAccessToken,
+  MicrosoftOAuthError,
+  MicrosoftReauthRequiredError,
+} from "../auth/microsoft.ts";
+import {
   fetchAndStoreBody,
   fetchPreview,
   ingestMessage,
@@ -38,7 +43,11 @@ import {
   syncMailbox,
   toMailboxDescriptors,
 } from "./sync.ts";
-import { providerPreset } from "./providers.ts";
+import {
+  isOAuthProvider,
+  resolveAccountServers,
+  resolveServers,
+} from "./providers.ts";
 import { errorMessage, log, makeSnippet, withTimeout } from "../util.ts";
 
 export type EventSink = (event: Record<string, unknown>) => void;
@@ -75,18 +84,26 @@ export interface SaveServerDraftResult {
   warning?: string;
 }
 
+export interface ImapCredentials {
+  user: string;
+  pass?: string;
+  accessToken?: string;
+}
+
 export function imapOptions(
-  email: string,
-  password: string,
-  provider: ProviderId,
+  servers: ServerSettings,
+  credentials: ImapCredentials,
   override?: Partial<ImapFlowOptions>,
 ) {
-  const preset = providerPreset(provider);
+  const auth = credentials.accessToken
+    ? { user: credentials.user, accessToken: credentials.accessToken }
+    : { user: credentials.user, pass: credentials.pass ?? "" };
   return {
-    host: preset.host,
-    port: preset.port,
-    secure: preset.secure,
-    auth: { user: email, pass: password },
+    host: servers.imapHost,
+    port: servers.imapPort,
+    secure: servers.imapSecure,
+    ...(servers.imapSecure ? {} : { doSTARTTLS: servers.imapStartTLS }),
+    auth,
     logger: false as const,
     clientInfo: {
       name: "Bun Mail",
@@ -104,15 +121,23 @@ export function imapOptions(
     maxIdleTime: MAX_IDLE_MS,
     missingIdleCommand: "NOOP" as const,
     ...override,
-  };
+  } as ImapFlowOptions;
 }
 
 export async function testImapConnection(input: {
   email: string;
-  password: string;
   provider: ProviderId;
+  password?: string;
+  accessToken?: string;
+  servers?: ServerSettings;
 }): Promise<number> {
-  const client = new ImapFlow(imapOptions(input.email, input.password, input.provider));
+  const servers = input.servers ?? resolveServers(input.provider, input.email);
+  const credentials: ImapCredentials = {
+    user: servers.imapUser || input.email,
+    pass: input.password,
+    accessToken: input.accessToken,
+  };
+  const client = new ImapFlow(imapOptions(servers, credentials));
   try {
     await withTimeout(client.connect(), 20_000, "连接超时，请检查网络或邮箱设置");
     const list = await client.list();
@@ -121,6 +146,9 @@ export async function testImapConnection(input: {
     const message = errorMessage(error);
     const authFailed = Boolean((error as { authenticationFailed?: boolean })?.authenticationFailed);
     if (authFailed || /auth|login|credential|invalid|password/i.test(message)) {
+      if (input.accessToken) {
+        throw new Error("Microsoft 登录没有通过邮件服务器验证，请重新登录后再试");
+      }
       throw new Error("认证失败：请检查邮箱地址，以及应用专用密码/授权码是否有效");
     }
     throw error;
@@ -186,14 +214,10 @@ export class AccountRuntime {
     });
 
     try {
-      const password = this.passwordOverride ?? (await getPassword(this.account.email));
+      const servers = resolveAccountServers(this.account);
+      const credentials = await this.credentialsFor(servers);
       const client = new ImapFlow(
-        imapOptions(
-          this.account.email,
-          password,
-          this.account.provider as ProviderId,
-          this.connectionOverride,
-        ),
+        imapOptions(servers, credentials, this.connectionOverride),
       );
       this.client = client;
 
@@ -237,20 +261,36 @@ export class AccountRuntime {
 
       if (BACKGROUND_SYNC) void this.syncSecondaryFolders();
     } catch (error) {
-      const message = errorMessage(error);
+      const message =
+        error instanceof MicrosoftReauthRequiredError
+          ? "Microsoft 登录已过期，请重新登录"
+          : errorMessage(error);
       log("imap", `${this.account.email} connect failed: ${message}`);
       const authFailed = Boolean(
         (error as { authenticationFailed?: boolean })?.authenticationFailed,
       );
       this.setStatus({
         state:
-          authFailed || /auth|login|credential|invalid|password/i.test(message)
+          error instanceof MicrosoftOAuthError ||
+          authFailed ||
+          /auth|login|credential|invalid|password|重新登录|配置/i.test(message)
             ? "auth"
             : "error",
         message,
       });
       this.scheduleReconnect();
     }
+  }
+
+  private async credentialsFor(
+    servers: ReturnType<typeof resolveAccountServers>,
+  ): Promise<ImapCredentials> {
+    if (isOAuthProvider(this.account.provider as ProviderId)) {
+      const accessToken = await getMicrosoftAccessToken(this.account.email);
+      return { user: servers.imapUser || this.account.email, accessToken };
+    }
+    const password = this.passwordOverride ?? (await getPassword(this.account.email));
+    return { user: servers.imapUser || this.account.email, pass: password };
   }
 
   private scheduleReconnect(): void {

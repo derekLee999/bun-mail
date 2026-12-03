@@ -9,9 +9,11 @@ import type {
   DraftContent,
   Mailbox,
   MessageDetail,
+  MicrosoftDeviceFlowStart,
   OutgoingAttachment,
   ProviderId,
   SaveDraftResult,
+  ServerSettings,
   SendMessageInput,
   ThreadDetail,
   ThreadSummary,
@@ -68,10 +70,33 @@ import {
   type MessageRow,
   type ThreadWithAccount,
 } from "./db/repo.ts";
-import { deletePassword, getPassword, savePassword } from "./auth/keychain.ts";
+import {
+  deleteOAuthTokens,
+  deletePassword,
+  getPassword,
+  savePassword,
+} from "./auth/keychain.ts";
+import {
+  getMicrosoftAccessToken,
+  getMicrosoftOAuthConfig,
+  MicrosoftOAuthError,
+  MicrosoftReauthRequiredError,
+  pollDeviceFlow,
+  saveMicrosoftTokens,
+  setMicrosoftClientId,
+  startDeviceFlow,
+} from "./auth/microsoft.ts";
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
 import { UpdateManager } from "./update/manager.ts";
-import { providerPreset } from "./imap/providers.ts";
+import {
+  isCustomProvider,
+  isOAuthProvider,
+  normalizeCustomServers,
+  PROVIDER_ORDER,
+  parseServerSettings,
+  resolveAccountServers,
+  ServerSettingsError,
+} from "./imap/providers.ts";
 import { buildMessage, parseRecipientList } from "./smtp/mime.ts";
 import { sendSmtp, SmtpError } from "./smtp/client.ts";
 import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from "./util.ts";
@@ -178,6 +203,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       displayName: row.display_name || row.email.split("@")[0],
       senderName: row.sender_name || "",
       provider: row.provider as ProviderId,
+      servers:
+        row.provider === "imap"
+          ? (parseServerSettings(row.servers_json) ?? undefined)
+          : undefined,
       color: row.color,
       avatar: row.avatar || undefined,
       sortOrder: row.sort_order,
@@ -185,6 +214,38 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       createdAt: row.created_at,
       status: manager.status(row.id),
     };
+  }
+
+  interface PendingOAuthFlow {
+    flowId: string;
+    deviceCode: string;
+    userCode: string;
+    verificationUri: string;
+    expiresAt: number;
+    nextPollAt: number;
+    intervalMs: number;
+    mode: "add" | "reauth";
+    accountId?: string;
+    displayName?: string;
+    senderName?: string;
+    avatar?: string;
+  }
+
+  // Device-code sign-ins are short-lived and live only in memory. A restart
+  // simply means the user starts the Microsoft flow again.
+  const pendingOAuthFlows = new Map<string, PendingOAuthFlow>();
+
+  function pruneOAuthFlows(): void {
+    const now = Date.now();
+    for (const [id, flow] of pendingOAuthFlows) {
+      if (flow.expiresAt <= now) pendingOAuthFlows.delete(id);
+    }
+    while (pendingOAuthFlows.size > 20) {
+      const oldest = [...pendingOAuthFlows.values()].sort(
+        (left, right) => left.expiresAt - right.expiresAt,
+      )[0];
+      pendingOAuthFlows.delete(oldest.flowId);
+    }
   }
 
   function threadView(row: ThreadWithAccount): ThreadSummary {
@@ -340,13 +401,26 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const email = (body.email ?? "").trim().toLowerCase();
         const password = body.password ?? "";
         const provider = body.provider as ProviderId;
+        if (!PROVIDER_ORDER.includes(provider)) {
+          return fail("暂不支持该邮箱服务商", 400, cors);
+        }
+        if (isOAuthProvider(provider)) {
+          return fail("Outlook 账号请使用「使用 Microsoft 登录」添加", 400, cors);
+        }
         if (!email.includes("@")) return fail("请输入有效邮箱地址", 400, cors);
         if (!password) return fail("请输入密码或授权码", 400, cors);
         if (listAccountRows().some((account) => account.email === email)) {
           return fail("这个邮箱已经添加过了", 409, cors);
         }
-        if (!["gmail", "qq", "163"].includes(provider)) {
-          return fail("暂不支持该邮箱服务商", 400, cors);
+
+        let servers: ServerSettings | undefined;
+        if (isCustomProvider(provider)) {
+          try {
+            servers = normalizeCustomServers(body.servers, email);
+          } catch (error) {
+            if (error instanceof ServerSettingsError) return fail(error.message, 400, cors);
+            throw error;
+          }
         }
 
         const avatar = typeof body.avatar === "string" ? body.avatar.trim() : "";
@@ -366,7 +440,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           return fail("发件人名称不能超过 60 个字符", 400, cors);
         }
 
-        await testImapConnection({ email, password, provider });
+        await testImapConnection({ email, provider, password, servers });
 
         const id = crypto.randomUUID();
         const row: AccountRow = {
@@ -375,6 +449,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           display_name: displayName,
           sender_name: senderName,
           provider,
+          servers_json: servers ? JSON.stringify(servers) : "{}",
           color: avatarColor(email),
           avatar,
           sort_order: listAccountRows().length,
@@ -387,6 +462,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           display_name: row.display_name,
           sender_name: row.sender_name,
           provider: row.provider,
+          servers_json: row.servers_json,
           color: row.color,
           avatar: row.avatar,
           sort_order: row.sort_order,
@@ -411,6 +487,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         if (!row) return fail("账号不存在", 404, cors);
         manager.stop(id);
         await deletePassword(row.email).catch(() => {});
+        await deleteOAuthTokens(row.email).catch(() => {});
         deleteAccountRow(id);
         rmSync(join(ATTACHMENTS_DIR, id), { recursive: true, force: true });
         return json({ ok: true }, 200, cors);
@@ -430,17 +507,235 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const id = passwordMatch[1];
         const row = getAccountRow(id);
         if (!row) return fail("账号不存在", 404, cors);
+        const provider = row.provider as ProviderId;
+        if (isOAuthProvider(provider)) {
+          return fail("Outlook 账号请使用「重新登录 Microsoft」更新授权", 400, cors);
+        }
         const body = (await request.json()) as { password?: string };
         const password = body.password ?? "";
         if (!password) return fail("请输入密码或授权码", 400, cors);
         await testImapConnection({
           email: row.email,
           password,
-          provider: row.provider as ProviderId,
+          provider,
+          servers: resolveAccountServers(row),
         });
         await savePassword(row.email, password);
         manager.start(row);
         return json({ ok: true }, 200, cors);
+      }
+
+      // ------------------------------------------- Microsoft account login
+      if (pathname === "/api/oauth/microsoft" && method === "GET") {
+        return json(getMicrosoftOAuthConfig(), 200, cors);
+      }
+
+      if (pathname === "/api/oauth/microsoft" && method === "POST") {
+        const body = (await request.json()) as { clientId?: unknown };
+        try {
+          return json(
+            setMicrosoftClientId(typeof body.clientId === "string" ? body.clientId : ""),
+            200,
+            cors,
+          );
+        } catch (error) {
+          if (error instanceof MicrosoftOAuthError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (pathname === "/api/oauth/microsoft/start" && method === "POST") {
+        const body = (await request.json()) as {
+          mode?: unknown;
+          accountId?: unknown;
+          displayName?: unknown;
+          senderName?: unknown;
+          avatar?: unknown;
+        };
+        const mode = body.mode === "reauth" ? "reauth" : "add";
+        let account: AccountRow | null = null;
+        if (mode === "reauth") {
+          const accountId = typeof body.accountId === "string" ? body.accountId : "";
+          account = getAccountRow(accountId);
+          if (!account) return fail("账号不存在", 404, cors);
+          if (account.provider !== "outlook") {
+            return fail("这个账号不需要 Microsoft 登录", 400, cors);
+          }
+        }
+        const avatar = typeof body.avatar === "string" ? body.avatar.trim() : "";
+        if (
+          avatar &&
+          (avatar.length > MAX_ACCOUNT_AVATAR_CHARS || !ACCOUNT_AVATAR_PATTERN.test(avatar))
+        ) {
+          return fail("头像格式无效，请重新选择图片", 400, cors);
+        }
+        const displayName =
+          typeof body.displayName === "string" ? body.displayName.trim() : "";
+        const senderName = typeof body.senderName === "string" ? body.senderName.trim() : "";
+        if (displayName.length > 60) return fail("显示名称不能超过 60 个字符", 400, cors);
+        if (senderName.length > 60) return fail("发件人名称不能超过 60 个字符", 400, cors);
+
+        let flow: Awaited<ReturnType<typeof startDeviceFlow>>;
+        try {
+          flow = await startDeviceFlow();
+        } catch (error) {
+          if (error instanceof MicrosoftOAuthError) return fail(error.message, 400, cors);
+          throw error;
+        }
+        pruneOAuthFlows();
+        const flowId = crypto.randomUUID();
+        pendingOAuthFlows.set(flowId, {
+          flowId,
+          deviceCode: flow.deviceCode,
+          userCode: flow.userCode,
+          verificationUri: flow.verificationUri,
+          expiresAt: Date.now() + flow.expiresIn * 1_000,
+          nextPollAt: Date.now() + flow.interval * 1_000,
+          intervalMs: flow.interval * 1_000,
+          mode,
+          accountId: account?.id,
+          displayName,
+          senderName,
+          avatar,
+        });
+        const start: MicrosoftDeviceFlowStart = {
+          flowId,
+          userCode: flow.userCode,
+          verificationUri: flow.verificationUri,
+          expiresIn: flow.expiresIn,
+          interval: flow.interval,
+        };
+        return json(start, 200, cors);
+      }
+
+      if (pathname === "/api/oauth/microsoft/poll" && method === "POST") {
+        const body = (await request.json()) as { flowId?: unknown };
+        const flowId = typeof body.flowId === "string" ? body.flowId : "";
+        const flow = pendingOAuthFlows.get(flowId);
+        if (!flow) return fail("登录会话已失效，请重新开始", 410, cors);
+        if (Date.now() >= flow.expiresAt) {
+          pendingOAuthFlows.delete(flowId);
+          return fail("登录码已过期，请重新开始", 410, cors);
+        }
+        if (Date.now() < flow.nextPollAt) {
+          return json(
+            {
+              status: "pending",
+              retryAfter: Math.max(1, Math.ceil((flow.nextPollAt - Date.now()) / 1_000)),
+            },
+            200,
+            cors,
+          );
+        }
+
+        let result: Awaited<ReturnType<typeof pollDeviceFlow>>;
+        try {
+          result = await pollDeviceFlow(flow.deviceCode);
+        } catch (error) {
+          if (error instanceof MicrosoftOAuthError) {
+            if (error.code === "expired_token" || error.code === "access_denied") {
+              pendingOAuthFlows.delete(flowId);
+            }
+            return fail(error.message, 400, cors);
+          }
+          throw error;
+        }
+        if (result.status === "pending") {
+          flow.nextPollAt = Date.now() + flow.intervalMs;
+          return json(
+            { status: "pending", retryAfter: Math.ceil(flow.intervalMs / 1_000) },
+            200,
+            cors,
+          );
+        }
+        if (result.status === "slow_down") {
+          flow.intervalMs += 5_000;
+          flow.nextPollAt = Date.now() + flow.intervalMs;
+          return json(
+            { status: "slow_down", retryAfter: Math.ceil(flow.intervalMs / 1_000) },
+            200,
+            cors,
+          );
+        }
+
+        const { tokens, identity } = result;
+        pendingOAuthFlows.delete(flowId);
+
+        if (flow.mode === "reauth" && flow.accountId) {
+          const account = getAccountRow(flow.accountId);
+          if (!account) return fail("账号不存在", 404, cors);
+          if (identity.email !== account.email) {
+            return fail(
+              `请使用 ${account.email} 对应的 Microsoft 账号登录`,
+              400,
+              cors,
+            );
+          }
+          try {
+            await testImapConnection({
+              email: account.email,
+              provider: "outlook",
+              accessToken: tokens.accessToken,
+            });
+          } catch (error) {
+            return fail(
+              `Microsoft 登录成功，但邮箱连接失败：${errorMessage(error)}`,
+              502,
+              cors,
+            );
+          }
+          await saveMicrosoftTokens(account.email, tokens);
+          manager.stop(account.id);
+          manager.start(account);
+          return json({ status: "connected", account: accountView(account) }, 200, cors);
+        }
+
+        const email = identity.email;
+        if (listAccountRows().some((item) => item.email === email)) {
+          return fail("这个邮箱已经添加过了", 409, cors);
+        }
+        try {
+          await testImapConnection({
+            email,
+            provider: "outlook",
+            accessToken: tokens.accessToken,
+          });
+        } catch (error) {
+          return fail(
+            `Microsoft 登录成功，但邮箱连接失败：${errorMessage(error)}`,
+            502,
+            cors,
+          );
+        }
+        const row: AccountRow = {
+          id: crypto.randomUUID(),
+          email,
+          display_name:
+            flow.displayName || (identity.name || email.split("@")[0]).slice(0, 60),
+          sender_name: flow.senderName ?? "",
+          provider: "outlook",
+          servers_json: "{}",
+          color: avatarColor(email),
+          avatar: flow.avatar ?? "",
+          sort_order: listAccountRows().length,
+          disabled: 0,
+          created_at: new Date().toISOString(),
+        };
+        await saveMicrosoftTokens(email, tokens);
+        insertAccount({
+          id: row.id,
+          email: row.email,
+          display_name: row.display_name,
+          sender_name: row.sender_name,
+          provider: row.provider,
+          servers_json: row.servers_json,
+          color: row.color,
+          avatar: row.avatar,
+          sort_order: row.sort_order,
+          created_at: row.created_at,
+        });
+        manager.start(row);
+        return json({ status: "connected", account: accountView(row) }, 201, cors);
       }
 
       const nameMatch = pathname.match(/^\/api\/accounts\/([^/]+)\/name$/);
@@ -1168,16 +1463,32 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
         const subject = typeof body.subject === "string" ? body.subject : "";
         const references = stringList(body.references).slice(0, 200);
-        const preset = providerPreset(account.provider as ProviderId);
-        let password: string;
-        try {
-          password = await getPassword(account.email);
-        } catch {
-          return fail(
-            `钥匙串里找不到 ${account.email} 的密码，请先在账号菜单里更新授权码`,
-            400,
-            cors,
-          );
+        const provider = account.provider as ProviderId;
+        const servers = resolveAccountServers(account);
+        let password: string | null = null;
+        let accessToken: string | null = null;
+        if (isOAuthProvider(provider)) {
+          try {
+            accessToken = await getMicrosoftAccessToken(account.email);
+          } catch (error) {
+            return fail(
+              error instanceof MicrosoftReauthRequiredError
+                ? "Microsoft 登录已过期，请先在账号菜单里重新登录"
+                : `无法获取 Microsoft 登录令牌：${errorMessage(error)}`,
+              400,
+              cors,
+            );
+          }
+        } else {
+          try {
+            password = await getPassword(account.email);
+          } catch {
+            return fail(
+              `钥匙串里找不到 ${account.email} 的密码，请先在账号菜单里更新授权码`,
+              400,
+              cors,
+            );
+          }
         }
 
         let built: ReturnType<typeof buildMessage>;
@@ -1203,10 +1514,13 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
         try {
           await sendSmtp({
-            host: preset.smtpHost,
-            port: preset.smtpPort,
-            secure: preset.smtpSecure,
-            auth: { user: account.email, pass: password },
+            host: servers.smtpHost,
+            port: servers.smtpPort,
+            secure: servers.smtpSecure,
+            starttls: servers.smtpStartTLS,
+            auth: accessToken
+              ? { user: servers.smtpUser || account.email, accessToken }
+              : { user: servers.smtpUser || account.email, pass: password ?? "" },
             envelopeFrom: account.email,
             recipients: built.envelope,
             message: built.raw,

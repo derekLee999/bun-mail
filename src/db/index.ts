@@ -29,6 +29,12 @@ export function initDb(path: string = DB_PATH): Database {
     // display name at send time, so the empty default is intentional.
     db.exec("ALTER TABLE account ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''");
   }
+  if (!accountColumns.some((column) => column.name === "servers_json")) {
+    // Only custom IMAP accounts store endpoints here; presets stay implicit.
+    db.exec(
+      "ALTER TABLE account ADD COLUMN servers_json TEXT NOT NULL DEFAULT '{}'",
+    );
+  }
 
   const messageColumns = db.query("PRAGMA table_info(message)").all() as Array<{
     name: string;
