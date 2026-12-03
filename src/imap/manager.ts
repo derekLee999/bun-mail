@@ -21,6 +21,7 @@ import {
   getMessageRow,
   indexMessage,
   listMailboxRows,
+  listMessagesByThread,
   recomputeThread,
   replaceMailboxes,
   updateMessageFlags,
@@ -350,7 +351,12 @@ export class AccountRuntime {
     }
     updateMessageFlags(row.id, { isUnread, isStarred });
     recomputeThread(row.thread_id);
-    this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+    this.emit({
+      type: "thread",
+      accountId: this.account.id,
+      threadId: row.thread_id,
+      origin: "flags",
+    });
   }
 
   private stopPolling(): void {
@@ -551,7 +557,93 @@ export class AccountRuntime {
       await this.reselectInbox(client);
       updateMessageFlags(row.id, flags);
       recomputeThread(row.thread_id);
-      this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+      this.emit({
+        type: "thread",
+        accountId: this.account.id,
+        threadId: row.thread_id,
+        origin: "flags",
+      });
+    });
+  }
+
+  /**
+   * Mark every message in a conversation read/unread.
+   *
+   * The list rows are threads, so "mark as unread" on a row has to reach the
+   * whole conversation rather than only its newest message.
+   */
+  setThreadFlags(threadId: number, flags: FlagPatch): Promise<void> {
+    return this.enqueue(async () => {
+      const messages = listMessagesByThread(threadId);
+      if (!messages.length) throw new Error("邮件不存在");
+      if (messages.some((message) => message.account_id !== this.account.id)) {
+        throw new Error("邮件不属于该账号");
+      }
+
+      const pending = messages.filter((message) => {
+        if (
+          flags.isUnread !== undefined &&
+          Boolean(message.is_unread) !== flags.isUnread
+        ) {
+          return true;
+        }
+        if (
+          flags.isStarred !== undefined &&
+          Boolean(message.is_starred) !== flags.isStarred
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (!pending.length) return;
+
+      const client = this.requireClient();
+      const groups = new Map<string, MessageRow[]>();
+      for (const message of pending) {
+        const group = groups.get(message.mailbox_path) ?? [];
+        group.push(message);
+        groups.set(message.mailbox_path, group);
+      }
+
+      for (const [path, rows] of groups) {
+        const lock = await client.getMailboxLock(path);
+        try {
+          for (const row of rows) {
+            if (
+              flags.isUnread !== undefined &&
+              Boolean(row.is_unread) !== flags.isUnread
+            ) {
+              if (flags.isUnread) {
+                await client.messageFlagsRemove(row.uid, ["\\Seen"], { uid: true });
+              } else {
+                await client.messageFlagsAdd(row.uid, ["\\Seen"], { uid: true });
+              }
+            }
+            if (
+              flags.isStarred !== undefined &&
+              Boolean(row.is_starred) !== flags.isStarred
+            ) {
+              if (flags.isStarred) {
+                await client.messageFlagsAdd(row.uid, ["\\Flagged"], { uid: true });
+              } else {
+                await client.messageFlagsRemove(row.uid, ["\\Flagged"], { uid: true });
+              }
+            }
+          }
+        } finally {
+          lock.release();
+        }
+      }
+
+      await this.reselectInbox(client);
+      for (const row of pending) updateMessageFlags(row.id, flags);
+      recomputeThread(threadId);
+      this.emit({
+        type: "thread",
+        accountId: this.account.id,
+        threadId,
+        origin: "flags",
+      });
     });
   }
 
@@ -576,6 +668,76 @@ export class AccountRuntime {
       deleteFromIndex(row.id);
       recomputeThread(row.thread_id);
       this.emit({ type: "thread", accountId: this.account.id, threadId: row.thread_id });
+    });
+  }
+
+  /**
+   * Delete a whole conversation from the list.
+   *
+   * Normal messages move to the account's Trash folder so the action stays
+   * reversible; drafts and messages that are already in Trash are removed
+   * permanently. `options.permanent` skips the move entirely, which is what
+   * the "彻底删除" action in the Trash folder uses. `trashed` tells the UI
+   * which toast to show when the account has no Trash folder.
+   */
+  deleteThread(
+    threadId: number,
+    options?: { permanent?: boolean },
+  ): Promise<{ trashed: boolean }> {
+    return this.enqueue(async () => {
+      const messages = listMessagesByThread(threadId);
+      if (!messages.length) throw new Error("邮件不存在");
+      if (messages.some((message) => message.account_id !== this.account.id)) {
+        throw new Error("邮件不属于该账号");
+      }
+
+      const permanently = Boolean(options?.permanent);
+      const client = this.requireClient();
+      const trash = listMailboxRows(this.account.id).find((box) => box.role === "trash");
+      const groups = new Map<string, MessageRow[]>();
+      for (const message of messages) {
+        const group = groups.get(message.mailbox_path) ?? [];
+        group.push(message);
+        groups.set(message.mailbox_path, group);
+      }
+
+      let trashed = false;
+      for (const [path, rows] of groups) {
+        const lock = await client.getMailboxLock(path);
+        try {
+          for (const row of rows) {
+            const isDraft = Boolean(row.is_draft) || row.role === "drafts";
+            if (isDraft) {
+              // A local draft row can outlive its server copy; treat a missing
+              // UID as already deleted instead of blocking the conversation.
+              const exists = await client.fetchOne(row.uid, { uid: true }, { uid: true });
+              if (exists) {
+                await client.messageDelete(row.uid, { uid: true });
+              }
+              continue;
+            }
+            const inTrash = Boolean(row.is_trash) || row.role === "trash";
+            if (!permanently && trash && !inTrash && path !== trash.path) {
+              await client.messageMove(row.uid, trash.path, { uid: true });
+              trashed = true;
+            } else {
+              await client.messageDelete(row.uid, { uid: true });
+            }
+          }
+        } finally {
+          lock.release();
+        }
+      }
+
+      await this.reselectInbox(client);
+      for (const row of messages) {
+        deleteMessageRow(row.id);
+        deleteFromIndex(row.id);
+        deleteDraftsByServerMessageId(row.id);
+      }
+      recomputeThread(threadId);
+      this.emit({ type: "thread", accountId: this.account.id, threadId });
+      return { trashed };
     });
   }
 
@@ -809,8 +971,20 @@ export class AccountManager {
     return this.requireRuntime(accountId).setFlags(messageId, flags);
   }
 
+  setThreadFlags(accountId: string, threadId: number, flags: FlagPatch): Promise<void> {
+    return this.requireRuntime(accountId).setThreadFlags(threadId, flags);
+  }
+
   deleteMessage(accountId: string, messageId: number): Promise<void> {
     return this.requireRuntime(accountId).deleteMessage(messageId);
+  }
+
+  deleteThread(
+    accountId: string,
+    threadId: number,
+    options?: { permanent?: boolean },
+  ): Promise<{ trashed: boolean }> {
+    return this.requireRuntime(accountId).deleteThread(threadId, options);
   }
 
   saveDraft(accountId: string, input: SaveServerDraftInput) {

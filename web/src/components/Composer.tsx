@@ -9,6 +9,7 @@ import {
   type DragEvent as ReactDragEvent,
 } from "react";
 import type { Account, OutgoingAttachment } from "@shared/types";
+import { senderNameFor } from "@shared/account";
 import { api } from "../api.ts";
 import {
   escapeHtml,
@@ -924,10 +925,10 @@ export default function Composer({
 
   if (!open) return null;
 
-  const fromName = selectedAccount?.displayName || selectedAccount?.email || "选择账号";
+  const fromName = selectedAccount ? senderNameFor(selectedAccount) : "选择账号";
   const fromEmail = selectedAccount?.email ?? "";
   const fromPerson = selectedAccount
-    ? { name: selectedAccount.displayName, address: selectedAccount.email }
+    ? { name: senderNameFor(selectedAccount), address: selectedAccount.email }
     : undefined;
   const savedTime = draftTime
     ? draftTime.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
@@ -1137,12 +1138,12 @@ export default function Composer({
                         }}
                       >
                         <Avatar
-                          person={{ name: account.displayName, address: account.email }}
+                          person={{ name: senderNameFor(account), address: account.email }}
                           src={account.avatar}
                           size={26}
                         />
                         <span className="composer-account-text">
-                          <strong>{account.displayName || account.email}</strong>
+                          <strong>{senderNameFor(account)}</strong>
                           <span>{account.email}</span>
                         </span>
                         {account.id === accountId && <CheckIcon size={15} />}

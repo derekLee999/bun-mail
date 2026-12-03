@@ -32,7 +32,13 @@ export interface SyncStatus {
 export interface Account {
   id: string;
   email: string;
+  /** Account label shown in the sidebar and account pickers. */
   displayName: string;
+  /**
+   * Name recipients see in the From header. An empty value falls back to
+   * `displayName`; it never changes the account label.
+   */
+  senderName: string;
   provider: ProviderId;
   color: string;
   /** Optional square avatar chosen by the user, stored as an image data URL. */
@@ -241,6 +247,8 @@ export interface CreateAccountInput {
   password: string;
   provider: ProviderId;
   displayName?: string;
+  /** Empty values fall back to the display name when sending. */
+  senderName?: string;
   /** Optional square avatar as an image data URL. */
   avatar?: string;
 }

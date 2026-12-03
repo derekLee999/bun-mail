@@ -24,6 +24,11 @@ export function initDb(path: string = DB_PATH): Database {
   if (!accountColumns.some((column) => column.name === "avatar")) {
     db.exec("ALTER TABLE account ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
   }
+  if (!accountColumns.some((column) => column.name === "sender_name")) {
+    // Accounts created before sender names existed fall back to their
+    // display name at send time, so the empty default is intentional.
+    db.exec("ALTER TABLE account ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''");
+  }
 
   const messageColumns = db.query("PRAGMA table_info(message)").all() as Array<{
     name: string;

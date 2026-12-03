@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS account (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
   display_name TEXT NOT NULL DEFAULT '',
+  sender_name TEXT NOT NULL DEFAULT '',
   provider TEXT NOT NULL,
   color TEXT NOT NULL,
   avatar TEXT NOT NULL DEFAULT '',

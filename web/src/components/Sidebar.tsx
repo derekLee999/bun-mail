@@ -1,4 +1,11 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { Account, Mailbox, MailboxRole } from "@shared/types";
 import {
@@ -12,14 +19,18 @@ import {
   InboxIcon,
   PlusIcon,
   RefreshIcon,
+  SettingsIcon,
   SendIcon,
   SpamIcon,
   TrashIcon,
 } from "./Icons.tsx";
 import { sameSelection, type Selection } from "../types.ts";
 import { mailboxDisplayName } from "../lib/format.ts";
+import {
+  resolveAccountHeaderClick,
+  type AccountClickGesture,
+} from "../lib/account-header.ts";
 import Avatar from "./Avatar.tsx";
-import TranslateIcon from "./TranslateIcon.tsx";
 import appIcon from "../assets/app-icon.png";
 import redFlag from "../assets/red-flag.png";
 
@@ -36,7 +47,7 @@ interface SidebarProps {
   onCopyAccount: (account: Account) => void;
   onChangeAvatar: (account: Account) => void;
   onChangeName: (account: Account) => void;
-  onTranslateSettings: () => void;
+  onOpenSettings: () => void;
 }
 
 const ROLE_ORDER: MailboxRole[] = [
@@ -80,6 +91,14 @@ function loadCollapsedAccounts(): Set<string> {
   }
 }
 
+function persistCollapsedAccounts(accountIds: Set<string>) {
+  try {
+    localStorage.setItem(COLLAPSED_ACCOUNTS_KEY, JSON.stringify([...accountIds]));
+  } catch {
+    // localStorage can be unavailable; collapse still works for this session
+  }
+}
+
 const STATUS_LABEL: Record<Account["status"]["state"], string> = {
   idle: "已同步",
   syncing: "同步中",
@@ -102,7 +121,7 @@ export default function Sidebar({
   onCopyAccount,
   onChangeAvatar,
   onChangeName,
-  onTranslateSettings,
+  onOpenSettings,
 }: SidebarProps) {
   const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
     loadCollapsedAccounts,
@@ -122,27 +141,53 @@ export default function Sidebar({
       const next = new Set(previous);
       if (next.has(accountId)) next.delete(accountId);
       else next.add(accountId);
-      try {
-        localStorage.setItem(COLLAPSED_ACCOUNTS_KEY, JSON.stringify([...next]));
-      } catch {
-        // localStorage can be unavailable; collapse still works for this session
-      }
+      persistCollapsedAccounts(next);
       return next;
     });
   }, []);
 
-  // WKWebView otherwise shows its own native menu on top of the account
-  // header. Suppress it only there so normal text copy elsewhere still works.
-  useEffect(() => {
-    const suppressNativeMenu = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest?.(".account-header, .sidebar, .list-pane")) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("contextmenu", suppressNativeMenu, true);
-    return () => window.removeEventListener("contextmenu", suppressNativeMenu, true);
+  const setAccountCollapsed = useCallback((accountId: string, collapsed: boolean) => {
+    setCollapsedAccounts((previous) => {
+      if (previous.has(accountId) === collapsed) return previous;
+      const next = new Set(previous);
+      if (collapsed) next.add(accountId);
+      else next.delete(accountId);
+      persistCollapsedAccounts(next);
+      return next;
+    });
   }, []);
+
+  // Collapse state at the start of the current click gesture; see
+  // resolveAccountHeaderClick for the single click / double-click rules.
+  const accountGestureRef = useRef<AccountClickGesture | null>(null);
+
+  const handleAccountHeaderClick = (
+    event: ReactMouseEvent<HTMLElement>,
+    account: Account,
+    inboxBox?: Mailbox,
+  ) => {
+    const result = resolveAccountHeaderClick(
+      accountGestureRef.current,
+      event.detail,
+      account.id,
+      !collapsedAccounts.has(account.id),
+    );
+    accountGestureRef.current = result.gesture;
+    setAccountCollapsed(account.id, result.collapse);
+
+    // Selecting an account opens its inbox directly instead of a separate
+    // "all mail for this account" view.
+    onSelect(
+      inboxBox
+        ? {
+            kind: "mailbox",
+            accountId: account.id,
+            path: inboxBox.path,
+            role: "inbox",
+          }
+        : { kind: "account", accountId: account.id },
+    );
+  };
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -216,8 +261,7 @@ export default function Sidebar({
             .reduce((sum, box) => sum + (box.unread ?? 0), 0);
 
           const isCollapsed = collapsedAccounts.has(account.id);
-          // Selecting an account opens its inbox directly instead of a
-          // separate "all mail for this account" view.
+          // Selecting the account header opens its inbox, if it has one.
           const inboxBox = boxes.find((box) => box.role === "inbox");
           const headerSelected =
             "accountId" in selection && selection.accountId === account.id;
@@ -239,18 +283,8 @@ export default function Sidebar({
             <section className="account" key={account.id}>
               <header
                 className={`account-header ${headerSelected ? "selected" : ""} state-${state}`}
-                onClick={() => {
-                  if (inboxBox) {
-                    onSelect({
-                      kind: "mailbox",
-                      accountId: account.id,
-                      path: inboxBox.path,
-                      role: "inbox",
-                    });
-                  } else {
-                    onSelect({ kind: "account", accountId: account.id });
-                  }
-                }}
+                title={isCollapsed ? "单击选中并展开" : "单击选中并展开，双击折叠"}
+                onClick={(event) => handleAccountHeaderClick(event, account, inboxBox)}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -407,12 +441,12 @@ export default function Sidebar({
         </button>
         <button
           type="button"
-          className="translate-settings-button"
-          title="翻译设置"
-          aria-label="翻译设置"
-          onClick={onTranslateSettings}
+          className="settings-button"
+          title="设置"
+          aria-label="设置"
+          onClick={onOpenSettings}
         >
-          <TranslateIcon size={16} />
+          <SettingsIcon size={16} />
         </button>
       </div>
 

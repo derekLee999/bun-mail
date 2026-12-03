@@ -6,6 +6,7 @@ export interface AccountRow {
   id: string;
   email: string;
   display_name: string;
+  sender_name: string;
   provider: string;
   color: string;
   avatar: string;
@@ -120,6 +121,7 @@ export function insertAccount(row: {
   id: string;
   email: string;
   display_name: string;
+  sender_name?: string;
   provider: string;
   color: string;
   avatar?: string;
@@ -128,13 +130,14 @@ export function insertAccount(row: {
 }): void {
   getDb()
     .query(
-      `INSERT INTO account (id, email, display_name, provider, color, avatar, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO account (id, email, display_name, sender_name, provider, color, avatar, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.id,
       row.email,
       row.display_name,
+      row.sender_name ?? "",
       row.provider,
       row.color,
       row.avatar ?? "",
@@ -145,6 +148,20 @@ export function insertAccount(row: {
 
 export function updateAccountDisplayName(id: string, displayName: string): void {
   getDb().query("UPDATE account SET display_name = ? WHERE id = ?").run(displayName, id);
+}
+
+export function updateAccountSenderName(id: string, senderName: string): void {
+  getDb().query("UPDATE account SET sender_name = ? WHERE id = ?").run(senderName, id);
+}
+
+export function updateAccountNames(
+  id: string,
+  displayName: string,
+  senderName: string,
+): void {
+  getDb()
+    .query("UPDATE account SET display_name = ?, sender_name = ? WHERE id = ?")
+    .run(displayName, senderName, id);
 }
 
 export function updateAccountAvatar(id: string, avatar: string): void {

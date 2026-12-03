@@ -15,7 +15,7 @@ import AddAccountModal from "./components/AddAccountModal.tsx";
 import Composer, { type ComposerSeed } from "./components/Composer.tsx";
 import ReauthModal from "./components/ReauthModal.tsx";
 import RenameAccountModal from "./components/RenameAccountModal.tsx";
-import TranslateSettingsModal from "./components/TranslateSettingsModal.tsx";
+import SettingsModal from "./components/SettingsModal.tsx";
 import UpdateStatus from "./components/UpdateStatus.tsx";
 import appIcon from "./assets/app-icon.png";
 import {
@@ -35,6 +35,7 @@ import {
   saveTranslateTarget,
 } from "./lib/translate/settings.ts";
 import { clearClientTranslationCache } from "./lib/translate/client.ts";
+import { useThemePreference } from "./lib/useTheme.ts";
 import type { TranslateTarget } from "@shared/translate";
 
 const PAGE_SIZE = 50;
@@ -88,6 +89,7 @@ function selectionAccountId(selection: Selection): string | null {
 }
 
 export default function App() {
+  const { themePreference, changeThemePreference } = useThemePreference();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
   const [selection, setSelection] = useState<Selection>({ kind: "unified" });
@@ -112,7 +114,7 @@ export default function App() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [translateTarget, setTranslateTarget] = useState<TranslateTarget>(loadTranslateTarget);
   const [translatedThreads, setTranslatedThreads] = useState<Set<number>>(() => new Set());
-  const [translateSettingsOpen, setTranslateSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [translationRevision, setTranslationRevision] = useState(0);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -141,6 +143,8 @@ export default function App() {
   // The Drafts folder swaps the reader actions for "write" and "delete":
   // replies, stars and translation do not apply to a draft.
   const draftMode = selection.kind === "mailbox" && selection.role === "drafts";
+  // In the Trash folder delete becomes permanent and needs a confirmation.
+  const trashMode = selection.kind === "mailbox" && selection.role === "trash";
 
   // Whether the open thread should offer translation. This runs on subjects
   // and snippets that are already loaded, not on the bodies.
@@ -320,7 +324,7 @@ export default function App() {
   }, [refreshMailboxes]);
 
   const loadThread = useCallback(
-    async (threadId: number, options?: { silent?: boolean }) => {
+    async (threadId: number, options?: { silent?: boolean; markRead?: boolean }) => {
       const requestId = ++detailReq.current;
       setDetailLoading(true);
       try {
@@ -329,7 +333,9 @@ export default function App() {
         setDetail(result);
         setBodies({});
         setBodyLoading({});
-        markThreadRead(result);
+        // A reload caused by a flag change must keep the requested unread
+        // state instead of immediately marking the thread read again.
+        if (options?.markRead !== false) markThreadRead(result);
       } catch (error) {
         if (requestId === detailReq.current && !options?.silent) {
           showToast(error instanceof Error ? error.message : String(error));
@@ -427,6 +433,43 @@ export default function App() {
     [scheduleRefresh, showToast, updateMessage],
   );
 
+  // Right-click actions on a list row operate on the whole conversation:
+  // marking one row unread has to reach every message in its thread.
+  const setThreadUnread = useCallback(
+    async (thread: ThreadSummary, unread: boolean) => {
+      const previousDetail = detail?.thread.id === thread.id ? detail : null;
+      setThreads((previous) =>
+        previous.map((item) =>
+          item.id === thread.id ? { ...item, hasUnread: unread } : item,
+        ),
+      );
+      setDetail((previous) => {
+        if (!previous || previous.thread.id !== thread.id) return previous;
+        return {
+          thread: { ...previous.thread, hasUnread: unread },
+          messages: previous.messages.map((message) => ({
+            ...message,
+            isUnread: unread,
+          })),
+        };
+      });
+      try {
+        await api.threadFlags(thread.id, { isUnread: unread });
+        showToast(unread ? "已标记为未读" : "已标记为已读");
+        scheduleRefresh();
+      } catch (error) {
+        setThreads((previous) =>
+          previous.map((item) =>
+            item.id === thread.id ? { ...item, hasUnread: thread.hasUnread } : item,
+          ),
+        );
+        if (previousDetail) setDetail(previousDetail);
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [detail, scheduleRefresh, showToast],
+  );
+
   const confirmAction = useCallback(
     (title: string, message: string, confirmLabel = "删除"): Promise<boolean> => {
       confirmRef.current?.resolve(false);
@@ -454,6 +497,77 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [confirmRequest, answerConfirm]);
+
+  const removeThread = useCallback(
+    async (thread: ThreadSummary) => {
+      const permanent = trashMode;
+      if (
+        permanent &&
+        !(await confirmAction("彻底删除邮件", "彻底删除后无法恢复。", "彻底删除"))
+      ) {
+        return;
+      }
+
+      // Remove the row immediately; the API call can take a moment while the
+      // messages are moved to the server's Trash folder.
+      setThreads((previous) => previous.filter((item) => item.id !== thread.id));
+      setTotal((previous) => Math.max(0, previous - 1));
+      previewRequested.current.delete(thread.id);
+      if (selectedRef.current === thread.id) {
+        setSelectedThreadId(null);
+        setDetail(null);
+      }
+      try {
+        const result = await api.deleteThread(thread.id, { permanent });
+        showToast(
+          permanent
+            ? "邮件已彻底删除"
+            : result.trashed
+              ? "邮件已移到「已删除」"
+              : "邮件已删除",
+        );
+        const trash = mailboxes.find(
+          (box) => box.accountId === thread.accountId && box.role === "trash",
+        );
+        if (!permanent && result.trashed && trash) {
+          // A moved message gets a new UID in Trash. Re-index that folder in
+          // the background so opening it right after deleting shows the mail.
+          syncedMailboxes.current.delete(`${thread.accountId}:${trash.path}`);
+          void api
+            .sync(thread.accountId, trash.path)
+            .then(() => {
+              void refreshMailboxes();
+              const current = selectionRef.current;
+              if (
+                current.kind === "mailbox" &&
+                current.accountId === thread.accountId &&
+                current.path === trash.path
+              ) {
+                void refreshThreads(false);
+              }
+            })
+            .catch(() => {
+              // Let the next visit to Trash retry the folder sync.
+              syncedMailboxes.current.delete(`${thread.accountId}:${trash.path}`);
+            });
+        }
+        scheduleRefresh();
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+        void refreshThreads(false);
+        void refreshMailboxes();
+      }
+    },
+    [
+      confirmAction,
+      mailboxes,
+      refreshMailboxes,
+      refreshThreads,
+      scheduleRefresh,
+      showToast,
+      trashMode,
+    ],
+  );
 
   const deleteMessage = useCallback(
     async (message: MessageDetail) => {
@@ -566,6 +680,29 @@ export default function App() {
       }
     },
     [openingDraft, showToast],
+  );
+
+  // The list's "写邮件" action must open the draft exactly like the reader
+  // header: load the conversation, pick the same draft message, then reuse
+  // writeDraft so the composer seed stays identical.
+  const writeDraftFromList = useCallback(
+    async (thread: ThreadSummary) => {
+      if (openingDraft) return;
+      try {
+        const detail = await api.thread(thread.id);
+        const draftMessage =
+          [...detail.messages].reverse().find((message) => message.isDraft) ??
+          detail.messages[detail.messages.length - 1];
+        if (!draftMessage) {
+          showToast("找不到草稿");
+          return;
+        }
+        await writeDraft(draftMessage);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [openingDraft, showToast, writeDraft],
   );
 
   const addAccount = useCallback(() => setAddOpen(true), []);
@@ -747,7 +884,11 @@ export default function App() {
         if (event.type === "thread" && event.threadId === selectedRef.current) {
           // The thread may have just been deleted or moved; a background
           // reload should not surface "会话不存在" over the action's toast.
-          void loadThread(event.threadId, { silent: true });
+          // Flag changes keep their new unread state while reloading.
+          void loadThread(event.threadId, {
+            silent: true,
+            markRead: event.origin !== "flags",
+          });
         }
       } else if (event.type === "update" && event.update) {
         // The title-bar update pill listens for this instead of polling often.
@@ -757,20 +898,30 @@ export default function App() {
     return unsubscribe;
   }, [loadThread, scheduleRefresh]);
 
-  // WKWebView's native menu would otherwise appear on top of the email
-  // selection menu; suppress it only inside the message body.
+  // WKWebView's native context menu includes "重新加载" (Reload) on empty
+  // areas, panels and modals. The app draws its own menus for mail, threads
+  // and accounts, so suppress the native one everywhere except real text
+  // controls where cut/copy/paste is expected.
   useEffect(() => {
-    const suppressEmailNativeMenu = (event: MouseEvent) => {
+    const suppressNativeMenu = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      if (target?.closest?.(".mail-html, .mail-text")) event.preventDefault();
+      if (target?.closest?.("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
     };
-    window.addEventListener("contextmenu", suppressEmailNativeMenu, true);
+    window.addEventListener("contextmenu", suppressNativeMenu, true);
     return () =>
-      window.removeEventListener("contextmenu", suppressEmailNativeMenu, true);
+      window.removeEventListener("contextmenu", suppressNativeMenu, true);
   }, []);
 
   // keyboard shortcuts
   useEffect(() => {
+    const overlayOpen =
+      addOpen ||
+      Boolean(reauthAccount) ||
+      Boolean(renameAccount) ||
+      settingsOpen ||
+      Boolean(confirmRequest);
+
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing =
@@ -784,9 +935,12 @@ export default function App() {
         setAddOpen(false);
         setReauthAccount(null);
         setRenameAccount(null);
-        setTranslateSettingsOpen(false);
+        setSettingsOpen(false);
         return;
       }
+      // A modal owns the keyboard: shortcuts must not open the composer or
+      // change the list behind it.
+      if (overlayOpen) return;
       if (typing) return;
 
       if (event.key === "/") {
@@ -803,7 +957,7 @@ export default function App() {
         return;
       }
       if (event.key === "t" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        if (composer || translateSettingsOpen || draftMode) return;
+        if (composer || settingsOpen || draftMode) return;
         if (!detail || (!translateOffered && !threadTranslated)) return;
         event.preventDefault();
         toggleTranslation();
@@ -823,7 +977,20 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [accounts, composer, detail, translateOffered, threadTranslated, translateSettingsOpen, toggleTranslation, draftMode]);
+  }, [
+    accounts,
+    composer,
+    detail,
+    translateOffered,
+    threadTranslated,
+    addOpen,
+    reauthAccount,
+    renameAccount,
+    settingsOpen,
+    confirmRequest,
+    toggleTranslation,
+    draftMode,
+  ]);
 
   const title = useMemo(
     () => selectionTitle(selection, accounts, mailboxes, query),
@@ -869,7 +1036,7 @@ export default function App() {
         onCopyAccount={(account) => void copyAccountAddress(account)}
         onChangeAvatar={(account) => void changeAccountAvatar(account)}
         onChangeName={(account) => setRenameAccount(account)}
-        onTranslateSettings={() => setTranslateSettingsOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <main className="list-pane">
@@ -934,6 +1101,12 @@ export default function App() {
           showAccount={showAccount}
           onSelect={setSelectedThreadId}
           onLoadMore={() => void refreshThreads(true)}
+          onSetUnread={(thread, unread) => void setThreadUnread(thread, unread)}
+          onDelete={(thread) => void removeThread(thread)}
+          draftMode={draftMode}
+          trashMode={trashMode}
+          writingDraft={openingDraft}
+          onWriteDraft={(thread) => void writeDraftFromList(thread)}
           emptyTitle={emptyTitle}
           emptyHint={emptyHint}
         />
@@ -986,13 +1159,16 @@ export default function App() {
         />
       )}
 
-      <TranslateSettingsModal
-        open={translateSettingsOpen}
-        target={translateTarget}
-        onChange={changeTranslateTarget}
-        onClose={() => setTranslateSettingsOpen(false)}
-        onAiChanged={handleAiChanged}
-      />
+      {settingsOpen ? (
+        <SettingsModal
+          themePreference={themePreference}
+          onThemeChange={changeThemePreference}
+          target={translateTarget}
+          onChange={changeTranslateTarget}
+          onClose={() => setSettingsOpen(false)}
+          onAiChanged={handleAiChanged}
+        />
+      ) : null}
 
       <AddAccountModal
         open={addOpen}
@@ -1040,10 +1216,10 @@ export default function App() {
         <RenameAccountModal
           account={renameAccount}
           onClose={() => setRenameAccount(null)}
-          onDone={(displayName) => {
+          onDone={() => {
             setRenameAccount(null);
             void refreshAccounts();
-            showToast(`已将名称改为「${displayName}」`);
+            showToast("账号名称已更新");
           }}
         />
       )}

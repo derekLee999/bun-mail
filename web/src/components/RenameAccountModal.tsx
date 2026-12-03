@@ -6,7 +6,7 @@ import { CloseIcon, EditIcon } from "./Icons.tsx";
 interface RenameAccountModalProps {
   account: Account;
   onClose: () => void;
-  onDone: (displayName: string) => void;
+  onDone: () => void;
 }
 
 export default function RenameAccountModal({
@@ -15,30 +15,38 @@ export default function RenameAccountModal({
   onDone,
 }: RenameAccountModalProps) {
   const [name, setName] = useState(account.displayName);
+  const [senderName, setSenderName] = useState(account.senderName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setName(account.displayName);
+    setSenderName(account.senderName);
     setError(null);
     setBusy(false);
-  }, [account.id, account.displayName]);
+  }, [account.id, account.displayName, account.senderName]);
+
+  const trimmedName = name.trim();
+  const trimmedSenderName = senderName.trim();
+  const effectiveSenderName = trimmedSenderName || trimmedName;
 
   const submit = async () => {
-    const displayName = name.trim();
-    if (!displayName) {
-      setError("名称不能为空");
+    if (!trimmedName) {
+      setError("显示名称不能为空");
       return;
     }
-    if (displayName === account.displayName) {
+    if (trimmedName === account.displayName && trimmedSenderName === account.senderName) {
       onClose();
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      await api.setAccountDisplayName(account.id, displayName);
-      onDone(displayName);
+      await api.setAccountNames(account.id, {
+        displayName: trimmedName,
+        senderName: trimmedSenderName,
+      });
+      onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -68,29 +76,50 @@ export default function RenameAccountModal({
 
         <p className="reauth-account">{account.email}</p>
 
-        <label className="field">
-          <span>显示名称</span>
-          <input
-            type="text"
-            autoFocus
-            maxLength={60}
-            placeholder="例如：工作邮箱"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") void submit();
-            }}
-          />
-        </label>
+        <div className="name-fields">
+          <div className="field-row">
+            <label className="field">
+              <span>显示名称</span>
+              <input
+                type="text"
+                autoFocus
+                maxLength={60}
+                placeholder="例如：工作邮箱"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void submit();
+                }}
+              />
+            </label>
 
-        <p className="field-hint">
-          显示在左侧账号列表和写邮件窗口；收件人看到的发件人名称也会随之更新。
-        </p>
+            <label className="field">
+              <span>发件人名称</span>
+              <input
+                type="text"
+                maxLength={60}
+                placeholder={trimmedName || "默认使用显示名称"}
+                value={senderName}
+                onChange={(event) => setSenderName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void submit();
+                }}
+              />
+            </label>
+          </div>
+
+          <p className="field-hint">
+            显示名称用于账号列表和写信窗口；发件人名称只作为收件人看到的发件人。
+            {trimmedSenderName
+              ? "留空保存则跟随显示名称。"
+              : `留空时使用显示名称「${effectiveSenderName || "显示名称"}」。`}
+          </p>
+        </div>
 
         {error && <div className="form-error">{error}</div>}
 
         <footer className="modal-footer">
-          <span className="privacy-note">只改显示名称，邮箱地址不受影响。</span>
+          <span className="privacy-note"></span>
           <div className="modal-buttons">
             <button type="button" className="secondary" onClick={onClose} disabled={busy}>
               取消

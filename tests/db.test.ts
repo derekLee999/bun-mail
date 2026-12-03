@@ -308,6 +308,45 @@ describe("account name", () => {
     repo.updateAccountDisplayName(id, "工作邮箱");
     expect(repo.getAccountRow(id)?.display_name).toBe("工作邮箱");
   });
+
+  test("stores a sender name", () => {
+    const id = crypto.randomUUID();
+    repo.insertAccount({
+      id,
+      email: "sender@example.com",
+      display_name: "工作邮箱",
+      sender_name: "张三",
+      provider: "gmail",
+      color: "#2f5fd0",
+      sort_order: 10,
+      created_at: new Date().toISOString(),
+    });
+
+    expect(repo.getAccountRow(id)?.sender_name).toBe("张三");
+  });
+
+  test("updates the display and sender names together", () => {
+    const id = crypto.randomUUID();
+    repo.insertAccount({
+      id,
+      email: "names@example.com",
+      display_name: "旧名称",
+      sender_name: "",
+      provider: "qq",
+      color: "#12b7f5",
+      sort_order: 11,
+      created_at: new Date().toISOString(),
+    });
+
+    repo.updateAccountNames(id, "公司邮箱", "李四");
+    const row = repo.getAccountRow(id);
+    expect(row?.display_name).toBe("公司邮箱");
+    expect(row?.sender_name).toBe("李四");
+
+    // An empty sender name means "follow the display name".
+    repo.updateAccountSenderName(id, "");
+    expect(repo.getAccountRow(id)?.sender_name).toBe("");
+  });
 });
 
 describe("account avatar", () => {

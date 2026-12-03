@@ -28,6 +28,7 @@ export default function AddAccountModal({ open, onClose, onAdded }: AddAccountMo
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [senderName, setSenderName] = useState("");
   const [avatar, setAvatar] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -94,12 +95,14 @@ export default function AddAccountModal({ open, onClose, onAdded }: AddAccountMo
         password,
         provider,
         displayName: displayName.trim() || undefined,
+        senderName: senderName.trim() || undefined,
         avatar: avatar || undefined,
       });
       onAdded(account);
       setEmail("");
       setPassword("");
       setDisplayName("");
+      setSenderName("");
       setAvatar("");
       onClose();
     } catch (err) {
@@ -203,17 +206,38 @@ export default function AddAccountModal({ open, onClose, onAdded }: AddAccountMo
               </span>
             </div>
 
-            <label className="field">
-              <span>
-                显示名称 <em className="field-optional">可选</em>
-              </span>
-              <input
-                type="text"
-                placeholder="例如：工作邮箱"
-                value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
-              />
-            </label>
+            <div className="name-fields">
+              <div className="field-row">
+                <label className="field">
+                  <span>
+                    显示名称 <em className="field-optional">可选</em>
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    placeholder="例如：工作邮箱"
+                    value={displayName}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>
+                    发件人名称 <em className="field-optional">可选</em>
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    placeholder="默认同显示名称"
+                    value={senderName}
+                    onChange={(event) => setSenderName(event.target.value)}
+                  />
+                </label>
+              </div>
+              <p className="field-hint">
+                发件人名称只在写邮件时显示给收件人；留空则使用显示名称。
+              </p>
+            </div>
 
             <div className="avatar-field">
               <span className="field-label">

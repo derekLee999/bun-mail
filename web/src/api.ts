@@ -68,10 +68,10 @@ export const api = {
   deleteAccount: (id: string) =>
     request<{ ok: true }>(`/api/accounts/${id}`, { method: "DELETE" }),
 
-  setAccountDisplayName: (id: string, displayName: string) =>
+  setAccountNames: (id: string, input: { displayName: string; senderName: string }) =>
     request<Account>(`/api/accounts/${id}/name`, {
       method: "POST",
-      body: JSON.stringify({ displayName }),
+      body: JSON.stringify(input),
     }),
 
   setAccountAvatar: (id: string, avatar: string) =>
@@ -106,6 +106,18 @@ export const api = {
     ),
 
   thread: (id: number) => request<ThreadDetail>(`/api/threads/${id}`),
+
+  threadFlags: (threadId: number, patch: { isUnread?: boolean; isStarred?: boolean }) =>
+    request<{ ok: true }>(`/api/threads/${threadId}/flags`, {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+
+  deleteThread: (threadId: number, options?: { permanent?: boolean }) =>
+    request<{ ok: true; trashed: boolean }>(`/api/threads/${threadId}/delete`, {
+      method: "POST",
+      body: JSON.stringify({ permanent: Boolean(options?.permanent) }),
+    }),
 
   previews: (threadIds: number[]) =>
     request<{ updates: Record<string, string> }>("/api/previews", {
@@ -211,6 +223,8 @@ export interface ServerEvent {
   type: string;
   accountId?: string;
   threadId?: number;
+  /** A thread event caused by a flag change should not auto-mark it read. */
+  origin?: "flags";
   added?: number;
   status?: Account["status"];
   update?: UpdateSnapshot;

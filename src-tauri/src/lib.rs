@@ -112,18 +112,36 @@ fn app_bundle_path() -> Option<PathBuf> {
     Some(bundle.to_path_buf())
 }
 
-/// Default macOS menu plus "检查更新…" right below "About Bun Mail".
-/// Building on `Menu::default` keeps Services/Hide/Quit and the Edit menu
-/// (copy & paste shortcuts) exactly as macOS expects them.
+/// Marks the "restart the app" item inserted below "检查更新…".
+const RESTART_MENU_ID: &str = "restart-app";
+
+/// Default macOS menu plus "检查更新…" and "重新启动" right below
+/// "About Bun Mail". Building on `Menu::default` keeps Services/Hide/Quit and
+/// the Edit menu (copy & paste shortcuts) exactly as macOS expects them.
 fn install_app_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let menu = Menu::default(app)?;
     let check_updates = MenuItemBuilder::with_id("check-for-updates", "检查更新…").build(app)?;
+    let restart = MenuItemBuilder::with_id(RESTART_MENU_ID, "重新启动").build(app)?;
     let items = menu.items()?;
     if let Some(app_menu) = items.first().and_then(|item| item.as_submenu()) {
         app_menu.insert(&check_updates, 1)?;
+        app_menu.insert(&restart, 2)?;
     }
     app.set_menu(menu)?;
     Ok(())
+}
+
+/// Stops the Bun sidecar so the port is free for the next instance before this
+/// process goes away.
+fn stop_sidecar(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<Sidecar>() {
+        if let Ok(mut guard) = state.0.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
 }
 
 fn spawn_server(version: &str, bundle: Option<&Path>) -> std::io::Result<Child> {
@@ -220,14 +238,7 @@ fn spawn_server(version: &str, bundle: Option<&Path>) -> std::io::Result<Child> 
 fn restart_to_update(app: tauri::AppHandle) -> Result<(), String> {
     let bundle = app_bundle_path().ok_or_else(|| "当前不是 .app 包，无法自动重启".to_string())?;
 
-    if let Some(state) = app.try_state::<Sidecar>() {
-        if let Ok(mut guard) = state.0.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
+    stop_sidecar(&app);
 
     Command::new("/usr/bin/open")
         .arg("-n")
@@ -237,6 +248,46 @@ fn restart_to_update(app: tauri::AppHandle) -> Result<(), String> {
 
     app.exit(0);
     Ok(())
+}
+
+/// Applies the appearance chosen in Settings to the native shell, so window
+/// vibrancy, the menu bar and the traffic lights follow the page. `None`
+/// restores the system appearance.
+#[tauri::command]
+fn set_app_theme(app: tauri::AppHandle, theme: Option<String>) {
+    let theme = match theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    app.set_theme(theme);
+}
+
+/// Full quit followed by a fresh launch. The sidecar is stopped first so the
+/// new instance can bind the port, then the bundle is reopened through
+/// LaunchServices without `-g`, which also brings the new window to the front.
+fn restart_app(app: &tauri::AppHandle) {
+    stop_sidecar(app);
+
+    // `tauri dev` runs from a plain binary instead of an .app bundle.
+    let Some(bundle) = app_bundle_path() else {
+        app.restart();
+    };
+
+    match Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(&bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => app.exit(0),
+        Err(error) => {
+            eprintln!("failed to relaunch Bun Mail: {error}");
+            app.restart();
+        }
+    }
 }
 
 pub fn run() {
@@ -269,7 +320,8 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == "check-for-updates" {
+            let id = event.id().as_ref();
+            if id == "check-for-updates" {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
@@ -278,9 +330,15 @@ pub fn run() {
                     let _ = window
                         .eval("window.dispatchEvent(new CustomEvent('bunmail:check-updates'));");
                 }
+            } else if id == RESTART_MENU_ID {
+                restart_app(app);
             }
         })
-        .invoke_handler(tauri::generate_handler![pick_image, restart_to_update])
+        .invoke_handler(tauri::generate_handler![
+            pick_image,
+            restart_to_update,
+            set_app_theme
+        ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| match event {

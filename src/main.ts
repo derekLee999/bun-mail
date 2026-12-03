@@ -60,7 +60,7 @@ import {
   saveMessageBody,
   setMessageShowImages,
   updateAccountAvatar,
-  updateAccountDisplayName,
+  updateAccountNames,
   updateDraftMessageSummary,
   updateDraftServerLink,
   type AccountRow,
@@ -78,6 +78,7 @@ import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from ".
 import { ByteLruCache } from "./util/lru-cache.ts";
 import { closeDb, initDb } from "./db/index.ts";
 import { isTranslateTarget, type AiConfigInput } from "../shared/translate.ts";
+import { senderNameFor as resolveSenderName } from "../shared/account.ts";
 import {
   AiConfigError,
   clearAi,
@@ -140,6 +141,15 @@ function fail(message: string, status = 400, extra: Record<string, string> = {})
   return json({ error: message }, status, extra);
 }
 
+/** The From name recipients will see; an unset sender name follows the label. */
+function senderNameFor(row: AccountRow): string {
+  return resolveSenderName({
+    displayName: row.display_name,
+    senderName: row.sender_name,
+    email: row.email,
+  });
+}
+
 export interface ServerHandle {
   server: ReturnType<typeof Bun.serve>;
   broadcast: (event: Record<string, unknown>) => void;
@@ -166,6 +176,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       id: row.id,
       email: row.email,
       displayName: row.display_name || row.email.split("@")[0],
+      senderName: row.sender_name || "",
       provider: row.provider as ProviderId,
       color: row.color,
       avatar: row.avatar || undefined,
@@ -346,13 +357,23 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           return fail("头像格式无效，请重新选择图片", 400, cors);
         }
 
+        const displayName = (body.displayName ?? "").trim() || email.split("@")[0];
+        const senderName = typeof body.senderName === "string" ? body.senderName.trim() : "";
+        if (displayName.length > 60) {
+          return fail("显示名称不能超过 60 个字符", 400, cors);
+        }
+        if (senderName.length > 60) {
+          return fail("发件人名称不能超过 60 个字符", 400, cors);
+        }
+
         await testImapConnection({ email, password, provider });
 
         const id = crypto.randomUUID();
         const row: AccountRow = {
           id,
           email,
-          display_name: (body.displayName ?? "").trim() || email.split("@")[0],
+          display_name: displayName,
+          sender_name: senderName,
           provider,
           color: avatarColor(email),
           avatar,
@@ -364,6 +385,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           id: row.id,
           email: row.email,
           display_name: row.display_name,
+          sender_name: row.sender_name,
           provider: row.provider,
           color: row.color,
           avatar: row.avatar,
@@ -426,12 +448,28 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const id = nameMatch[1];
         const row = getAccountRow(id);
         if (!row) return fail("账号不存在", 404, cors);
-        const body = (await request.json()) as { displayName?: string };
+        const body = (await request.json()) as {
+          displayName?: string;
+          senderName?: unknown;
+        };
         const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
-        if (!displayName) return fail("名称不能为空", 400, cors);
-        if (displayName.length > 60) return fail("名称不能超过 60 个字符", 400, cors);
-        updateAccountDisplayName(id, displayName);
-        return json(accountView({ ...row, display_name: displayName }), 200, cors);
+        if (!displayName) return fail("显示名称不能为空", 400, cors);
+        if (displayName.length > 60) return fail("显示名称不能超过 60 个字符", 400, cors);
+        // An omitted senderName keeps the current value; an explicit empty
+        // string clears it so the display name is used again.
+        let senderName = row.sender_name;
+        if (typeof body.senderName === "string") {
+          senderName = body.senderName.trim();
+          if (senderName.length > 60) {
+            return fail("发件人名称不能超过 60 个字符", 400, cors);
+          }
+        }
+        updateAccountNames(id, displayName, senderName);
+        return json(
+          accountView({ ...row, display_name: displayName, sender_name: senderName }),
+          200,
+          cors,
+        );
       }
 
       const avatarMatch = pathname.match(/^\/api\/accounts\/([^/]+)\/avatar$/);
@@ -513,6 +551,32 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const messages = listMessagesByThread(threadId).map(messageView);
         const detail: ThreadDetail = { thread: threadView(thread), messages };
         return json(detail, 200, cors);
+      }
+
+      // The list rows are conversations; both actions apply to every message
+      // so a right-click on a thread behaves like the whole thread was chosen.
+      const threadFlagsMatch = pathname.match(/^\/api\/threads\/(\d+)\/flags$/);
+      if (threadFlagsMatch && method === "POST") {
+        const threadId = Number(threadFlagsMatch[1]);
+        const thread = getThreadRow(threadId);
+        if (!thread) return fail("会话不存在", 404, cors);
+        const patch = (await request.json()) as FlagPatch;
+        await manager.setThreadFlags(thread.account_id, threadId, patch);
+        return json({ ok: true }, 200, cors);
+      }
+
+      const threadDeleteMatch = pathname.match(/^\/api\/threads\/(\d+)\/delete$/);
+      if (threadDeleteMatch && method === "POST") {
+        const threadId = Number(threadDeleteMatch[1]);
+        const thread = getThreadRow(threadId);
+        if (!thread) return fail("会话不存在", 404, cors);
+        const body = (await request.json().catch(() => ({}))) as {
+          permanent?: boolean;
+        };
+        const result = await manager.deleteThread(thread.account_id, threadId, {
+          permanent: body.permanent === true,
+        });
+        return json({ ok: true, ...result }, 200, cors);
       }
 
       // --------------------------------------------------------- open browser
@@ -1010,7 +1074,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         }
 
         const from = {
-          name: account.display_name || account.email,
+          name: senderNameFor(account),
           address: account.email,
         };
         try {
@@ -1120,7 +1184,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         try {
           built = buildMessage({
             from: {
-              name: account.display_name || account.email.split("@")[0],
+              name: senderNameFor(account),
               address: account.email,
             },
             to: to.valid,
@@ -1672,7 +1736,7 @@ async function syncPendingDrafts(manager: AccountManager, delay = 4_000): Promis
       const messageId = row.message_id ?? makeDraftMessageId(account.email);
       const attachments = storedAttachments(row.attachments_json);
       const built = buildMessage({
-        from: { name: account.display_name || account.email, address: account.email },
+        from: { name: senderNameFor(account), address: account.email },
         to: safeStringArray(row.to_json),
         cc: safeStringArray(row.cc_json),
         bcc: safeStringArray(row.bcc_json),
@@ -1691,7 +1755,7 @@ async function syncPendingDrafts(manager: AccountManager, delay = 4_000): Promis
         subject: built.subject,
         text: row.body,
         html: row.html,
-        from: { name: account.display_name || account.email, address: account.email },
+        from: { name: senderNameFor(account), address: account.email },
         to: safeStringArray(row.to_json),
         cc: safeStringArray(row.cc_json),
         inReplyTo: row.in_reply_to,
