@@ -321,6 +321,18 @@ export interface MicrosoftOAuthConfig {
   clientId: string;
 }
 
+/** Launch-at-login preference, mirrored from the macOS LaunchAgent on disk. */
+export interface AutostartStatus {
+  /** Whether a login item currently exists for Bun Mail. */
+  enabled: boolean;
+  /** Whether this install can register one (packaged macOS app). */
+  supported: boolean;
+  /** Bundle path the login item will open, null when unsupported. */
+  bundlePath: string | null;
+  /** Why the setting is unavailable; null when supported. */
+  reason: string | null;
+}
+
 export interface ThreadQuery {
   accountId?: string;
   mailboxPath?: string;

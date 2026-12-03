@@ -89,6 +89,11 @@ import {
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
 import { UpdateManager } from "./update/manager.ts";
 import {
+  AutostartError,
+  getAutostartStatus,
+  setAutostartEnabled,
+} from "./autostart.ts";
+import {
   isCustomProvider,
   isOAuthProvider,
   normalizeCustomServers,
@@ -183,6 +188,12 @@ export interface ServerHandle {
 
 export function startServer(manager: AccountManager, updates: UpdateManager): ServerHandle {
   const clients = new Set<SseClient>();
+
+  // The Tauri shell passes the installed bundle path: the login item opens
+  // exactly that copy. Dev servers and plain-browser previews have no bundle
+  // and therefore report the setting as unsupported instead of writing a
+  // login item that points at a build directory.
+  const autostartOptions = { appBundlePath: APP_BUNDLE_PATH };
 
   function broadcast(event: Record<string, unknown>) {
     const payload = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
@@ -382,6 +393,26 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
       if (pathname === "/api/update/dismiss" && method === "POST") {
         return json(updates.dismiss(), 200, cors);
+      }
+
+      // ----------------------------------------------------------- settings
+      if (pathname === "/api/settings/autostart" && method === "GET") {
+        return json(getAutostartStatus(autostartOptions), 200, cors);
+      }
+
+      if (pathname === "/api/settings/autostart" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          enabled?: unknown;
+        } | null;
+        if (typeof body?.enabled !== "boolean") {
+          return fail("enabled 必须是布尔值", 400, cors);
+        }
+        try {
+          return json(setAutostartEnabled(body.enabled, autostartOptions), 200, cors);
+        } catch (error) {
+          if (error instanceof AutostartError) return fail(error.message, 400, cors);
+          throw error;
+        }
       }
 
       if (!pathname.startsWith("/api/")) {

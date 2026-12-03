@@ -1,5 +1,6 @@
 import type {
   Account,
+  AutostartStatus,
   CreateAccountInput,
   Draft,
   DraftContent,
@@ -99,6 +100,14 @@ export const api = {
     }),
 
   microsoftOAuth: () => request<MicrosoftOAuthConfig>("/api/oauth/microsoft"),
+
+  autostart: () => request<AutostartStatus>("/api/settings/autostart"),
+
+  setAutostart: (enabled: boolean) =>
+    request<AutostartStatus>("/api/settings/autostart", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
 
   setMicrosoftOAuth: (clientId: string) =>
     request<MicrosoftOAuthConfig>("/api/oauth/microsoft", {

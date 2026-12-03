@@ -5105,6 +5105,87 @@ html[data-theme="dark"] .settings-card {
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
 }
 
+/* Second preference row under the appearance slider: same surface, with the
+   explanation on the left and a native-looking toggle on the right. */
+.settings-card + .settings-card {
+  margin-top: 10px;
+}
+
+.settings-card-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.settings-card-hint {
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.settings-switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.16);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.1),
+    0 1px 0 rgba(255, 255, 255, 0.65);
+  transition: background 0.18s ease;
+}
+
+.settings-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.26),
+    0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  transition: transform 0.2s cubic-bezier(0.3, 0.9, 0.3, 1);
+}
+
+.settings-switch[aria-checked="true"] {
+  background: linear-gradient(180deg, #4f8cff 0%, #2f6ff0 100%);
+  box-shadow:
+    inset 0 1px 2px rgba(18, 58, 150, 0.22),
+    0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.settings-switch[aria-checked="true"] .settings-switch-thumb {
+  transform: translateX(16px);
+}
+
+.settings-switch:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+
+html[data-theme="dark"] .settings-switch {
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.4),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+html[data-theme="dark"] .settings-switch[aria-checked="true"] {
+  background: linear-gradient(180deg, #6ba1ff 0%, #3f76e8 100%);
+}
+
+html[data-theme="dark"] .settings-switch-thumb {
+  background: #f5f5f7;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.5),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
 /* Three mutually exclusive options as one sliding track: the thumb glides to
    the chosen theme instead of stacking three switches vertically. */
 .theme-slider {
@@ -5613,4 +5694,57 @@ html[data-theme="dark"] .primary.danger {
 
 .primary.danger:hover:not(:disabled) {
   filter: brightness(1.06);
+}
+
+/* ==========================================================================
+   Fixed light-mode backdrop
+   ========================================================================== */
+
+/*
+ * The native window is transparent and the shell applies a liquid-glass
+ * material behind it, so the panes' backdrop blur used to sample whatever
+ * app/window happened to sit behind Bun Mail. Light mode now paints its own
+ * opaque, sky-tinted backdrop: the panes keep their translucency, but the
+ * colour behind them is fixed. Dark mode intentionally keeps the native
+ * glass material.
+ */
+html[data-theme="light"],
+html[data-theme="light"] body {
+  background: #d3ddec;
+}
+
+/* The fixed backdrop is a touch more saturated than the glass default, so the
+   light pane tints are nudged slightly to keep the same frosted contrast. */
+html[data-theme="light"] .sidebar {
+  background: rgba(237, 237, 242, 0.58);
+}
+
+html[data-theme="light"] .reader {
+  background: rgba(252, 252, 253, 0.72);
+}
+
+html[data-theme="light"] .app {
+  background:
+    radial-gradient(
+      72% 58% at -10% 110%,
+      rgba(126, 178, 228, 0.42) 0%,
+      rgba(126, 178, 228, 0) 62%
+    ),
+    radial-gradient(
+      105% 80% at 0% -16%,
+      rgba(236, 249, 255, 0.44) 0%,
+      rgba(236, 249, 255, 0) 55%
+    ),
+    radial-gradient(
+      80% 70% at 102% 0%,
+      rgba(243, 242, 249, 0.3) 0%,
+      rgba(243, 242, 249, 0) 58%
+    ),
+    linear-gradient(
+      176deg,
+      #d3e8f5 0%,
+      #cfe1f0 32%,
+      #c7dcee 70%,
+      #bfd5e9 100%
+    );
 }

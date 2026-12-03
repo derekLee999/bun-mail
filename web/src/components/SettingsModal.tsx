@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import type { MicrosoftOAuthConfig } from "@shared/types";
+import type { AutostartStatus, MicrosoftOAuthConfig } from "@shared/types";
 import {
   AI_PROTOCOLS,
   TRANSLATE_TARGETS,
@@ -71,6 +71,9 @@ export default function SettingsModal({
   const [oauthSaving, setOauthSaving] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [oauthSaved, setOauthSaved] = useState(false);
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [autostartSaving, setAutostartSaving] = useState(false);
+  const [autostartError, setAutostartError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,6 +112,19 @@ export default function SettingsModal({
         );
       });
 
+    void api
+      .autostart()
+      .then((status) => {
+        if (cancelled) return;
+        setAutostart(status);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setAutostartError(
+          `读取开机自启状态失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+
     return () => {
       cancelled = true;
     };
@@ -128,6 +144,19 @@ export default function SettingsModal({
       setOauthError(error instanceof Error ? error.message : String(error));
     } finally {
       setOauthSaving(false);
+    }
+  };
+
+  const toggleAutostart = async () => {
+    if (!autostart || autostartSaving) return;
+    setAutostartSaving(true);
+    setAutostartError(null);
+    try {
+      setAutostart(await api.setAutostart(!autostart.enabled));
+    } catch (error) {
+      setAutostartError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAutostartSaving(false);
     }
   };
 
@@ -282,6 +311,36 @@ export default function SettingsModal({
                     })}
                   </div>
                 </div>
+
+                <div className="settings-card autostart-setting">
+                  <div className="settings-card-copy">
+                    <span className="settings-card-label">开机自启</span>
+                    <span className="settings-card-hint">
+                      {autostart && !autostart.supported
+                        ? (autostart.reason ?? "当前环境不支持开机自启")
+                        : "登录 macOS 后自动打开 Bun Mail"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autostart?.enabled ?? false}
+                    aria-label="开机自启"
+                    className="settings-switch"
+                    disabled={
+                      autostartSaving ||
+                      !autostart ||
+                      (!autostart.supported && !autostart.enabled)
+                    }
+                    onClick={() => void toggleAutostart()}
+                  >
+                    <span className="settings-switch-thumb" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {autostartError ? (
+                  <div className="form-error">{autostartError}</div>
+                ) : null}
               </section>
             ) : section === "accounts" ? (
               <section aria-label="账户登录">
