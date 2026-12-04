@@ -27,3 +27,37 @@ export function tauriInvoke(): TauriInvoke | null {
     .__TAURI_INTERNALS__;
   return typeof internals?.invoke === "function" ? internals.invoke.bind(internals) : null;
 }
+
+export interface ShellVisibility {
+  visible: boolean;
+  minimized: boolean;
+}
+
+/**
+ * Native truth about the shell window. The hidden-window memory reclaimer
+ * lives in the Rust shell because a hidden page cannot run its own timers, so
+ * the web layer also asks the shell instead of trusting `document.hidden`
+ * alone. Returns null in a plain browser (Vite development).
+ */
+export async function shellVisibility(): Promise<ShellVisibility | null> {
+  const invoke = tauriInvoke();
+  if (!invoke) return null;
+  try {
+    return (await invoke("shell_visibility")) as ShellVisibility;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tells the shell whether a reload would discard unsaved state (open composer
+ * or modal). The shell skips its idle webview reload while this is set.
+ */
+export function setReloadGuard(busy: boolean): void {
+  const invoke = tauriInvoke();
+  if (!invoke) return;
+  void Promise.resolve(invoke("set_reload_guard", { busy })).catch(() => {
+    // The guard is best effort; the idle reload also waits for a day-long idle
+    // window, so a failed call must not break the page.
+  });
+}

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type {
   Account,
   Mailbox,
@@ -7,15 +14,18 @@ import type {
   ThreadDetail,
   ThreadSummary,
 } from "@shared/types";
-import { api, subscribeEvents } from "./api.ts";
+import { api, reportAppVisibility, subscribeEvents } from "./api.ts";
 import Sidebar from "./components/Sidebar.tsx";
 import ThreadList from "./components/ThreadList.tsx";
 import Reader from "./components/Reader.tsx";
+import ListResizer from "./components/ListResizer.tsx";
 import AddAccountModal from "./components/AddAccountModal.tsx";
 import Composer, { type ComposerSeed } from "./components/Composer.tsx";
 import ReauthModal from "./components/ReauthModal.tsx";
 import RenameAccountModal from "./components/RenameAccountModal.tsx";
 import SettingsModal from "./components/SettingsModal.tsx";
+import ExportAccountsModal from "./components/ExportAccountsModal.tsx";
+import ImportAccountsModal from "./components/ImportAccountsModal.tsx";
 import UpdateStatus from "./components/UpdateStatus.tsx";
 import appIcon from "./assets/app-icon.png";
 import {
@@ -24,10 +34,19 @@ import {
   CloseIcon,
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
+import {
+  clearListWidth,
+  clampListWidth,
+  defaultListWidth,
+  listWidthBounds,
+  loadListWidth,
+  saveListWidth,
+} from "./lib/list-layout.ts";
 import { fullDate, mailboxDisplayName, personLabel } from "./lib/format.ts";
 import { copyText } from "./lib/clipboard.ts";
 import { fileToAvatarDataUrl } from "./lib/avatar.ts";
 import { pickImageFile } from "./lib/picker.ts";
+import { pickAccountsFile, type PickedAccountsFile } from "./lib/accounts-file.ts";
 import { escapeHtml } from "./lib/compose.ts";
 import { threadNeedsTranslation } from "./lib/translate/language.ts";
 import {
@@ -36,10 +55,29 @@ import {
 } from "./lib/translate/settings.ts";
 import { clearClientTranslationCache } from "./lib/translate/client.ts";
 import { useThemePreference } from "./lib/useTheme.ts";
+import { shellVisibility, setReloadGuard } from "./lib/native.ts";
+import {
+  EMPTY_SCROLL,
+  loadSnapshot,
+  saveSnapshot,
+  scrollSlotFor,
+  type ScrollPositions,
+  type UiSnapshot,
+} from "./lib/session.ts";
 import type { TranslateTarget } from "@shared/translate";
+import type { AccountImportResult } from "@shared/bmail";
 
 const PAGE_SIZE = 50;
 const UNREAD_ONLY_KEY = "bunmail.unreadOnly";
+
+/**
+ * UI state left behind by the previous renderer. The Rust shell reloads a
+ * hidden webview after a long absence to give WebKit's memory back; the
+ * snapshot lets the fresh page reopen the same mailbox, conversation and
+ * reading position. A relaunch starts with an empty sessionStorage and
+ * therefore keeps the default inbox.
+ */
+const bootSession = loadSnapshot();
 
 interface ConfirmRequest {
   title: string;
@@ -92,12 +130,16 @@ export default function App() {
   const { themePreference, changeThemePreference } = useThemePreference();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
-  const [selection, setSelection] = useState<Selection>({ kind: "unified" });
+  const [selection, setSelection] = useState<Selection>(
+    () => bootSession?.selection ?? { kind: "unified" },
+  );
   const [query, setQuery] = useState("");
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [threadsLoading, setThreadsLoading] = useState(false);
-  const [selectedThreadId, setSelectedThreadId] = useState<number | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<number | null>(
+    () => bootSession?.threadId ?? null,
+  );
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [bodies, setBodies] = useState<Record<number, MessageBody>>({});
@@ -115,9 +157,20 @@ export default function App() {
   const [translateTarget, setTranslateTarget] = useState<TranslateTarget>(loadTranslateTarget);
   const [translatedThreads, setTranslatedThreads] = useState<Set<number>>(() => new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<PickedAccountsFile | null>(null);
   const [translationRevision, setTranslationRevision] = useState(0);
+  // The reader divider remembers a user-picked width; `null` means the CSS
+  // default for the current window size.
+  const [storedListWidth, setStoredListWidth] = useState<number | null>(loadListWidth);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  // `ready` is false until the shell reports its window as visible. A renderer
+  // that was reloaded while the window was hidden boots behind the scenes and
+  // defers all fetching until the user is actually looking at it.
+  const [ready, setReady] = useState(false);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const listPaneRef = useRef<HTMLElement | null>(null);
   const selectionRef = useRef(selection);
   const queryRef = useRef(query);
   const unreadRef = useRef(unreadOnly);
@@ -129,6 +182,13 @@ export default function App() {
   const detailReq = useRef(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmRef = useRef<ConfirmRequest | null>(null);
+  const readyRef = useRef(false);
+  const scrollRef = useRef<ScrollPositions>({
+    ...(bootSession?.scroll ?? EMPTY_SCROLL),
+  });
+  const restoredScrollRef = useRef({ sidebar: false, list: false, reader: false });
+  const listInitializedRef = useRef(false);
+  const sessionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   selectionRef.current = selection;
   queryRef.current = query;
@@ -192,6 +252,14 @@ export default function App() {
     const timer = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  // The list/reader proportions follow the responsive breakpoints; re-clamp a
+  // remembered width when the window crosses one.
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const refreshAccounts = useCallback(async (): Promise<boolean> => {
     try {
@@ -707,6 +775,48 @@ export default function App() {
 
   const addAccount = useCallback(() => setAddOpen(true), []);
 
+  const openExportAccounts = useCallback(() => {
+    if (!accounts.length) {
+      showToast("还没有可导出的账号");
+      return;
+    }
+    setExportOpen(true);
+  }, [accounts.length, showToast]);
+
+  const beginImportAccounts = useCallback(async () => {
+    try {
+      const file = await pickAccountsFile();
+      if (file) setImportFile(file);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  }, [showToast]);
+
+  const handleAccountsImported = useCallback(
+    (result: AccountImportResult) => {
+      if (result.added > 0) {
+        showToast(`已导入 ${result.added} 个账号`);
+      }
+      void refreshAccounts();
+      void refreshMailboxes();
+      void refreshThreads(false);
+    },
+    [refreshAccounts, refreshMailboxes, refreshThreads, showToast],
+  );
+
+  // The native Bun Mail menu dispatches CustomEvents; the menu itself has no
+  // account data, so the web layer decides whether an export is possible.
+  useEffect(() => {
+    const onExport = () => openExportAccounts();
+    const onImport = () => void beginImportAccounts();
+    window.addEventListener("bunmail:export-accounts", onExport);
+    window.addEventListener("bunmail:import-accounts", onImport);
+    return () => {
+      window.removeEventListener("bunmail:export-accounts", onExport);
+      window.removeEventListener("bunmail:import-accounts", onImport);
+    };
+  }, [openExportAccounts, beginImportAccounts]);
+
   const compose = useCallback(() => {
     setComposer({
       accountId: selectionAccountId(selectionRef.current) ?? accounts[0]?.id ?? null,
@@ -793,19 +903,106 @@ export default function App() {
     [confirmAction, refreshAccounts, refreshMailboxes, showToast],
   );
 
+  // The shell reloads a hidden webview after a long absence to release the
+  // WebKit process's memory. A page that boots while the window is still
+  // hidden must not fetch, poll or render the mailbox: it waits (polling the
+  // native window state, which resumes even when WebKit suspends the page)
+  // until the user can actually see it.
+  useEffect(() => {
+    let cancelled = false;
+    let resolved = false;
+    let lastReported: boolean | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const report = (visible: boolean) => {
+      if (lastReported === visible) return;
+      lastReported = visible;
+      reportAppVisibility(visible);
+    };
+
+    const check = async () => {
+      const shell = await shellVisibility();
+      const visible = shell ? shell.visible : !document.hidden;
+      if (cancelled) return;
+      report(visible);
+      if (!visible || resolved) return;
+      resolved = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      readyRef.current = true;
+      setReady(true);
+    };
+
+    timer = setInterval(() => {
+      if (!resolved) void check();
+    }, 4_000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void check();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void check();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  // Window visibility after boot: tell the sidecar so it can reclaim caches
+  // while the window stays closed, and refresh stale data when it comes back.
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    // Boot already reported the visible window, so start from that state and
+    // only report actual transitions.
+    let lastVisible: boolean | null = true;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const check = async () => {
+      const shell = await shellVisibility();
+      const visible = shell ? shell.visible : !document.hidden;
+      if (cancelled || visible === lastVisible) return;
+      lastVisible = visible;
+      reportAppVisibility(visible);
+      if (!visible) return;
+      void refreshAccounts();
+      void refreshMailboxes();
+      void refreshThreads(false);
+      const threadId = selectedRef.current;
+      if (threadId != null) {
+        void loadThread(threadId, { silent: true, markRead: false });
+      }
+    };
+
+    const onVisibilityChange = () => void check();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    timer = setInterval(() => void check(), 20_000);
+    void check();
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (timer) clearInterval(timer);
+    };
+  }, [ready, refreshAccounts, refreshMailboxes, refreshThreads, loadThread]);
+
   // initial load
   // The debug shell starts the Bun sidecar next to the webview, so the first
   // API calls can race the backend. Retry until it is reachable instead of
   // leaving the empty "无法连接本地服务" state on screen.
   useEffect(() => {
+    if (!ready) return;
     let cancelled = false;
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const boot = async () => {
-      const ready = await refreshAccounts();
+      const reachable = await refreshAccounts();
       if (cancelled) return;
-      if (!ready) {
+      if (!reachable) {
         if (attempt < 60) {
           attempt += 1;
           timer = setTimeout(() => void boot(), 500);
@@ -821,10 +1018,11 @@ export default function App() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [refreshAccounts, refreshMailboxes, refreshThreads]);
+  }, [ready, refreshAccounts, refreshMailboxes, refreshThreads]);
 
   // lazily sync non-INBOX folders the first time they are opened
   useEffect(() => {
+    if (!ready) return;
     if (selection.kind !== "mailbox" || selection.role === "inbox") return;
     const key = `${selection.accountId}:${selection.path}`;
     if (syncedMailboxes.current.has(key)) return;
@@ -839,36 +1037,49 @@ export default function App() {
         syncedMailboxes.current.delete(key);
         showToast(error instanceof Error ? error.message : String(error));
       });
-  }, [selection, refreshMailboxes, refreshThreads, showToast]);
+  }, [ready, selection, refreshMailboxes, refreshThreads, showToast]);
 
   // poll account statuses as a fallback for missed SSE events
   useEffect(() => {
+    if (!ready) return;
     const timer = setInterval(() => {
+      // A hidden page has no reason to poll; the visibility effect refreshes
+      // everything when the window comes back.
+      if (document.hidden) return;
       void refreshAccounts();
     }, 15_000);
     return () => clearInterval(timer);
-  }, [refreshAccounts]);
+  }, [ready, refreshAccounts]);
 
   // selection / query changes reload the list
   useEffect(() => {
-    setSelectedThreadId(null);
-    setDetail(null);
-    previewRequested.current.clear();
+    if (!ready) return;
+    if (!listInitializedRef.current) {
+      // First run after boot: the selection and open thread were restored from
+      // the session snapshot, so only the list for it has to load.
+      listInitializedRef.current = true;
+    } else {
+      setSelectedThreadId(null);
+      setDetail(null);
+      previewRequested.current.clear();
+    }
     const timer = setTimeout(() => void refreshThreads(false), query ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [selection, query, unreadOnly, refreshThreads]);
+  }, [ready, selection, query, unreadOnly, refreshThreads]);
 
   // load the selected thread
   useEffect(() => {
+    if (!ready) return;
     if (selectedThreadId == null) {
       setDetail(null);
       return;
     }
     void loadThread(selectedThreadId);
-  }, [selectedThreadId, loadThread]);
+  }, [ready, selectedThreadId, loadThread]);
 
   // live events
   useEffect(() => {
+    if (!ready) return;
     const unsubscribe = subscribeEvents((event) => {
       if (event.type === "status" && event.accountId && event.status) {
         setAccounts((previous) =>
@@ -896,7 +1107,116 @@ export default function App() {
       }
     });
     return unsubscribe;
-  }, [loadThread, scheduleRefresh]);
+  }, [ready, loadThread, scheduleRefresh]);
+
+  // ------------------------------------------------------- session snapshot
+  // The idle reload rebuilds the page from scratch; mirror the identifiable UI
+  // state into sessionStorage so the same mailbox, conversation and reading
+  // position come back. Only ids/offsets are stored, never mail content.
+  const persistSession = useCallback(() => {
+    const snapshot: UiSnapshot = {
+      selection: selectionRef.current,
+      threadId: selectedRef.current,
+      scroll: { ...scrollRef.current },
+      savedAt: Date.now(),
+    };
+    saveSnapshot(snapshot);
+  }, []);
+
+  useEffect(() => {
+    persistSession();
+  }, [selection, selectedThreadId, persistSession]);
+
+  useEffect(() => {
+    const onScroll = (event: Event) => {
+      const element = event.target;
+      if (!(element instanceof HTMLElement)) return;
+      const slot = scrollSlotFor(element.className);
+      if (!slot) return;
+      scrollRef.current[slot] = element.scrollTop;
+      if (sessionTimer.current) return;
+      sessionTimer.current = setTimeout(() => {
+        sessionTimer.current = null;
+        persistSession();
+      }, 600);
+    };
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("scroll", onScroll, true);
+      if (sessionTimer.current) {
+        clearTimeout(sessionTimer.current);
+        sessionTimer.current = null;
+      }
+    };
+  }, [persistSession]);
+
+  // Restore each pane's reading position once its content is rendered. The
+  // list effect reruns as further pages load, so a saved offset beyond the
+  // first page is reached instead of being clamped to the initial height.
+  useEffect(() => {
+    if (!ready || !bootSession || restoredScrollRef.current.sidebar) return;
+    if (!accounts.length && !mailboxes.length) return;
+    requestAnimationFrame(() => {
+      const element = document.querySelector<HTMLElement>(".sidebar-scroll");
+      if (!element) return;
+      element.scrollTop = bootSession.scroll.sidebar;
+      restoredScrollRef.current.sidebar = true;
+    });
+  }, [ready, accounts, mailboxes]);
+
+  useEffect(() => {
+    if (!ready || !bootSession || restoredScrollRef.current.list) return;
+    if (!threads.length) return;
+    const element = document.querySelector<HTMLElement>(".thread-list");
+    if (!element) return;
+    element.scrollTop = bootSession.scroll.list;
+    if (Math.abs(element.scrollTop - bootSession.scroll.list) <= 2) {
+      restoredScrollRef.current.list = true;
+    }
+  }, [ready, threads]);
+
+  useEffect(() => {
+    if (!ready || !bootSession || restoredScrollRef.current.reader) return;
+    if (!detail) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const apply = () => {
+      if (cancelled || restoredScrollRef.current.reader) return;
+      const element = document.querySelector<HTMLElement>(".reader-scroll");
+      if (element) {
+        element.scrollTop = bootSession.scroll.reader;
+        if (Math.abs(element.scrollTop - bootSession.scroll.reader) <= 2 || attempts >= 8) {
+          restoredScrollRef.current.reader = true;
+          return;
+        }
+      }
+      attempts += 1;
+      timer = setTimeout(apply, 250);
+    };
+    timer = setTimeout(apply, 80);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [ready, detail, bodies]);
+
+  // A reload must never discard a draft or typed modal input: the shell skips
+  // its idle webview reload while this guard is set.
+  const reloadGuarded =
+    composer !== null ||
+    addOpen ||
+    settingsOpen ||
+    exportOpen ||
+    importFile !== null ||
+    reauthAccount !== null ||
+    renameAccount !== null ||
+    confirmRequest !== null ||
+    openingDraft;
+
+  useEffect(() => {
+    setReloadGuard(reloadGuarded);
+  }, [reloadGuarded]);
 
   // WKWebView's native context menu includes "重新加载" (Reload) on empty
   // areas, panels and modals. The app draws its own menus for mail, threads
@@ -920,6 +1240,8 @@ export default function App() {
       Boolean(reauthAccount) ||
       Boolean(renameAccount) ||
       settingsOpen ||
+      exportOpen ||
+      Boolean(importFile) ||
       Boolean(confirmRequest);
 
     const handler = (event: KeyboardEvent) => {
@@ -936,6 +1258,8 @@ export default function App() {
         setReauthAccount(null);
         setRenameAccount(null);
         setSettingsOpen(false);
+        setExportOpen(false);
+        setImportFile(null);
         return;
       }
       // A modal owns the keyboard: shortcuts must not open the composer or
@@ -995,10 +1319,34 @@ export default function App() {
     reauthAccount,
     renameAccount,
     settingsOpen,
+    exportOpen,
+    importFile,
     confirmRequest,
     toggleTranslation,
     draftMode,
   ]);
+
+  // The divider width: the CSS default until the user drags it, otherwise the
+  // remembered value re-clamped to the range for the current window width.
+  const listBounds = useMemo(() => listWidthBounds(viewportWidth), [viewportWidth]);
+  const listWidth =
+    storedListWidth == null
+      ? defaultListWidth(viewportWidth)
+      : clampListWidth(storedListWidth, viewportWidth);
+  const listWidthStyle: CSSProperties | undefined =
+    storedListWidth == null
+      ? undefined
+      : ({ "--list-width": `${listWidth}px` } as CSSProperties);
+
+  const changeListWidth = useCallback((width: number, commit: boolean) => {
+    setStoredListWidth(width);
+    if (commit) saveListWidth(width);
+  }, []);
+
+  const resetListWidth = useCallback(() => {
+    setStoredListWidth(null);
+    clearListWidth();
+  }, []);
 
   const title = useMemo(
     () => selectionTitle(selection, accounts, mailboxes, query),
@@ -1027,7 +1375,7 @@ export default function App() {
   const showAccount = selection.kind === "unified" || selection.kind === "sent";
 
   return (
-    <div className="app">
+    <div className="app" style={listWidthStyle}>
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <UpdateStatus />
       <Sidebar
@@ -1047,7 +1395,7 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      <main className="list-pane">
+      <main className="list-pane" ref={listPaneRef}>
         <header className="list-toolbar" data-tauri-drag-region="deep">
           <div className="list-title-row">
             <h2>{title}</h2>
@@ -1120,6 +1468,15 @@ export default function App() {
         />
       </main>
 
+      <ListResizer
+        paneRef={listPaneRef}
+        value={listWidth}
+        minWidth={listBounds.min}
+        maxWidth={listBounds.max}
+        onResize={changeListWidth}
+        onReset={resetListWidth}
+      />
+
       {accounts.length === 0 ? (
         <section className="reader welcome">
           <div className="welcome-card">
@@ -1186,6 +1543,18 @@ export default function App() {
           setAddOpen(false);
           setSettingsOpen(true);
         }}
+      />
+
+      <ExportAccountsModal
+        open={exportOpen}
+        accountCount={accounts.length}
+        onClose={() => setExportOpen(false)}
+      />
+
+      <ImportAccountsModal
+        file={importFile}
+        onClose={() => setImportFile(null)}
+        onImported={handleAccountsImported}
       />
 
       <Composer

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.1.6";
+export const APP_VERSION = "0.1.7";
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);
@@ -27,6 +27,21 @@ export const MAX_IDLE_MS = Number(
 );
 export const POLL_INTERVAL_MS = Number(
   process.env.BUN_MAIL_POLL_MS ?? (IDLE_ENABLED ? 10 * 60_000 : 60_000),
+);
+
+// Idle reclamation. The renderer reports when its window becomes hidden; the
+// Bun sidecar then drops byte caches that only an open window can use, and
+// after a longer absence closes the IMAP connections. Both are reversed as
+// soon as the window is shown again (any API request also resumes sync).
+// Thresholds of 0 disable the tier.
+export const HIDDEN_CACHE_TRIM_MS = Number(
+  process.env.BUN_MAIL_HIDDEN_CACHE_TRIM_MS ?? 10 * 60_000,
+);
+export const HIDDEN_SYNC_SUSPEND_MS = Number(
+  process.env.BUN_MAIL_HIDDEN_SYNC_SUSPEND_MS ?? 60 * 60_000,
+);
+export const IDLE_SWEEP_INTERVAL_MS = Number(
+  process.env.BUN_MAIL_IDLE_SWEEP_MS ?? 30_000,
 );
 
 // How many headers to ingest on the first sync of a mailbox. New mail after

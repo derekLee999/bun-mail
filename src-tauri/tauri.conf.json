@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Bun Mail",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "identifier": "com.bunmail.desktop",
   "build": {
     "beforeDevCommand": "bun run dev:web",
@@ -15,7 +15,7 @@
         "label": "main",
         "title": "Bun Mail",
         "width": 1280,
-        "height": 840,
+        "height": 924,
         "minWidth": 960,
         "minHeight": 620,
         "resizable": true,

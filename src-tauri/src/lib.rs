@@ -1,10 +1,29 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::menu::{Menu, MenuItemBuilder};
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 struct Sidecar(Mutex<Option<Child>>);
+
+/// Memory-reclamation state for the hidden window.
+///
+/// Closing the red button hides the window but keeps the app (and its mail
+/// sync) alive. WebKit keeps the hidden page's DOM, decoded images and layer
+/// backings in memory, which adds up to hundreds of megabytes over a long
+/// session. After the window has been hidden for a while, this app reloads
+/// the webview once: the fresh document starts from the empty shell, and the
+/// web layer restores the remembered mailbox/thread/scroll from
+/// `sessionStorage` when the window is shown again.
+///
+/// `reload_guard` is set by the web layer while a modal or composer owns
+/// unsaved state, so the reload can never discard typed mail.
+#[derive(Default)]
+struct ShellMemoryState {
+    reload_guard: AtomicBool,
+}
 
 /// Formats offered by the avatar picker. Anything that is not a common raster
 /// image stays unselectable in the native panel, and the web layer validates
@@ -112,23 +131,327 @@ fn app_bundle_path() -> Option<PathBuf> {
     Some(bundle.to_path_buf())
 }
 
-/// Marks the "restart the app" item inserted below "检查更新…".
+const CHECK_UPDATES_MENU_ID: &str = "check-for-updates";
+const EXPORT_ACCOUNTS_MENU_ID: &str = "export-accounts";
+const IMPORT_ACCOUNTS_MENU_ID: &str = "import-accounts";
+/// Marks the "restart the app" item below the account-backup section.
 const RESTART_MENU_ID: &str = "restart-app";
 
-/// Default macOS menu plus "检查更新…" and "重新启动" right below
-/// "About Bun Mail". Building on `Menu::default` keeps Services/Hide/Quit and
-/// the Edit menu (copy & paste shortcuts) exactly as macOS expects them.
+/// Upper bound for a `.bmail` document on its way through the Tauri IPC.
+/// The Bun server enforces the same limit when it encrypts/decrypts.
+const MAX_ACCOUNTS_FILE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Default macOS menu with a small transfer section below "检查更新…":
+///
+///   About · 检查更新… | ─ | 加密导出账号 · 导入账号 | ─ | 重新启动 · Services…
+///
+/// Keeping `Menu::default` as the base preserves Services/Hide/Quit and the
+/// Edit menu (copy & paste shortcuts) exactly as macOS expects them.
 fn install_app_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let menu = Menu::default(app)?;
-    let check_updates = MenuItemBuilder::with_id("check-for-updates", "检查更新…").build(app)?;
+    let check_updates =
+        MenuItemBuilder::with_id(CHECK_UPDATES_MENU_ID, "检查更新…").build(app)?;
+    let top_separator = PredefinedMenuItem::separator(app)?;
+    let export_accounts =
+        MenuItemBuilder::with_id(EXPORT_ACCOUNTS_MENU_ID, "加密导出账号").build(app)?;
+    let import_accounts =
+        MenuItemBuilder::with_id(IMPORT_ACCOUNTS_MENU_ID, "导入账号").build(app)?;
+    let bottom_separator = PredefinedMenuItem::separator(app)?;
     let restart = MenuItemBuilder::with_id(RESTART_MENU_ID, "重新启动").build(app)?;
     let items = menu.items()?;
     if let Some(app_menu) = items.first().and_then(|item| item.as_submenu()) {
         app_menu.insert(&check_updates, 1)?;
-        app_menu.insert(&restart, 2)?;
+        app_menu.insert(&top_separator, 2)?;
+        app_menu.insert(&export_accounts, 3)?;
+        app_menu.insert(&import_accounts, 4)?;
+        app_menu.insert(&bottom_separator, 5)?;
+        app_menu.insert(&restart, 6)?;
     }
     app.set_menu(menu)?;
     Ok(())
+}
+
+fn show_main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let window = app.get_webview_window("main")?;
+    let _ = window.show();
+    let _ = window.set_focus();
+    Some(window)
+}
+
+fn dispatch_web_event(app: &tauri::AppHandle, event: &str) {
+    if let Some(window) = show_main_window(app) {
+        let _ = window.eval(&format!(
+            "window.dispatchEvent(new CustomEvent('{event}'));"
+        ));
+    }
+}
+
+/// Replace path separators in the suggested save name and always end it in
+/// `.bmail`; macOS appends the filter extension when the user omits it, but a
+/// name containing `:` or `/` would otherwise confuse the panel.
+fn suggested_accounts_file_name(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | ':' | '\0' => '_',
+            _ => character,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Bun Mail 账号备份.bmail".to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".bmail") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.bmail")
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedAccountsFile {
+    name: String,
+    path: String,
+    size: u64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedAccountsFile {
+    name: String,
+    content: String,
+    size: u64,
+}
+
+/// Show the real macOS save panel and write the encrypted backup produced by
+/// the Bun server. `Ok(None)` means the user cancelled.
+#[tauri::command]
+async fn save_accounts_file(
+    default_name: String,
+    content: String,
+) -> Result<Option<SavedAccountsFile>, String> {
+    if content.is_empty() {
+        return Err("备份内容为空".to_string());
+    }
+    if content.len() > MAX_ACCOUNTS_FILE_BYTES {
+        return Err("账号备份超过 32 MB，无法保存".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let suggested = suggested_accounts_file_name(&default_name);
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .set_title("导出 Bun Mail 账号")
+                .add_filter("Bun Mail 账号备份", &["bmail"])
+                .set_file_name(suggested)
+                .save_file()
+        })
+        .await
+        .map_err(|error| format!("无法打开保存面板：{error}"))?;
+
+        let Some(path) = picked else {
+            return Ok(None);
+        };
+        let has_extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.eq_ignore_ascii_case("bmail"))
+            .unwrap_or(false);
+        let path = if has_extension {
+            path
+        } else {
+            let mut path = path.into_os_string();
+            path.push(".bmail");
+            PathBuf::from(path)
+        };
+
+        std::fs::write(&path, content.as_bytes())
+            .map_err(|error| format!("无法写入备份文件：{error}"))?;
+        // The backup carries login credentials (encrypted, but still): keep it
+        // readable only by the account that just chose the destination.
+        let _ = std::fs::set_permissions(
+            &path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        );
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "账号备份.bmail".to_string());
+        return Ok(Some(SavedAccountsFile {
+            name,
+            path: path.to_string_lossy().to_string(),
+            size: content.len() as u64,
+        }));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("当前平台暂不支持系统保存面板".to_string())
+    }
+}
+
+/// Show the macOS open panel restricted to `.bmail` files and return the
+/// document text. Size and encoding are checked before it reaches the webview.
+#[tauri::command]
+async fn pick_accounts_file() -> Result<Option<PickedAccountsFile>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let picked = tauri::async_runtime::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .set_title("导入 Bun Mail 账号")
+                .add_filter("Bun Mail 账号备份", &["bmail"])
+                .pick_file()
+        })
+        .await
+        .map_err(|error| format!("无法打开文件面板：{error}"))?;
+
+        let Some(path) = picked else {
+            return Ok(None);
+        };
+        let metadata =
+            std::fs::metadata(&path).map_err(|error| format!("无法读取备份文件：{error}"))?;
+        if !metadata.is_file() {
+            return Err("请选择 .bmail 备份文件".to_string());
+        }
+        if metadata.len() > MAX_ACCOUNTS_FILE_BYTES as u64 {
+            return Err("备份文件超过 32 MB，无法导入".to_string());
+        }
+        let bytes = std::fs::read(&path).map_err(|error| format!("无法读取备份文件：{error}"))?;
+        if bytes.len() > MAX_ACCOUNTS_FILE_BYTES {
+            return Err("备份文件超过 32 MB，无法导入".to_string());
+        }
+        let content = String::from_utf8(bytes)
+            .map_err(|_| "备份文件不是有效的 UTF-8 文本".to_string())?;
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "账号备份.bmail".to_string());
+        return Ok(Some(PickedAccountsFile {
+            name,
+            size: metadata.len(),
+            content,
+        }));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("当前平台暂不支持系统文件面板".to_string())
+    }
+}
+
+/// Whether the shell window is currently on screen. The web layer uses this
+/// instead of relying on `document.hidden` alone: it is the native truth the
+/// idle reclaimer compares against.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShellVisibility {
+    visible: bool,
+    minimized: bool,
+}
+
+#[tauri::command]
+fn shell_visibility(app: tauri::AppHandle) -> ShellVisibility {
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let visible = window.is_visible().unwrap_or(true);
+            let minimized = window.is_minimized().unwrap_or(false);
+            ShellVisibility {
+                visible: visible && !minimized,
+                minimized,
+            }
+        }
+        None => ShellVisibility {
+            visible: false,
+            minimized: false,
+        },
+    }
+}
+
+/// Marks the page as holding state a reload must not throw away (an open
+/// composer, a modal with typed input, a send in flight).
+#[tauri::command]
+fn set_reload_guard(state: tauri::State<'_, ShellMemoryState>, busy: bool) {
+    state.reload_guard.store(busy, Ordering::Relaxed);
+}
+
+/// How long the window may stay hidden before the webview is reloaded.
+/// `BUN_MAIL_IDLE_RELOAD_MS=0` disables the reclaimer; the value only exists
+/// so the desktop shell can be exercised with a short delay.
+fn hidden_reload_after() -> Duration {
+    let millis = std::env::var("BUN_MAIL_IDLE_RELOAD_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(20 * 60_000);
+    Duration::from_millis(millis)
+}
+
+fn idle_check_every() -> Duration {
+    let millis = std::env::var("BUN_MAIL_IDLE_CHECK_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(30_000);
+    Duration::from_millis(millis.max(500))
+}
+
+/// Watches the window and reloads the hidden webview once per hidden period.
+/// The app-state report reaches the Bun sidecar separately; this thread only
+/// handles the renderer, which a hidden page cannot clean up itself (WebKit
+/// suspends its timers, so JavaScript cannot schedule the reload).
+fn spawn_idle_reclaimer(app: tauri::AppHandle) {
+    let reload_after = hidden_reload_after();
+    if reload_after.is_zero() {
+        return;
+    }
+    let check_every = idle_check_every();
+    let spawned = std::thread::Builder::new()
+        .name("bunmail-idle".to_string())
+        .spawn(move || {
+            let mut hidden_since: Option<Instant> = None;
+            let mut reclaimed = false;
+            loop {
+                std::thread::sleep(check_every);
+                let Some(window) = app.get_webview_window("main") else {
+                    continue;
+                };
+                let visible = window.is_visible().unwrap_or(true)
+                    && !window.is_minimized().unwrap_or(false);
+                if visible {
+                    hidden_since = None;
+                    reclaimed = false;
+                    continue;
+                }
+                let since = *hidden_since.get_or_insert_with(Instant::now);
+                if reclaimed || since.elapsed() < reload_after {
+                    continue;
+                }
+                if app
+                    .state::<ShellMemoryState>()
+                    .reload_guard
+                    .load(Ordering::Relaxed)
+                {
+                    continue;
+                }
+                match window.reload() {
+                    Ok(()) => {
+                        reclaimed = true;
+                        eprintln!(
+                            "[idle] reloaded the hidden webview after {}s to release memory",
+                            since.elapsed().as_secs()
+                        );
+                    }
+                    Err(error) => {
+                        // Retried on the next tick; a transient failure must not
+                        // leave a hidden renderer holding the session forever.
+                        eprintln!("[idle] could not reload the hidden webview: {error}");
+                    }
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("[idle] could not start the memory reclaimer: {error}");
+    }
 }
 
 /// Stops the Bun sidecar so the port is free for the next instance before this
@@ -367,27 +690,33 @@ pub fn run() {
             }
 
             install_app_menu(app.handle())?;
+
+            app.manage(ShellMemoryState::default());
+            spawn_idle_reclaimer(app.handle().clone());
             Ok(())
         })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
-            if id == "check-for-updates" {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    // The web layer owns the update UI; it listens for this
-                    // event and asks the sidecar to check for updates.
-                    let _ = window
-                        .eval("window.dispatchEvent(new CustomEvent('bunmail:check-updates'));");
-                }
+            if id == CHECK_UPDATES_MENU_ID {
+                // The web layer owns the update UI; it listens for this event
+                // and asks the sidecar to check for updates.
+                dispatch_web_event(app, "bunmail:check-updates");
+            } else if id == EXPORT_ACCOUNTS_MENU_ID {
+                dispatch_web_event(app, "bunmail:export-accounts");
+            } else if id == IMPORT_ACCOUNTS_MENU_ID {
+                dispatch_web_event(app, "bunmail:import-accounts");
             } else if id == RESTART_MENU_ID {
                 restart_app(app);
             }
         })
         .invoke_handler(tauri::generate_handler![
             pick_image,
+            pick_accounts_file,
+            save_accounts_file,
             restart_to_update,
-            set_app_theme
+            set_app_theme,
+            shell_visibility,
+            set_reload_guard
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

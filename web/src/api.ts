@@ -16,6 +16,7 @@ import type {
   ThreadDetail,
 } from "@shared/types";
 import type { UpdateSnapshot } from "@shared/update";
+import type { AccountExportResult, AccountImportResult } from "@shared/bmail";
 import type {
   AiConfigInput,
   AiTestResult,
@@ -67,6 +68,18 @@ export const api = {
     request<Account>("/api/accounts", {
       method: "POST",
       body: JSON.stringify(input),
+    }),
+
+  exportAccounts: (password: string) =>
+    request<AccountExportResult>("/api/accounts/export", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+
+  importAccounts: (content: string, password: string) =>
+    request<AccountImportResult>("/api/accounts/import", {
+      method: "POST",
+      body: JSON.stringify({ content, password }),
     }),
 
   deleteAccount: (id: string) =>
@@ -256,6 +269,27 @@ export const api = {
       body: JSON.stringify(input),
     }),
 };
+
+/**
+ * Reports whether the window is visible to the Bun sidecar. The sidecar uses
+ * it for the idle reclamation tiers (drop byte caches, then close IMAP
+ * connections) and restores sync as soon as the window is shown again.
+ *
+ * `keepalive` matters: the call is usually made right as the window hides,
+ * and the renderer may be suspended before a normal fetch would finish.
+ */
+export function reportAppVisibility(visible: boolean): void {
+  void fetch(`${API_BASE}/api/app-state`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ visible }),
+    cache: "no-store",
+    keepalive: true,
+  }).catch(() => {
+    // Visibility reporting is opportunistic: the sidecar also treats any API
+    // request as activity and falls back to request-based idle detection.
+  });
+}
 
 export interface ServerEvent {
   type: string;

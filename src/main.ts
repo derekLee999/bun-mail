@@ -22,7 +22,10 @@ import {
   APP_BUNDLE_PATH,
   APP_NAME,
   ATTACHMENTS_DIR,
+  HIDDEN_CACHE_TRIM_MS,
+  HIDDEN_SYNC_SUSPEND_MS,
   HOST,
+  IDLE_SWEEP_INTERVAL_MS,
   PORT,
   RUNTIME_APP_VERSION,
   UPDATE_AUTO_CHECK,
@@ -87,6 +90,13 @@ import {
   startDeviceFlow,
 } from "./auth/microsoft.ts";
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
+import {
+  BmailError,
+} from "./accounts/bmail.ts";
+import {
+  exportAccountBackup,
+  importAccountBackup,
+} from "./accounts/transfer.ts";
 import { UpdateManager } from "./update/manager.ts";
 import {
   AutostartError,
@@ -106,8 +116,10 @@ import { buildMessage, parseRecipientList } from "./smtp/mime.ts";
 import { sendSmtp, SmtpError } from "./smtp/client.ts";
 import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from "./util.ts";
 import { ByteLruCache } from "./util/lru-cache.ts";
-import { closeDb, initDb } from "./db/index.ts";
+import { closeDb, getDb, initDb } from "./db/index.ts";
+import { idleForMs, shouldSuspendSync, shouldTrimCaches, type IdleWindow } from "./idle.ts";
 import { isTranslateTarget, type AiConfigInput } from "../shared/translate.ts";
+import { BMAIL_MAX_FILE_BYTES } from "../shared/bmail.ts";
 import { senderNameFor as resolveSenderName } from "../shared/account.ts";
 import {
   AiConfigError,
@@ -118,6 +130,7 @@ import {
 } from "./translate/ai.ts";
 import {
   clearTranslationCache,
+  clearTranslationMemory,
   translateSegments,
 } from "./translate/index.ts";
 
@@ -194,6 +207,112 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
   // and therefore report the setting as unsupported instead of writing a
   // login item that points at a build directory.
   const autostartOptions = { appBundlePath: APP_BUNDLE_PATH };
+
+  // ------------------------------------------------------- idle reclamation
+  //
+  // A mail window that has been closed (hidden) for a while is not reading
+  // anything, but its renderer and this sidecar still hold every cache the
+  // last session warmed up. The renderer reports visibility through
+  // `/api/app-state`; these tiers then give the memory back:
+  //
+  //   * after HIDDEN_CACHE_TRIM_MS the byte caches (proxied images, sender
+  //     favicons, hot translation strings) are dropped;
+  //   * after HIDDEN_SYNC_SUSPEND_MS the IMAP connections are closed. Any API
+  //     request from the UI, or a visible report, reconnects them.
+  //
+  // Both tiers are disabled by setting their threshold to 0.
+  const idle: IdleWindow = { hiddenSince: null, lastRequestAt: Date.now() };
+  let syncSuspended = false;
+  // Trimming once per hidden period is enough: no renderer requests refill the
+  // caches while the window is closed.
+  let trimmedForHiddenSince: number | null = null;
+
+  function hiddenForMs(now = Date.now()): number | null {
+    if (idle.hiddenSince === null) return null;
+    return Math.max(0, now - idle.hiddenSince);
+  }
+
+  function trimCaches(): number {
+    const cachedBytes = imageCache.bytes + avatarCache.bytes;
+    imageCache.clear();
+    avatarCache.clear();
+    clearTranslationMemory();
+    try {
+      // Return SQLite's page cache as well; it refills on the next query.
+      getDb().exec("PRAGMA shrink_memory;");
+    } catch {
+      // A closed database at shutdown must not break the sweep.
+    }
+    // Freed buffers are only returned to the OS after a collection.
+    try {
+      Bun.gc(true);
+    } catch {
+      // Best effort: Bun.gc is available in every supported runtime.
+    }
+    return cachedBytes;
+  }
+
+  function resumeSync(): void {
+    if (!syncSuspended) return;
+    syncSuspended = false;
+    const accounts = listAccountRows().filter((account) => !account.disabled);
+    manager.startAll(accounts);
+    log("idle", `reconnecting ${accounts.length} account(s) after the window was shown again`);
+  }
+
+  function suspendSync(): void {
+    if (syncSuspended) return;
+    syncSuspended = true;
+    manager.stopAll();
+    log("idle", "closed IMAP connections while the window has been hidden for a long time");
+  }
+
+  function idleSweep(now = Date.now()): void {
+    if (
+      idle.hiddenSince !== null &&
+      trimmedForHiddenSince !== idle.hiddenSince &&
+      shouldTrimCaches(idle, now, HIDDEN_CACHE_TRIM_MS)
+    ) {
+      trimmedForHiddenSince = idle.hiddenSince;
+      const bytes = trimCaches();
+      if (bytes > 0) {
+        const minutes = Math.round((hiddenForMs(now) ?? 0) / 60_000);
+        log("idle", `released ${(bytes / 1_048_576).toFixed(1)} MB of caches after ${minutes} min hidden`);
+      }
+    }
+    if (shouldSuspendSync(idle, now, HIDDEN_SYNC_SUSPEND_MS)) suspendSync();
+  }
+
+  function setWindowVisible(visible: boolean): void {
+    if (visible) {
+      if (idle.hiddenSince !== null) {
+        log("idle", `window visible again after ${Math.round((hiddenForMs() ?? 0) / 1000)} s hidden`);
+      }
+      idle.hiddenSince = null;
+      trimmedForHiddenSince = null;
+      resumeSync();
+      return;
+    }
+    // Repeated `false` reports (a reloaded renderer boots hidden) must keep the
+    // original hide time: the long tiers are measured from when the user
+    // closed the window, not from when the page was last reloaded.
+    if (idle.hiddenSince === null) {
+      idle.hiddenSince = Date.now();
+      log("idle", "window hidden; caches will be reclaimed if it stays closed");
+    }
+  }
+
+  function idleSnapshot() {
+    const now = Date.now();
+    return {
+      visible: idle.hiddenSince === null,
+      hiddenForMs: hiddenForMs(now),
+      idleForMs: idleForMs(idle, now),
+      syncSuspended,
+      cacheBytes: imageCache.bytes + avatarCache.bytes,
+      thresholds: { trimMs: HIDDEN_CACHE_TRIM_MS, suspendMs: HIDDEN_SYNC_SUSPEND_MS },
+    };
+  }
 
   function broadcast(event: Record<string, unknown>) {
     const payload = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
@@ -342,6 +461,16 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
     const method = request.method.toUpperCase();
     const cors = corsHeaders(request);
 
+    // Any request proves the renderer is alive and being used: it is the
+    // fallback activity signal for the idle tiers, and it reconnects accounts
+    // that were suspended while the window was hidden (e.g. the user shows the
+    // window before the app-state report reaches us).
+    idle.lastRequestAt = Date.now();
+    // A request from a visible UI always wins: the user is back. Requests that
+    // arrive while the renderer still reports itself hidden (the last polls of
+    // a page WebKit has not suspended yet) must not undo the suspension.
+    if (syncSuspended && idle.hiddenSince === null) resumeSync();
+
     if (method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
     }
@@ -368,7 +497,24 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       }
 
       if (pathname === "/api/health") {
-        return json({ ok: true, name: APP_NAME, version: RUNTIME_APP_VERSION }, 200, cors);
+        return json(
+          { ok: true, name: APP_NAME, version: RUNTIME_APP_VERSION, idle: idleSnapshot() },
+          200,
+          cors,
+        );
+      }
+
+      // The renderer reports whether its window is visible. Hidden windows are
+      // the signal for the two idle reclamation tiers.
+      if (pathname === "/api/app-state" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          visible?: unknown;
+        } | null;
+        if (typeof body?.visible !== "boolean") {
+          return fail("visible 必须是布尔值", 400, cors);
+        }
+        setWindowVisible(body.visible);
+        return json({ ok: true, idle: idleSnapshot() }, 200, cors);
       }
 
       if (pathname === "/api/events" && method === "GET") {
@@ -509,6 +655,50 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
         manager.start(row);
         return json(accountView(row), 201, cors);
+      }
+
+      // ---------------------------------------------------- account backup
+      if (pathname === "/api/accounts/export" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          password?: unknown;
+        } | null;
+        if (typeof body?.password !== "string") {
+          return fail("请设置备份密码", 400, cors);
+        }
+        try {
+          const result = await exportAccountBackup(listAccountRows(), body.password);
+          return json(result, 200, cors);
+        } catch (error) {
+          if (error instanceof BmailError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (pathname === "/api/accounts/import" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          content?: unknown;
+          password?: unknown;
+        } | null;
+        if (typeof body?.content !== "string" || !body.content) {
+          return fail("请选择 .bmail 备份文件", 400, cors);
+        }
+        if (Buffer.byteLength(body.content) > BMAIL_MAX_FILE_BYTES) {
+          return fail("备份文件超过 32 MB，无法导入", 400, cors);
+        }
+        if (typeof body.password !== "string" || !body.password) {
+          return fail("请输入备份密码", 400, cors);
+        }
+        try {
+          const result = await importAccountBackup(
+            body.content,
+            body.password,
+            manager,
+          );
+          return json(result, 200, cors);
+        } catch (error) {
+          if (error instanceof BmailError) return fail(error.message, 400, cors);
+          throw error;
+        }
       }
 
       const accountMatch = pathname.match(/^\/api\/accounts\/([^/]+)$/);
@@ -1645,10 +1835,20 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
     fetch: handler,
   });
 
+  // One sweep per interval is enough: the tiers are measured in minutes.
+  const idleTimer = setInterval(() => {
+    try {
+      idleSweep();
+    } catch (error) {
+      log("idle", `sweep failed: ${errorMessage(error)}`);
+    }
+  }, Math.max(1_000, IDLE_SWEEP_INTERVAL_MS));
+
   return {
     server,
     broadcast,
     stop: () => {
+      clearInterval(idleTimer);
       for (const client of clients) {
         clearInterval(client.keepAlive);
         try {

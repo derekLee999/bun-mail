@@ -981,6 +981,20 @@ export class AccountManager {
     this.runtimes.delete(accountId);
   }
 
+  /**
+   * Close every connection. Used by the idle reclaimer when the window has
+   * been hidden for a long time: nothing is reading mail, so keeping IDLE
+   * sockets (and their TLS buffers) alive only costs memory and power.
+   */
+  stopAll(): void {
+    for (const accountId of [...this.runtimes.keys()]) this.stop(accountId);
+  }
+
+  /** Number of accounts with an open connection. */
+  get runningCount(): number {
+    return this.runtimes.size;
+  }
+
   status(accountId: string): SyncStatus {
     return this.runtimes.get(accountId)?.status ?? { state: "offline" };
   }

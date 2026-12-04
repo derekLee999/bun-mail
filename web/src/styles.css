@@ -2456,8 +2456,12 @@ body {
 
 .app {
   --sidebar-width: 236px;
+  /* Thread list column width. ListResizer overrides this inline while the user
+     drags the divider; keep the defaults in sync with
+     web/src/lib/list-layout.ts. */
+  --list-width: 315px;
   position: relative;
-  grid-template-columns: var(--sidebar-width) 315px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
   background:
     radial-gradient(90% 70% at 4% 0%, rgba(255, 255, 255, 0.48), transparent 52%),
     linear-gradient(180deg, rgba(250, 250, 252, 0.42), rgba(239, 239, 244, 0.3));
@@ -2471,13 +2475,6 @@ body {
      the settings window covers the rest of the app. */
   z-index: 90;
   user-select: none;
-}
-
-.sidebar,
-.list-pane,
-.reader {
-  -webkit-backdrop-filter: blur(40px) saturate(170%);
-  backdrop-filter: blur(40px) saturate(170%);
 }
 
 .sidebar {
@@ -3253,12 +3250,13 @@ html[data-theme="dark"] .welcome {
   background: rgba(255, 255, 255, 0.47);
 }
 
-.sidebar,
-.list-pane,
-.reader {
-  -webkit-backdrop-filter: blur(52px) saturate(190%);
-  backdrop-filter: blur(52px) saturate(190%);
-}
+/* The native NSGlassEffectView behind the webview already blurs and tints the
+   backdrop, so the panes deliberately avoid `backdrop-filter`: a full-pane
+   filter only allocates a blurred copy of an already-blurred backdrop. It
+   measured as ~24 MB in the WebContent process while visible, and the layers
+   survived the idle reload for ~31 MB more while the window was hidden, with
+   no visible difference (the native material does the blur). Their
+   translucent fills below are what keeps the liquid-glass look. */
 
 html[data-theme="dark"] .app {
   background:
@@ -3373,7 +3371,8 @@ html[data-theme="dark"] .reader {
 @media (max-width: 1180px) {
   .app {
     --sidebar-width: 224px;
-    grid-template-columns: var(--sidebar-width) 270px minmax(0, 1fr);
+    --list-width: 270px;
+    grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
   }
 }
 
@@ -3381,6 +3380,11 @@ html[data-theme="dark"] .reader {
   .app {
     --sidebar-width: 210px;
     grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+
+  /* The reader is hidden below this width, so there is nothing to divide. */
+  .list-resizer {
+    display: none;
   }
 }
 
@@ -4792,6 +4796,434 @@ html[data-theme="dark"] .rename-mark {
   background: linear-gradient(145deg, #3f6fdd, #274fae);
 }
 
+
+/* ==========================================================================
+   Encrypted account backup / import sheets
+   ========================================================================== */
+
+/* The menu can be used while a composer is open; keep the transfer sheets above
+   it instead of letting the composer hide them. */
+.transfer-overlay {
+  z-index: 70;
+}
+
+.modal.transfer {
+  width: 560px;
+  padding-bottom: 16px;
+}
+
+.transfer-mark {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(31, 61, 40, 0.18);
+}
+
+.transfer-mark.export {
+  background: linear-gradient(145deg, #3fa774, #1f7a4a);
+  box-shadow: 0 4px 12px rgba(31, 122, 74, 0.28);
+}
+
+.transfer-mark.import {
+  background: linear-gradient(145deg, #5b8cf5, #2f5fd0);
+  box-shadow: 0 4px 12px rgba(47, 95, 208, 0.26);
+}
+
+.transfer-lede {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.62;
+}
+
+.transfer-lede strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.transfer-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.transfer-note svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent);
+}
+
+.transfer-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal.transfer .field {
+  gap: 6px;
+}
+
+.modal.transfer .field input {
+  width: 100%;
+  height: 38px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+.field-input {
+  position: relative;
+  display: block;
+}
+
+.field-input input {
+  padding-right: 42px;
+}
+
+.field-input .field-eye {
+  right: 4px;
+  top: 4px;
+  width: 30px;
+  height: 30px;
+}
+
+.transfer-hint {
+  margin: 8px 0 0;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.transfer-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 20px 12px 18px;
+  text-align: center;
+}
+
+.transfer-state.compact {
+  padding: 14px 12px 6px;
+}
+
+.transfer-state-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 2px;
+  border-radius: 50%;
+}
+
+.transfer-state-icon.done {
+  background: color-mix(in srgb, #2f9e68 14%, transparent);
+  color: #1f7a4a;
+}
+
+.transfer-state-icon.neutral {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--muted);
+}
+
+.transfer-spinner {
+  width: 22px;
+  height: 22px;
+  margin: 4px 0;
+  border-width: 2px;
+}
+
+.transfer-state h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.transfer-state p {
+  max-width: 420px;
+  margin: 0;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.transfer-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 13px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.transfer-file-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+.transfer-file-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.transfer-file-copy strong,
+.transfer-file-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-file-copy strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.transfer-file-copy small {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+.transfer-file-size {
+  flex: none;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.transfer-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #c58b2b 10%, transparent);
+  color: #8a6418;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.transfer-warning svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+[data-theme="dark"] .transfer-warning {
+  color: #e0b15a;
+}
+
+.transfer-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 2px 0 10px;
+}
+
+.transfer-counts .count {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.transfer-counts .count.added {
+  border-color: color-mix(in srgb, #2f9e68 26%, transparent);
+  background: color-mix(in srgb, #2f9e68 10%, transparent);
+  color: #1f7a4a;
+}
+
+.transfer-counts .count.failed {
+  border-color: color-mix(in srgb, var(--danger) 24%, transparent);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  color: var(--danger);
+}
+
+[data-theme="dark"] .transfer-counts .count.added {
+  color: #7dd3a7;
+}
+
+.transfer-exported-at {
+  margin: 0 0 10px;
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+.transfer-results {
+  display: flex;
+  max-height: 280px;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.transfer-result {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+
+.transfer-result.added {
+  border-color: color-mix(in srgb, #2f9e68 18%, transparent);
+  background: color-mix(in srgb, #2f9e68 6%, transparent);
+}
+
+.transfer-result.failed {
+  border-color: color-mix(in srgb, var(--danger) 20%, transparent);
+  background: color-mix(in srgb, var(--danger) 5%, transparent);
+}
+
+.transfer-result-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--muted);
+}
+
+.transfer-result.added .transfer-result-icon {
+  background: color-mix(in srgb, #2f9e68 12%, transparent);
+  color: #1f7a4a;
+}
+
+.transfer-result.failed .transfer-result-icon {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+  color: var(--danger);
+}
+
+[data-theme="dark"] .transfer-result.added .transfer-result-icon {
+  color: #7dd3a7;
+}
+
+.transfer-result-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.transfer-result-copy strong {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.transfer-result-name {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.transfer-result-copy small {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.transfer-result-copy small.warning {
+  color: #8a6418;
+}
+
+[data-theme="dark"] .transfer-result-copy small.warning {
+  color: #e0b15a;
+}
+
+.transfer-result-label {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.transfer-result.added .transfer-result-label {
+  color: #1f7a4a;
+}
+
+.transfer-result.failed .transfer-result-label {
+  color: var(--danger);
+}
+
+[data-theme="dark"] .transfer-result.added .transfer-result-label {
+  color: #7dd3a7;
+}
+
+.modal.transfer .modal-footer {
+  margin-top: 16px;
+}
+
+.modal.transfer .privacy-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+html[data-theme="dark"] .transfer-mark.export {
+  background: linear-gradient(145deg, #2e8f61, #1b5f3b);
+}
+
+html[data-theme="dark"] .transfer-mark.import,
+html[data-theme="dark"] .rename-mark {
+  background: linear-gradient(145deg, #3f6fdd, #274fae);
+}
+
+html[data-theme="dark"] .transfer-file-icon {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: #9cc0ff;
+}
+
+html[data-theme="dark"] .transfer-file {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+html[data-theme="dark"] .transfer-state-icon.done {
+  color: #7dd3a7;
+}
+
 /* ------------------------------------------------------------- translation */
 
 .sidebar-footer {
@@ -5747,4 +6179,57 @@ html[data-theme="light"] .app {
       #c7dcee 70%,
       #bfd5e9 100%
     );
+}
+
+/* ==========================================================================
+   Draggable list/reader divider
+   ========================================================================== */
+
+/*
+ * The handle is an invisible strip centred on the 1px border the list pane
+ * already draws, so the resting layout looks unchanged. Hovering or dragging
+ * tints the border with the accent color instead.
+ */
+.list-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-width) + var(--list-width) - 4px);
+  width: 9px;
+  z-index: 40;
+  cursor: col-resize;
+  outline: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.list-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.list-resizer:hover::after,
+.list-resizer:focus-visible::after,
+.list-resizer.dragging::after {
+  background: color-mix(in srgb, var(--accent) 48%, transparent);
+}
+
+/* Keep the resize cursor while the pointer runs over either pane. */
+body.list-resizing,
+body.list-resizing * {
+  cursor: col-resize !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+@media (max-width: 940px) {
+  .list-resizer {
+    display: none;
+  }
 }

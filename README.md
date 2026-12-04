@@ -30,12 +30,16 @@ FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管
 - **文件夹**：按收件箱 / 已发送 / 草稿 / 归档 / 垃圾邮件等角色排序，显示未读数；英文特殊文件夹名（例如 QQ 的 Sent Messages / Junk / Deleted Messages）按角色显示为中文
 - **账号状态**：连接/同步时头像外圈转圈、账号名变灰；连接失败或授权过期时角标变色，可重新填写授权码
 - **账号菜单**：单击账号名选中并展开文件夹，双击已展开的账号折叠；右键菜单提供刷新、复制地址、修改名称、更换头像、移除账号；「修改名称」可分别设置显示名称和发件人名称，折叠状态会记住
+- **账号备份**：菜单「Bun Mail」→「加密导出账号」生成 `.bmail` 文件；密码用 scrypt 派生密钥、AES-256-GCM 加密，账号密码 / Microsoft 登录令牌 / 显示名称 / 头像 / 自定义服务器都只在密文里。「导入账号」逐个验证连接后添加，已存在的邮箱自动跳过，密码错误、授权失效或网络问题会列在导入结果里
+
+  ![菜单：检查更新下方两条分割线之间是「加密导出账号」和「导入账号」，重新启动单独放在下面](docs/app-menu-transfer.png)
 - **163 红旗邮件**：在「收件箱」下额外提供 `\Flagged` 筛选；红旗邮件的发件人和预览在列表中显示红色，
   阅读器仅标题显示红色。Gmail / QQ 继续使用星标
 
 ### 列表与阅读
 
 - **三栏布局**：账号/文件夹、线程列表、阅读器；SF 系统字体、原生 Liquid Glass 窗口材质（macOS 26+，旧系统回退 `underWindowBackground`）、圆角浮层；品牌区、列表工具栏和阅读器标题区都可以拖动窗口
+- **可调分栏**：列表与阅读器之间的分割线可以拖动，列表宽度限制在默认宽度的 70%–150%，双击分割线恢复默认宽度；拖动结果会记住，缩小窗口超过断点时自动回收到当前布局的范围内
 - **按日期分组**：今天 / 昨天 / 本周（周一为界）/ 月份（跨年份带年份前缀），分组标题随列表滚动，不做吸顶
 - **筛选与分页**：`全部 / 未读` 切换会记住；每页 50 个线程，列表底部「加载更多」
 - **搜索**：FTS5 trigram 索引主题、发件人、收件人、摘要和正文，中文不需要分词，不足 3 个字符时回退 LIKE；按 `/` 直接聚焦搜索框
@@ -283,6 +287,7 @@ BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 - 附件：`~/Library/Application Support/BunMail/attachments/<accountId>/<messageId>/`
 - 更新包：`~/Library/Application Support/BunMail/updates/`
 - 账号凭据：macOS 钥匙串，service = `com.bunmail.desktop`，account = 邮箱地址
+- 账号备份：只写入用户在保存面板里选择的 `.bmail` 路径；加密密码不保存。文件包含登录凭据，请和邮箱密码一样妥善保管
 - AI Key：同一 service，account = `translate:ai`；删除：
   `security delete-generic-password -s com.bunmail.desktop -a translate:ai`
 
@@ -415,7 +420,7 @@ bun test
 
 ### 自动化测试
 
-- `bun test`：144 个测试通过（23 个文件、557 个断言），覆盖线程聚合、FTS 搜索、MIME 解析/生成、SMTP 会话与认证错误、XOAUTH2 编码、邮箱 UIDNEXT 缺失、列表预览提取、图片偏好、文件夹显示名/角色、账号单击展开与双击折叠、显示名称/发件人名称回退、provider 预设与自定义服务器校验、Microsoft id_token 解析、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验、开机自启 LaunchAgent 的写入/校验/删除
+- `bun test`：171 个测试通过（27 个文件、645 个断言），覆盖线程聚合、FTS 搜索、MIME 解析/生成、SMTP 会话与认证错误、XOAUTH2 编码、邮箱 UIDNEXT 缺失、列表预览提取、图片偏好、文件夹显示名/角色、账号单击展开与双击折叠、显示名称/发件人名称回退、provider 预设与自定义服务器校验、`.bmail` 加密往返/篡改检测/账号校验、Microsoft id_token 解析、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验、开机自启 LaunchAgent 的写入/校验/删除
 - `bunx tsc`（服务端 + 前端）：通过
 - `bun run build`：前端 + 约 86 MB 的 Bun sidecar
 - `bunx tauri build --debug`：`.app` 与 `.dmg` 打包成功，sidecar 位于 `Contents/MacOS/bun-mail-server`
@@ -442,8 +447,11 @@ bun test
 - 草稿流程：写邮件 → 存草稿 → 草稿箱出现/更新同一份 → 写邮件回显收件人、密送、主题、正文 → 关闭窗口不保存 → 删除后列表清空
 - 列表日期分组：用受控数据集实测「今天 / 昨天 / 本周 / 十一月 / 十月 / 2025年十二月」的标题与顺序；
   跨周边界（今天为周一）、跨月昨天、跨年份月份均有单元测试
-- 内存：静置 3 分钟 footprint 稳定（无泄漏）；sidecar 稳态 31–33 MB、WebKit 82–113 MB、Tauri 壳 31 MB。
-  远程图片/头像/翻译缓存都改为字节预算，正文渲染从两遍 DOM 减为一遍，详见 [docs/memory.md](docs/memory.md)
+- 内存：静置 3 分钟 footprint 稳定（无泄漏）。关窗后 App 继续后台收信，但会按空闲时间回收：
+  隐藏 10 分钟清缓存、隐藏 60 分钟断开 IMAP、隐藏 20 分钟重载隐藏的 WebView（恢复时自动回到原会话/滚动位置，
+  写信或弹窗打开时不重载）。实测整组进程从旧版关闭窗口 12 小时后的约 505 MB 降到约 180–200 MB；
+  窗口打开时 WebContent 也由 106 MB 降到 82 MB（去掉与原生玻璃重复的整屏 backdrop-filter）。
+  详见 [docs/memory.md](docs/memory.md)
 
 **未验证**：真实 Gmail / QQ / 163 账号登录与真实发信（需要授权码）；真实账号上的草稿
 APPEND/替换（会改动服务器「草稿箱」，目前用本地模拟 IMAP 与单元测试覆盖）；连续两个正式版本
@@ -499,6 +507,7 @@ bun run scripts/preview-smoke.ts
 **安全**
 
 - `tauri.conf.json` 中仍是 `csp: null`，尚未启用 CSP；正式包已签名并公证。
+- 账号迁移的 `.bmail` 备份是唯一会把账号凭据写入普通文件的流程；文件已用用户密码加密，仍应按敏感文件保管。
 
 **翻译**
 
