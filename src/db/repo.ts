@@ -681,6 +681,58 @@ export function listMessagesByThread(threadId: number): MessageRow[] {
     .all(threadId) as MessageRow[];
 }
 
+/**
+ * Unread messages of one folder with the UIDVALIDITY generation they belong
+ * to. "Mark all read" stores \Seen for exactly these UIDs.
+ */
+export function listUnreadMessageRows(
+  accountId: string,
+  path: string,
+): Array<{ id: number; uid: number; uid_validity: number }> {
+  return getDb()
+    .query(
+      `SELECT id, uid, uid_validity FROM message
+       WHERE account_id = ? AND mailbox_path = ? AND is_unread = 1
+       ORDER BY id`,
+    )
+    .all(accountId, path) as Array<{ id: number; uid: number; uid_validity: number }>;
+}
+
+/**
+ * Mark the given messages read and refresh the threads that held them. Only
+ * those rows change, so mail in other folders of the same conversation stays
+ * unread and its thread keeps `has_unread`. Returns how many rows changed.
+ */
+export function markMessagesRead(ids: number[]): number {
+  if (!ids.length) return 0;
+  const db = getDb();
+  return db.transaction(() => {
+    const find = db.query("SELECT thread_id FROM message WHERE id = ? AND is_unread = 1");
+    const update = db.query("UPDATE message SET is_unread = 0 WHERE id = ? AND is_unread = 1");
+    const threads = new Set<number>();
+    let changes = 0;
+    for (const id of ids) {
+      const row = find.get(id) as { thread_id: number } | null;
+      if (!row) continue;
+      update.run(id);
+      threads.add(row.thread_id);
+      changes += 1;
+    }
+    for (const threadId of threads) recomputeThread(threadId);
+    return changes;
+  })();
+}
+
+/**
+ * Mark every unread message of one folder read locally, without touching the
+ * server. Used for accounts that have no IMAP connection to store the flag on.
+ */
+export function markMailboxMessagesRead(accountId: string, path: string): number {
+  return markMessagesRead(
+    listUnreadMessageRows(accountId, path).map((row) => row.id),
+  );
+}
+
 export function updateMessageFlags(
   id: number,
   flags: { isUnread?: boolean; isStarred?: boolean },

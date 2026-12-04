@@ -151,6 +151,22 @@ export const api = {
       `/api/mailboxes${accountId ? `?account=${encodeURIComponent(accountId)}` : ""}`,
     ),
 
+  /**
+   * Mark a whole scope read. No account id means the unified inbox; an
+   * account id without a path means that account's inbox; account id + path
+   * means one inbox or spam folder. `failures` lists the folders the server
+   * could not reach, so a partial run still reports what did change.
+   */
+  markAllRead: (input: { accountId?: string; path?: string }) =>
+    request<{
+      ok: true;
+      updated: number;
+      failures: Array<{ accountId: string; path: string; error: string }>;
+    }>("/api/mailboxes/read-all", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
   threads: (params: URLSearchParams) =>
     request<{ threads: import("@shared/types").ThreadSummary[]; total: number }>(
       `/api/threads?${params.toString()}`,

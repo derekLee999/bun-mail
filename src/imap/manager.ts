@@ -22,6 +22,8 @@ import {
   indexMessage,
   listMailboxRows,
   listMessagesByThread,
+  listUnreadMessageRows,
+  markMessagesRead,
   recomputeThread,
   replaceMailboxes,
   updateMessageFlags,
@@ -51,6 +53,13 @@ import {
 import { errorMessage, log, makeSnippet, withTimeout } from "../util.ts";
 
 export type EventSink = (event: Record<string, unknown>) => void;
+
+/**
+ * UIDs per UID STORE command in "mark all read". RFC 3501 caps a command line
+ * at 1000 octets, and a UID list spends about seven per entry, so a hundred
+ * keeps every batch inside the limit even for seven-digit UIDs.
+ */
+const UID_STORE_BATCH = 100;
 
 export interface FlagPatch {
   isUnread?: boolean;
@@ -169,6 +178,8 @@ export class AccountRuntime {
   private chain: Promise<unknown> = Promise.resolve();
   private initialSyncDone = false;
   private backgroundSyncStarted = false;
+  /** Set while a bulk flag change stores \Seen for many UIDs at once. */
+  private bulkFlagging = false;
 
   constructor(
     public account: AccountRow,
@@ -377,6 +388,10 @@ export class AccountRuntime {
     const mailbox = client.mailbox;
     if (!mailbox || mailbox.path !== data.path) return;
     if (typeof data.uid !== "number" || !data.flags) return;
+    // A bulk store makes the server report every flagged message. The local
+    // rows are updated once for the whole batch, so the per-message path would
+    // only repeat that work and flood the UI with one event per message.
+    if (this.bulkFlagging) return;
     const row = getMessageByUid(
       this.account.id,
       data.path,
@@ -684,6 +699,59 @@ export class AccountRuntime {
         threadId,
         origin: "flags",
       });
+    });
+  }
+
+  /**
+   * Mark every unread message of one folder read.
+   *
+   * The UIDs are stored in batches and the local rows follow batch by batch,
+   * so a batch that fails leaves only the untouched remainder unread instead
+   * of a folder that disagrees with the server. Returns how many messages
+   * changed.
+   */
+  markMailboxRead(path: string): Promise<number> {
+    return this.enqueue(async () => {
+      const rows = listUnreadMessageRows(this.account.id, path);
+      if (!rows.length) return 0;
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(path);
+      this.bulkFlagging = true;
+      let updated = 0;
+      try {
+        // A UID identifies a message only inside one UIDVALIDITY generation.
+        // After the server rebuilt the folder the cached UIDs can point at
+        // other mail, so resync and refuse instead of flagging the wrong one.
+        const serverValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
+        if (rows.some((row) => Number(row.uid_validity) !== serverValidity)) {
+          void this.syncMailbox(path).catch(() => {});
+          throw new Error("文件夹在服务器上已重建，正在重新同步，请稍后再试");
+        }
+        for (let i = 0; i < rows.length; i += UID_STORE_BATCH) {
+          const batch = rows.slice(i, i + UID_STORE_BATCH);
+          // A row without a UID has no server copy to flag; it is still read
+          // locally so the folder ends up fully read.
+          const uids = batch.map((row) => Number(row.uid)).filter((uid) => uid > 0);
+          if (uids.length) {
+            // ImapFlow reports a refused store by resolving to false instead of
+            // throwing, and `.SILENT` keeps the server from answering with one
+            // FETCH per message. Marking the rows read after a refused store
+            // would leave the folder read here and unread on the server.
+            const stored = await client.messageFlagsAdd(uids, ["\\Seen"], {
+              uid: true,
+              silent: true,
+            });
+            if (!stored) throw new Error("服务器没有接受已读标记，请稍后重试");
+          }
+          updated += markMessagesRead(batch.map((row) => row.id));
+        }
+      } finally {
+        this.bulkFlagging = false;
+        lock.release();
+      }
+      await this.reselectInbox(client);
+      if (updated > 0) this.emit({ type: "mail", accountId: this.account.id });
+      return updated;
     });
   }
 
@@ -1027,6 +1095,10 @@ export class AccountManager {
 
   setThreadFlags(accountId: string, threadId: number, flags: FlagPatch): Promise<void> {
     return this.requireRuntime(accountId).setThreadFlags(threadId, flags);
+  }
+
+  markMailboxRead(accountId: string, path: string): Promise<number> {
+    return this.requireRuntime(accountId).markMailboxRead(path);
   }
 
   deleteMessage(accountId: string, messageId: number): Promise<void> {

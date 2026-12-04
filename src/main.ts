@@ -90,6 +90,7 @@ import {
   startDeviceFlow,
 } from "./auth/microsoft.ts";
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
+import { markAllRead, MarkAllReadError } from "./imap/read-all.ts";
 import {
   BmailError,
 } from "./accounts/bmail.ts";
@@ -1027,6 +1028,30 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           };
         });
         return json(boxes, 200, cors);
+      }
+
+      // "Mark all read" exists only for the inbox (one account's or the unified
+      // one) and for the spam folder; `markAllRead` decides what a request
+      // reaches and reports the folders it could not store the flag on.
+      if (pathname === "/api/mailboxes/read-all" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          accountId?: unknown;
+          path?: unknown;
+        } | null;
+        try {
+          const result = await markAllRead(
+            manager,
+            {
+              accountId: typeof body?.accountId === "string" ? body.accountId : undefined,
+              path: typeof body?.path === "string" ? body.path : undefined,
+            },
+            (accountId) => broadcast({ type: "mail", accountId }),
+          );
+          return json({ ok: true, ...result }, 200, cors);
+        } catch (error) {
+          if (error instanceof MarkAllReadError) return fail(error.message, error.status, cors);
+          throw error;
+        }
       }
 
       // ----------------------------------------------------------- threads

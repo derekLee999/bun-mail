@@ -32,6 +32,7 @@ import {
   PlusIcon,
   SearchIcon,
   CloseIcon,
+  MailCheckIcon,
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
 import {
@@ -152,6 +153,7 @@ export default function App() {
   const [reauthAccount, setReauthAccount] = useState<Account | null>(null);
   const [renameAccount, setRenameAccount] = useState<Account | null>(null);
   const [unreadOnly, setUnreadOnly] = useState(loadUnreadOnly);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [translateTarget, setTranslateTarget] = useState<TranslateTarget>(loadTranslateTarget);
@@ -537,6 +539,84 @@ export default function App() {
     },
     [detail, scheduleRefresh, showToast],
   );
+
+  // "Mark all read" belongs to the inbox (one account's or the unified one)
+  // and to the spam folder, and only while that scope still has unread mail.
+  // Drafts, Trash, Sent, flagged and search views never offer it. An empty
+  // target is the unified inbox: every account's inbox and nothing else.
+  const markAllReadTarget = useMemo(() => {
+    if (query.trim()) return null;
+    if (selection.kind === "unified") return {};
+    if (selection.kind === "account") return { accountId: selection.accountId };
+    if (
+      selection.kind === "mailbox" &&
+      (selection.role === "inbox" || selection.role === "spam")
+    ) {
+      return { accountId: selection.accountId, path: selection.path };
+    }
+    return null;
+  }, [query, selection]);
+
+  // The sidebar counts are per folder, so the icon follows the same numbers:
+  // unread spam alone never brings it up while the inbox is read.
+  const markAllReadUnread = useMemo(() => {
+    if (!markAllReadTarget) return 0;
+    if (markAllReadTarget.path) {
+      const box = mailboxes.find(
+        (item) =>
+          item.accountId === markAllReadTarget.accountId &&
+          item.path === markAllReadTarget.path,
+      );
+      return box?.unread ?? 0;
+    }
+    return mailboxes
+      .filter(
+        (box) =>
+          box.role === "inbox" &&
+          (!markAllReadTarget.accountId || box.accountId === markAllReadTarget.accountId),
+      )
+      .reduce((sum, box) => sum + (box.unread ?? 0), 0);
+  }, [mailboxes, markAllReadTarget]);
+
+  const markAllRead = useCallback(async () => {
+    if (!markAllReadTarget || markingAllRead) return;
+    setMarkingAllRead(true);
+    try {
+      const result = await api.markAllRead(markAllReadTarget);
+      if (result.failures.length) {
+        const failed = result.failures
+          .map(
+            (failure) =>
+              accounts.find((account) => account.id === failure.accountId)?.email ??
+              failure.path,
+          )
+          .join("、");
+        showToast(`部分账号未能标为已读：${failed}（${result.failures[0].error}）`);
+      } else {
+        showToast(
+          result.updated > 0 ? `已将 ${result.updated} 封邮件标为已读` : "没有未读邮件",
+        );
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setMarkingAllRead(false);
+      // The server already holds the new state; reload the list, the sidebar
+      // counts and the open conversation from it instead of guessing locally.
+      void refreshThreads(false);
+      void refreshMailboxes();
+      const threadId = selectedRef.current;
+      if (threadId != null) void loadThread(threadId, { silent: true, markRead: false });
+    }
+  }, [
+    accounts,
+    loadThread,
+    markAllReadTarget,
+    markingAllRead,
+    refreshMailboxes,
+    refreshThreads,
+    showToast,
+  ]);
 
   const confirmAction = useCallback(
     (title: string, message: string, confirmLabel = "删除"): Promise<boolean> => {
@@ -1399,6 +1479,20 @@ export default function App() {
         <header className="list-toolbar" data-tauri-drag-region="deep">
           <div className="list-title-row">
             <h2>{title}</h2>
+            {markAllReadTarget && markAllReadUnread > 0 && (
+              <div className="list-tools">
+                <button
+                  type="button"
+                  className="icon-button"
+                  title="全部标为已读"
+                  aria-label="全部标为已读"
+                  disabled={markingAllRead}
+                  onClick={() => void markAllRead()}
+                >
+                  <MailCheckIcon size={16} />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="search-row">
