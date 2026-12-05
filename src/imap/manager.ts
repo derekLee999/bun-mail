@@ -1,5 +1,6 @@
 import { ImapFlow } from "imapflow";
 import type { ImapFlowOptions } from "imapflow";
+import { existsSync } from "node:fs";
 import type { ProviderId, ServerSettings, SyncStatus } from "../../shared/types.ts";
 import {
   APP_VERSION,
@@ -9,23 +10,29 @@ import {
   INITIAL_HEADER_LIMIT,
   MAX_IDLE_MS,
   POLL_INTERVAL_MS,
+  PREFETCH_LIMIT,
   SECONDARY_HEADER_LIMIT,
 } from "../config.ts";
 import {
   deleteDraftsByServerMessageId,
   deleteFromIndex,
   deleteMessageRow,
+  getAttachment,
   getMailboxState,
   getMessageBody,
   getMessageByUid,
   getMessageRow,
   indexMessage,
+  listInboxMessagesWithoutBody,
   listMailboxRows,
+  listMessagesAfterId,
   listMessagesByThread,
   listUnreadMessageRows,
   markMessagesRead,
+  maxMessageId,
   recomputeThread,
   replaceMailboxes,
+  setMessageStructure,
   updateMessageFlags,
   updateMessageSnippet,
   type AccountRow,
@@ -50,7 +57,16 @@ import {
   resolveAccountServers,
   resolveServers,
 } from "./providers.ts";
-import { errorMessage, log, makeSnippet, withTimeout } from "../util.ts";
+import {
+  fetchAttachmentPart,
+  fetchStructure,
+  fetchTextBody,
+  storeAttachmentPart,
+  storeTextBody,
+} from "./prefetch.ts";
+import { attachmentParts } from "./structure.ts";
+import { errorMessage, log, makeSnippet, sleep, withTimeout } from "../util.ts";
+import { notifyNewMail } from "../notifications.ts";
 
 export type EventSink = (event: Record<string, unknown>) => void;
 
@@ -176,6 +192,10 @@ export class AccountRuntime {
   private idleSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private retries = 0;
   private chain: Promise<unknown> = Promise.resolve();
+  /** User actions waiting for, or holding, the queue. */
+  private userWaiting = 0;
+  /** Body prefetch runs one after another behind every waiting user action. */
+  private backgroundChain: Promise<unknown> = Promise.resolve();
   private initialSyncDone = false;
   private backgroundSyncStarted = false;
   /** Set while a bulk flag change stores \Seen for many UIDs at once. */
@@ -253,10 +273,14 @@ export class AccountRuntime {
       replaceMailboxes(this.account.id, toMailboxDescriptors(list));
 
       this.setStatus({ state: "syncing", progress: "INBOX" });
-      const result = await this.doSync("INBOX", INITIAL_HEADER_LIMIT);
-      if (result.added > 0) {
-        this.emit({ type: "mail", accountId: this.account.id, added: result.added });
-      }
+      // doSync announces newly stored mail itself, so connecting does not
+      // have to repeat the event here.
+      await this.doSync("INBOX", INITIAL_HEADER_LIMIT);
+      // The newest INBOX messages are the ones opened first, so their body
+      // text is fetched ahead of time.
+      this.prefetch(
+        listInboxMessagesWithoutBody(this.account.id, PREFETCH_LIMIT).map((row) => row.id),
+      );
 
       this.initialSyncDone = true;
       this.attachWatchers(client);
@@ -419,13 +443,103 @@ export class AccountRuntime {
     this.pollTimer = null;
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+  private enqueue<T>(task: () => Promise<T>, fromUser = true): Promise<T> {
+    if (fromUser) this.userWaiting += 1;
     const run = this.chain.then(task, task);
     this.chain = run.then(
       () => undefined,
       () => undefined,
     );
-    return run;
+    return run.finally(() => {
+      if (fromUser) this.userWaiting -= 1;
+    });
+  }
+
+  /**
+   * Queues a body prefetch for these messages. Each message takes one turn in
+   * the same queue as user actions, and the next one is only queued once no
+   * user action is waiting, so opening a message never sits behind a batch.
+   */
+  prefetch(messageIds: number[]): void {
+    const ids = [...new Set(messageIds)].slice(0, PREFETCH_LIMIT);
+    if (!ids.length) return;
+    const run = async () => {
+      for (const id of ids) {
+        while (this.userWaiting > 0 && !this.stopped) await sleep(100);
+        if (this.stopped) return;
+        try {
+          await this.enqueue(() => this.prefetchOne(id), false);
+        } catch {
+          // prefetchOne already logged it; a broken connection ends the batch.
+          return;
+        }
+        await sleep(20);
+      }
+    };
+    this.backgroundChain = this.backgroundChain.then(run, run);
+  }
+
+  private async prefetchOne(messageId: number): Promise<void> {
+    let row = getMessageRow(messageId);
+    if (!row || row.body_state === 1) return;
+    // A draft needs its full headers and files to reopen in the composer.
+    if (row.is_draft || row.role === "drafts") return;
+    const client = this.requireClient();
+    const lock = await client.getMailboxLock(row.mailbox_path);
+    let body: Awaited<ReturnType<typeof fetchTextBody>>;
+    try {
+      if (!row.structure_json) {
+        // Mail stored before the structure was kept: ask for it once.
+        const parts = await fetchStructure(client, row);
+        if (!parts) return;
+        setMessageStructure(row.id, JSON.stringify(parts), attachmentParts(parts).length > 0);
+        recomputeThread(row.thread_id);
+        row = getMessageRow(messageId)!;
+      }
+      body = await fetchTextBody(client, row);
+    } catch (error) {
+      log("imap", `${this.account.email} body prefetch failed: ${errorMessage(error)}`);
+      throw error;
+    } finally {
+      lock.release();
+    }
+    await this.reselectInbox(client);
+    if (!body) return;
+    storeTextBody(row, body);
+    this.emit({
+      type: "thread",
+      accountId: this.account.id,
+      threadId: row.thread_id,
+      origin: "flags",
+    });
+  }
+
+  /**
+   * Downloads one attachment the message's structure announced and returns
+   * its local path. Only that part is fetched, not the whole message.
+   */
+  downloadAttachment(messageId: number, attachmentId: number): Promise<string> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      const attachment = getAttachment(attachmentId);
+      if (!row || !attachment || attachment.message_id !== messageId) {
+        throw new Error("附件不存在");
+      }
+      if (attachment.local_path && existsSync(attachment.local_path)) {
+        return attachment.local_path;
+      }
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      let content: Buffer | null;
+      try {
+        content = await fetchAttachmentPart(client, row, attachment);
+      } finally {
+        lock.release();
+      }
+      await this.reselectInbox(client);
+      if (!content) throw new Error("服务器上找不到这个附件");
+      return storeAttachmentPart(this.account.id, row, attachment, content);
+    });
   }
 
   /**
@@ -457,6 +571,16 @@ export class AccountRuntime {
     this.setStatus({ state: "syncing", progress: path });
     try {
       const role = mailboxRole(path);
+      // A banner needs the messages this sync stores, so note where the folder
+      // stood. The first sync of a folder (and a rebuild after UIDVALIDITY
+      // changed) is a backfill rather than "new mail" and stays silent.
+      const previous = getMailboxState(this.account.id, path);
+      const serverValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
+      const announce =
+        path.toUpperCase() === "INBOX" &&
+        previous !== null &&
+        Number(previous.uid_validity) === serverValidity;
+      const beforeId = announce ? maxMessageId(this.account.id, path) : 0;
       const result = await syncMailbox(
         { accountId: this.account.id, client, role },
         path,
@@ -469,6 +593,19 @@ export class AccountRuntime {
         progress: undefined,
         message: undefined,
       });
+      // Every sync ends here: the connect, the IDLE push, the poll, the
+      // on-demand folder sync and the manual refresh. The UI only reloads the
+      // list on a "mail" event, so without this new mail that IDLE or the
+      // poll stored would stay invisible until the user refreshes by hand.
+      if (result.added > 0) {
+        this.emit({ type: "mail", accountId: this.account.id, added: result.added });
+        if (announce) {
+          const fresh = listMessagesAfterId(this.account.id, path, beforeId, PREFETCH_LIMIT);
+          notifyNewMail(fresh.slice(0, 3), result.added);
+          // Mail that just arrived is what the user reads next.
+          this.prefetch(fresh.map((row) => row.id));
+        }
+      }
       return result;
     } catch (error) {
       const message = errorMessage(error);
@@ -1083,6 +1220,15 @@ export class AccountManager {
 
   fillPreviews(accountId: string, messageIds: number[]) {
     return this.requireRuntime(accountId).fillPreviews(messageIds);
+  }
+
+  /** Background body prefetch; does nothing for an account that is not running. */
+  prefetch(accountId: string, messageIds: number[]): void {
+    this.runtimes.get(accountId)?.prefetch(messageIds);
+  }
+
+  downloadAttachment(accountId: string, messageId: number, attachmentId: number): Promise<string> {
+    return this.requireRuntime(accountId).downloadAttachment(messageId, attachmentId);
   }
 
   loadBody(accountId: string, messageId: number) {

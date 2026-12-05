@@ -1,5 +1,5 @@
 import type { ImapFlow } from "imapflow";
-import type { ListResponse } from "imapflow";
+import type { ListResponse, MessageStructureObject } from "imapflow";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { MailboxRole } from "../../shared/types.ts";
@@ -21,6 +21,7 @@ import {
   indexMessage,
   listAttachments,
   listMessageUids,
+  messageExists,
   recomputeThread,
   saveMessageBody,
   updateMessageAttachmentFlag,
@@ -31,6 +32,7 @@ import {
 } from "../db/repo.ts";
 import { parseMessage } from "../mime/parse.ts";
 import { extractPreview } from "../mime/preview.ts";
+import { attachmentParts, flattenStructure } from "./structure.ts";
 import {
   errorMessage,
   log,
@@ -204,6 +206,8 @@ export interface IngestInput {
       cc?: Array<{ name?: string; address?: string }>;
     };
     headers?: Buffer;
+    /** Parsed BODYSTRUCTURE; absent when the fetch did not ask for it. */
+    bodyStructure?: MessageStructureObject;
   };
 }
 
@@ -230,6 +234,10 @@ export function ingestMessage(input: IngestInput): number {
 
   const threadId = resolveThread(accountId, refs, subject, "", dateReceived);
 
+  // The structure says which leaves are body text and which are files, so the
+  // list can show the attachment mark before the message is ever opened.
+  const parts = msg.bodyStructure ? flattenStructure(msg.bodyStructure) : null;
+
   const id = upsertMessage({
     accountId,
     mailboxPath,
@@ -250,7 +258,7 @@ export function ingestMessage(input: IngestInput): number {
     sortDate: dateReceived,
     snippet: "",
     size: Number(msg.size ?? 0),
-    hasAttachment: false,
+    hasAttachment: parts ? attachmentParts(parts).length > 0 : false,
     isUnread: !flags.has("\\Seen"),
     isStarred: flags.has("\\Flagged"),
     isDraft: role === "drafts" || flags.has("\\Draft"),
@@ -259,6 +267,7 @@ export function ingestMessage(input: IngestInput): number {
     isTrash: role === "trash",
     isSpam: role === "spam",
     bodyState: 0,
+    structureJson: parts ? JSON.stringify(parts) : null,
     createdAt: new Date().toISOString(),
   });
 
@@ -344,7 +353,20 @@ export async function syncMailbox(
 
     // Drafts are small and are replaced by UID on every save; scan the whole
     // folder so deleted/replaced copies can be reconciled reliably.
-    const startUid = isDrafts ? 0 : state ? safeNonNegativeInt(state.uid_next) : 0;
+    //
+    // A first sync of a folder that already holds more mail than the limit
+    // starts at the newest messages. Fetching `1:*` and stopping at the limit
+    // would fill the list with the oldest mail and leave the newest one for
+    // later syncs. UIDs are not contiguous (expunged mail leaves gaps), so the
+    // window can return fewer than `limit` messages; `max(1, ...)` keeps the
+    // range valid for folders that fit in the limit, and a server that omits
+    // UIDNEXT leaves nothing to anchor the window to, so it keeps `1:*`.
+    const syncLimit = options.limit && options.limit > 0 ? options.limit : 0;
+    const firstSyncStart =
+      !isDrafts && !state && syncLimit > 0 && serverUidNext > 0
+        ? Math.max(1, serverUidNext - syncLimit)
+        : 0;
+    const startUid = isDrafts ? 0 : state ? safeNonNegativeInt(state.uid_next) : firstSyncStart;
     const empty = existsCount === 0;
 
     if (empty && !state) {
@@ -366,6 +388,10 @@ export async function syncMailbox(
       return { added: 0, scanned: 0, uidValidity, uidNext: nextUid, limitHit: false };
     }
 
+    // The stored cursor is the floor. A server that omits UIDNEXT reports 0,
+    // and one whose UIDNEXT lags behind the highest UID it handed out must
+    // not pull the cursor backwards either, or every later sync re-fetches
+    // the folder. Within one UIDVALIDITY a UID never decreases.
     if (
       !isDrafts &&
       !empty &&
@@ -373,16 +399,17 @@ export async function syncMailbox(
       startUid >= serverUidNext &&
       state?.exists_count === existsCount
     ) {
+      const nextUid = Math.max(serverUidNext, startUid);
       upsertMailboxState({
         accountId,
         path,
         uidValidity,
-        uidNext: serverUidNext,
+        uidNext: nextUid,
         highestModSeq,
         existsCount,
         lastSyncedAt: new Date().toISOString(),
       });
-      return { added: 0, scanned: 0, uidValidity, uidNext: serverUidNext, limitHit: false };
+      return { added: 0, scanned: 0, uidValidity, uidNext: nextUid, limitHit: false };
     }
 
     const range = startUid > 0 ? `${startUid}:*` : "1:*";
@@ -399,6 +426,12 @@ export async function syncMailbox(
       batch = [];
       getDb().transaction(() => {
         for (const pendingMessage of pending) {
+          // A message that is already stored is refreshed in place; only a
+          // row that was not there yet is new mail. Counting fetched messages
+          // instead made every re-fetch look like new mail.
+          if (!messageExists(accountId, path, uidValidity, Number(pendingMessage.uid))) {
+            added += 1;
+          }
           ingestMessage({
             accountId,
             mailboxPath: path,
@@ -419,13 +452,15 @@ export async function syncMailbox(
         internalDate: true,
         size: true,
         headers: ["message-id", "references", "in-reply-to"],
+        // Metadata only: it tells the body text apart from the attachments,
+        // so neither has to be downloaded to know which is which.
+        bodyStructure: true,
       },
       { uid: true },
     )) {
       lastUid = Math.max(lastUid, Number(msg.uid));
       batch.push(msg as unknown as IngestInput["msg"]);
       scanned += 1;
-      added += 1;
       if (batch.length >= batchSize) flushBatch();
       options.onProgress?.(scanned);
       if (options.limit && scanned >= options.limit) {
@@ -439,13 +474,12 @@ export async function syncMailbox(
       await reconcileDraftMailbox(context, path, uidValidity, existsCount);
     }
 
-    // If the server never supplied UIDNEXT, derive it from the highest UID
-    // we actually saw. This is also the correct value after a limited sync.
+    // A limited sync continues right after the last UID it saw. Otherwise the
+    // cursor moves to UIDNEXT, but never behind a UID the folder handed out
+    // or behind where the last sync stood (see the floor above).
     const nextUid = limitHit
       ? lastUid + 1
-      : serverUidNext > 0
-        ? serverUidNext
-        : Math.max(lastUid + 1, 1);
+      : Math.max(serverUidNext, lastUid + 1, startUid, 1);
     upsertMailboxState({
       accountId,
       path,

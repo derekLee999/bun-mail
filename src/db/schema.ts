@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS message (
   is_spam INTEGER NOT NULL DEFAULT 0,
   body_state INTEGER NOT NULL DEFAULT 0,
   show_images INTEGER NOT NULL DEFAULT 0,
+  -- Flattened BODYSTRUCTURE leaves; lets the body text be fetched without the
+  -- attachments and an attachment be downloaded later by its part id.
+  structure_json TEXT,
   created_at TEXT NOT NULL,
   UNIQUE(account_id, mailbox_path, uid_validity, uid)
 );
@@ -151,6 +154,23 @@ CREATE TABLE IF NOT EXISTS draft (
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- Signatures are global: one list, reused by every account. Each account then
+-- picks which signature (or none) to use for new mail and for replies.
+CREATE TABLE IF NOT EXISTS signature (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  html TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_signature (
+  account_id TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+  new_signature_id TEXT REFERENCES signature(id) ON DELETE SET NULL,
+  reply_signature_id TEXT REFERENCES signature(id) ON DELETE SET NULL
 );
 
 -- Translated paragraphs survive restarts. The key is a digest of

@@ -182,6 +182,7 @@ type TranslateStatus = "idle" | "working" | "done" | "partial" | "error";
 function MessageBodyView({
   messageId,
   body,
+  snippet,
   loadError,
   onRetry,
   initialShowImages,
@@ -194,6 +195,8 @@ function MessageBodyView({
 }: {
   messageId: number;
   body: MessageBody | null;
+  /** List preview shown while the full body is still on its way. */
+  snippet?: string;
   loadError?: string;
   onRetry?: () => void;
   initialShowImages: boolean;
@@ -354,6 +357,7 @@ function MessageBodyView({
     return (
       <div className="body-loading">
         <span className="spinner" /> 正在从服务器加载正文…
+        {snippet ? <p className="body-loading-snippet">{snippet}</p> : null}
       </div>
     );
   }
@@ -571,6 +575,7 @@ function MessageCard({
         <MessageBodyView
           messageId={message.id}
           body={body ?? null}
+          snippet={message.snippet}
           loadError={bodyError}
           onRetry={() => onRetryBody(message.id)}
           initialShowImages={message.showImages}

@@ -8,10 +8,17 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
 } from "react";
-import type { Account, OutgoingAttachment } from "@shared/types";
+import type {
+  Account,
+  OutgoingAttachment,
+  SignatureKind,
+  SignatureState,
+} from "@shared/types";
 import { senderNameFor } from "@shared/account";
+import DOMPurify from "dompurify";
 import { api } from "../api.ts";
 import {
+  bodyHasContentWithoutSignature,
   escapeHtml,
   fileToBase64,
   formatBytes,
@@ -59,6 +66,12 @@ export interface ComposerSeed {
   draftMessageId?: number | null;
   /** Files restored when a saved draft is reopened. */
   attachments?: OutgoingAttachment[];
+  /**
+   * Which default signature applies: "new" for a fresh message, "reply" for
+   * replies and forwards. Omitted for reopened drafts, whose body already
+   * holds whatever signature was saved with them.
+   */
+  signatureKind?: SignatureKind;
 }
 
 export interface ComposerCloseInfo {
@@ -143,6 +156,10 @@ export default function Composer({
   const [marks, setMarks] = useState<Record<string, boolean>>({});
   const [dragActive, setDragActive] = useState(false);
   const [readingFiles, setReadingFiles] = useState(false);
+  const [signatureState, setSignatureState] = useState<SignatureState | null>(null);
+  const [signatureId, setSignatureId] = useState<string | null>(null);
+  /** Close confirmation shown when the body still holds unsaved text. */
+  const [closePrompt, setClosePrompt] = useState(false);
 
   const editorRef = useRef<HTMLDivElement | null>(null);
   const toInputRef = useRef<HTMLInputElement | null>(null);
@@ -159,18 +176,27 @@ export default function Composer({
   const draftMessageIdRef = useRef<number | null>(null);
   const draftPayloadRef = useRef<Parameters<typeof api.saveDraft>[0] | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savePromiseRef = useRef<Promise<void> | null>(null);
+  const savePromiseRef = useRef<Promise<boolean> | null>(null);
   const savingDraftRef = useRef(false);
   const queuedSaveRef = useRef(false);
   const lastSaveClickRef = useRef(0);
   const lastSaveCompletedAtRef = useRef(0);
-  const performDraftSaveRef = useRef<() => Promise<void>>(async () => {});
+  const performDraftSaveRef = useRef<() => Promise<boolean>>(async () => true);
   const openRef = useRef(open);
   const sendingRef = useRef(sending);
   const emptyDraftRef = useRef(false);
   const lastRangeRef = useRef<Range | null>(null);
   const closingRef = useRef(false);
   const sentRef = useRef(false);
+  const accountIdRef = useRef("");
+  const editorReadyRef = useRef(false);
+  const signatureStateRef = useRef<SignatureState | null>(null);
+  /** Exact HTML of the signature block we inserted, to spot user edits. */
+  const signatureHtmlRef = useRef<string | null>(null);
+  /** True once the user picked a signature by hand in the "更多" menu. */
+  const signatureChosenRef = useRef(false);
+  /** Element that had focus when the close confirmation opened. */
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const selectedAccount = useMemo(
     () => accounts.find((account) => account.id === accountId) ?? null,
@@ -186,12 +212,120 @@ export default function Composer({
     setBodyEmpty(htmlIsEmpty(nextHtml));
   }, []);
 
+  // ---------------------------------------------------------------- signature
+  //
+  // The signature is one marked block inside the body. It comes from the
+  // sender account's default when the sheet opens, follows the account when
+  // the sender changes, and can be replaced by hand from the "更多" menu.
+  const signatureKind = seed?.signatureKind ?? null;
+
+  const insertSignatureBlock = useCallback(
+    (editor: HTMLDivElement, html: string, id: string, aboveQuote: boolean) => {
+      const block = document.createElement("div");
+      block.setAttribute("data-bunmail-signature", id);
+      block.innerHTML = html;
+      const anchor = aboveQuote
+        ? editor.querySelector(".bunmail-quote-header, blockquote")
+        : null;
+      if (anchor && anchor.parentElement === editor) {
+        editor.insertBefore(block, anchor);
+      } else {
+        editor.appendChild(block);
+      }
+      return block;
+    },
+    [],
+  );
+
+  const applyDefaultSignature = useCallback(() => {
+    const state = signatureStateRef.current;
+    const editor = editorRef.current;
+    if (!state || !editor || !editorReadyRef.current || !signatureKind) return;
+    if (signatureChosenRef.current) return;
+    const existing = editor.querySelector<HTMLElement>("[data-bunmail-signature]");
+    if (existing) {
+      // A signature the user has typed into stays exactly as it is.
+      if (existing.innerHTML !== signatureHtmlRef.current) return;
+      existing.remove();
+    }
+    signatureHtmlRef.current = null;
+    const id = state.defaults[accountIdRef.current]?.[signatureKind] ?? null;
+    const signature = id
+      ? (state.signatures.find((item) => item.id === id) ?? null)
+      : null;
+    setSignatureId(signature?.id ?? null);
+    if (signature) {
+      const block = insertSignatureBlock(
+        editor,
+        DOMPurify.sanitize(signature.html),
+        signature.id,
+        signatureKind === "reply" && !state.belowQuote,
+      );
+      signatureHtmlRef.current = block.innerHTML;
+    }
+    syncEditor();
+  }, [insertSignatureBlock, signatureKind, syncEditor]);
+
+  const chooseSignature = useCallback(
+    (id: string | null) => {
+      const state = signatureStateRef.current;
+      const editor = editorRef.current;
+      if (!state || !editor || !editorReadyRef.current) return;
+      signatureChosenRef.current = true;
+      const signature = id
+        ? (state.signatures.find((item) => item.id === id) ?? null)
+        : null;
+      editor.querySelector("[data-bunmail-signature]")?.remove();
+      signatureHtmlRef.current = null;
+      setSignatureId(signature?.id ?? null);
+      if (signature) {
+        const kind = signatureKind ?? (inReplyTo ? "reply" : "new");
+        const block = insertSignatureBlock(
+          editor,
+          DOMPurify.sanitize(signature.html),
+          signature.id,
+          kind === "reply" && !state.belowQuote,
+        );
+        signatureHtmlRef.current = block.innerHTML;
+      }
+      syncEditor();
+    },
+    [inReplyTo, insertSignatureBlock, signatureKind, syncEditor],
+  );
+
+  // Signatures are optional: a failed lookup just composes without one.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void api
+      .signatures()
+      .then((state) => {
+        if (cancelled) return;
+        signatureStateRef.current = state;
+        setSignatureState(state);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, seed]);
+
+  // Re-run when the signature list arrives or the sender account changes.
+  useEffect(() => {
+    applyDefaultSignature();
+  }, [accountId, applyDefaultSignature, signatureState]);
+
   // Reset the whole sheet whenever App hands us a new compose seed.
   useEffect(() => {
     if (!seed) return;
     const account =
       accounts.find((item) => item.id === seed.accountId) ?? accounts[0] ?? null;
     setAccountId(account?.id ?? "");
+    accountIdRef.current = account?.id ?? "";
+    editorReadyRef.current = false;
+    signatureChosenRef.current = false;
+    signatureHtmlRef.current = null;
+    setSignatureId(null);
     setTo(recipientsFrom(seed.to));
     setCc(recipientsFrom(seed.cc));
     setBcc(recipientsFrom(seed.bcc));
@@ -214,6 +348,8 @@ export default function Composer({
     setDraftWarning("");
     setFromOpen(false);
     setMoreOpen(false);
+    setClosePrompt(false);
+    previousFocusRef.current = null;
     setFormatBar(true);
     setLinkOpen(false);
     setLinkError("");
@@ -251,6 +387,8 @@ export default function Composer({
           lastRangeRef.current = null;
         }
         document.execCommand("defaultParagraphSeparator", false, "p");
+        editorReadyRef.current = true;
+        applyDefaultSignature();
       }
       syncEditor();
       if (!recipientsFrom(seed.to).length) toInputRef.current?.focus();
@@ -280,6 +418,7 @@ export default function Composer({
   useEffect(() => {
     if (!open || accountId || !accounts.length) return;
     setAccountId(accounts[0].id);
+    accountIdRef.current = accounts[0].id;
   }, [open, accountId, accounts]);
 
   // Addresses typed but not yet turned into chips still belong in the draft;
@@ -352,14 +491,15 @@ export default function Composer({
   // that writes a draft. A burst of clicks is coalesced by the 3 second
   // trailing window; every save reuses the same local id and, once synced,
   // replaces the same server copy instead of piling up duplicates.
-  const performDraftSave = useCallback(async () => {
-    if (!openRef.current || sendingRef.current || emptyDraftRef.current) return;
+  /** Resolves to false only when the save failed; nothing to save counts as done. */
+  const performDraftSave = useCallback(async (): Promise<boolean> => {
+    if (!openRef.current || sendingRef.current || emptyDraftRef.current) return true;
     if (savingDraftRef.current) {
       queuedSaveRef.current = true;
-      return;
+      return true;
     }
     const payload = draftPayloadRef.current;
-    if (!payload) return;
+    if (!payload) return true;
     const version = draftVersionRef.current;
     const editor = editorRef.current;
     const request: Parameters<typeof api.saveDraft>[0] = {
@@ -376,7 +516,7 @@ export default function Composer({
     const task = (async () => {
       try {
         const result = await api.saveDraft(request);
-        if (version !== draftVersionRef.current) return;
+        if (version !== draftVersionRef.current) return true;
         if (result.serverMessageId) {
           draftMessageIdRef.current = result.serverMessageId;
         }
@@ -384,11 +524,13 @@ export default function Composer({
         setDraftWarning(result.warning ?? "");
         setDraftTime(new Date());
         lastSaveCompletedAtRef.current = Date.now();
+        return true;
       } catch (error) {
-        if (version !== draftVersionRef.current) return;
+        if (version !== draftVersionRef.current) return true;
         setDraftState("error");
         setDraftWarning(error instanceof Error ? error.message : String(error));
         lastSaveCompletedAtRef.current = Date.now();
+        return false;
       } finally {
         if (version === draftVersionRef.current) {
           savingDraftRef.current = false;
@@ -408,7 +550,7 @@ export default function Composer({
       }
     })();
     savePromiseRef.current = task;
-    await task;
+    return task;
   }, []);
   performDraftSaveRef.current = performDraftSave;
 
@@ -880,12 +1022,73 @@ export default function Composer({
     [onClose, open, sending],
   );
 
+  const cancelClosePrompt = useCallback(() => {
+    setClosePrompt(false);
+    const previous = previousFocusRef.current;
+    previousFocusRef.current = null;
+    requestAnimationFrame(() => previous?.focus());
+  }, []);
+
+  /**
+   * Esc, the close button and a click on the backdrop all land here. Only text
+   * the user wrote asks for a confirmation: the signature is inserted on its
+   * own, and content that is already saved (or being saved right now) cannot
+   * be lost by closing.
+   */
+  const requestCloseWithConfirm = useCallback(() => {
+    if (!open || sending || closingRef.current) return;
+    const editor = editorRef.current;
+    const hasBody = bodyHasContentWithoutSignature(editor ? editor.innerHTML : html);
+    const saveInFlight = Boolean(
+      saveTimerRef.current || queuedSaveRef.current || savingDraftRef.current,
+    );
+    const alreadySaved = draftState === "saved" || draftState === "local";
+    if (!hasBody || saveInFlight || alreadySaved) {
+      void requestClose();
+      return;
+    }
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    setClosePrompt(true);
+  }, [draftState, html, open, requestClose, sending]);
+
+  /** "丢弃": drop the unsaved text and close. A copy saved earlier stays. */
+  const discardAndClose = useCallback(() => {
+    setClosePrompt(false);
+    void requestClose();
+  }, [requestClose]);
+
+  /** "存草稿": save now, then close once the draft is stored. */
+  const saveDraftAndClose = useCallback(async () => {
+    if (!open || sending || closingRef.current) return;
+    const version = draftVersionRef.current;
+    setClosePrompt(false);
+    // This explicit save replaces a click still waiting in the debounce
+    // window; a save already in flight has to finish first.
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    queuedSaveRef.current = false;
+    if (savePromiseRef.current) await savePromiseRef.current.catch(() => false);
+    if (draftVersionRef.current !== version) return;
+    const saved = await performDraftSaveRef.current();
+    // A failed save keeps the window open: the status line shows the error
+    // and the text is still there to retry or discard.
+    if (!saved || draftVersionRef.current !== version) return;
+    await requestClose();
+  }, [open, requestClose, sending]);
+
   // Escape closes the sheet (or the nearest popover first); Cmd/Ctrl+Enter
   // sends without leaving the body.
   useEffect(() => {
     if (!open) return;
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (closePrompt) {
+          event.preventDefault();
+          cancelClosePrompt();
+          return;
+        }
         if (fromOpen) {
           setFromOpen(false);
           return;
@@ -899,17 +1102,28 @@ export default function Composer({
           return;
         }
         event.preventDefault();
-        void requestClose();
+        requestCloseWithConfirm();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
         event.preventDefault();
+        // The confirmation owns the keyboard while it is open.
+        if (closePrompt) return;
         void send();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [fromOpen, linkOpen, moreOpen, open, requestClose, send]);
+  }, [
+    cancelClosePrompt,
+    closePrompt,
+    fromOpen,
+    linkOpen,
+    moreOpen,
+    open,
+    requestCloseWithConfirm,
+    send,
+  ]);
 
   // Dismiss popovers on an outside click.
   useEffect(() => {
@@ -948,7 +1162,7 @@ export default function Composer({
     <div
       className="composer-overlay"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) void requestClose();
+        if (event.target === event.currentTarget) requestCloseWithConfirm();
       }}
     >
       <section
@@ -957,6 +1171,7 @@ export default function Composer({
         aria-modal="true"
         aria-label="写邮件"
         aria-busy={sending}
+        inert={closePrompt}
       >
         <header className="composer-topbar">
           <div className="composer-top-left">
@@ -965,7 +1180,7 @@ export default function Composer({
               title="关闭"
               aria-label="关闭"
               disabled={sending}
-              onClick={() => void requestClose()}
+              onClick={requestCloseWithConfirm}
             >
               <CloseIcon size={16} />
             </button>
@@ -1010,6 +1225,26 @@ export default function Composer({
                 </button>
                 {moreOpen && (
                   <div className="composer-popover composer-more-menu" role="menu">
+                    {signatureState && signatureState.signatures.length ? (
+                      <label className="composer-more-signature">
+                        <span>签名</span>
+                        <select
+                          value={signatureId ?? ""}
+                          aria-label="签名"
+                          onChange={(event) => {
+                            setMoreOpen(false);
+                            chooseSignature(event.target.value || null);
+                          }}
+                        >
+                          <option value="">无</option>
+                          {signatureState.signatures.map((signature) => (
+                            <option key={signature.id} value={signature.id}>
+                              {signature.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
                     <button
                       role="menuitem"
                       onClick={() => {
@@ -1134,6 +1369,7 @@ export default function Composer({
                         aria-selected={account.id === accountId}
                         onClick={() => {
                           setAccountId(account.id);
+                          accountIdRef.current = account.id;
                           setFromOpen(false);
                         }}
                       >
@@ -1521,6 +1757,51 @@ export default function Composer({
           <span className="composer-signature">Bun Mail</span>
         </footer>
       </section>
+
+      {closePrompt && (
+        <div
+          className="modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) cancelClosePrompt();
+          }}
+        >
+          <div
+            className="modal confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="composer-close-title"
+            aria-describedby="composer-close-message"
+          >
+            <header className="modal-header">
+              <div className="modal-title">
+                <h2 id="composer-close-title">关闭写邮件？</h2>
+              </div>
+            </header>
+            <p className="confirm-message" id="composer-close-message">
+              正文还没有保存。关闭前要存为草稿吗？
+            </p>
+            <footer className="modal-footer">
+              <span />
+              <div className="modal-buttons">
+                <button type="button" className="secondary" onClick={cancelClosePrompt}>
+                  取消
+                </button>
+                <button type="button" className="primary danger" onClick={discardAndClose}>
+                  丢弃
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  autoFocus
+                  onClick={() => void saveDraftAndClose()}
+                >
+                  存草稿
+                </button>
+              </div>
+            </footer>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

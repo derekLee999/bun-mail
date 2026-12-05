@@ -13,9 +13,12 @@ import type {
   SaveDraftResult,
   SendMessageInput,
   SendMessageResult,
+  SignatureKind,
+  SignatureState,
   ThreadDetail,
 } from "@shared/types";
 import type { UpdateSnapshot } from "@shared/update";
+import type { NotificationSettings } from "@shared/notify";
 import type { AccountExportResult, AccountImportResult } from "@shared/bmail";
 import type {
   AiConfigInput,
@@ -120,6 +123,62 @@ export const api = {
     request<AutostartStatus>("/api/settings/autostart", {
       method: "POST",
       body: JSON.stringify({ enabled }),
+    }),
+
+  notificationSettings: () =>
+    request<NotificationSettings>("/api/settings/notifications"),
+
+  /** The server rejects a sound window that is not shorter than a day. */
+  setNotificationSettings: (settings: NotificationSettings) =>
+    request<NotificationSettings>("/api/settings/notifications", {
+      method: "POST",
+      body: JSON.stringify(settings),
+    }),
+
+  /** Banner plus sound, whatever the settings say, to check the OS permission. */
+  sendTestNotification: () =>
+    request<{ ok: true }>("/api/settings/notifications/test", { method: "POST" }),
+
+  /** Asks the server to fetch the body text of these threads in the background. */
+  prefetch: (threadIds: number[]) =>
+    request<{ ok: true }>("/api/prefetch", {
+      method: "POST",
+      body: JSON.stringify({ threadIds }),
+    }),
+
+  signatures: () => request<SignatureState>("/api/signatures"),
+
+  createSignature: (input: { name: string; html: string }) =>
+    request<SignatureState>("/api/signatures", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateSignature: (id: string, input: { name?: string; html?: string }) =>
+    request<SignatureState>(`/api/signatures/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  deleteSignature: (id: string) =>
+    request<SignatureState>(`/api/signatures/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  setSignatureDefault: (input: {
+    accountId: string;
+    kind: SignatureKind;
+    signatureId: string | null;
+  }) =>
+    request<SignatureState>("/api/signatures/defaults", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  setSignatureBelowQuote: (belowQuote: boolean) =>
+    request<SignatureState>("/api/signatures/below-quote", {
+      method: "POST",
+      body: JSON.stringify({ belowQuote }),
     }),
 
   setMicrosoftOAuth: (clientId: string) =>

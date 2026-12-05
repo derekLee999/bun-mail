@@ -333,6 +333,34 @@ export interface AutostartStatus {
   reason: string | null;
 }
 
+/**
+ * One reusable signature. `html` is the rich body that is appended to a
+ * message; the settings editor edits it as plain text and converts back.
+ */
+export interface Signature {
+  id: string;
+  name: string;
+  html: string;
+}
+
+/** Which kind of message a default signature applies to. */
+export type SignatureKind = "new" | "reply";
+
+/** Default signature ids for one account; null means "no signature". */
+export interface SignatureDefault {
+  new: string | null;
+  reply: string | null;
+}
+
+/** Everything the signature settings page and the composer need. */
+export interface SignatureState {
+  signatures: Signature[];
+  /** Keyed by account id; accounts without a choice are absent. */
+  defaults: Record<string, SignatureDefault>;
+  /** Place the signature under the quoted text instead of above it. */
+  belowQuote: boolean;
+}
+
 export interface ThreadQuery {
   accountId?: string;
   mailboxPath?: string;

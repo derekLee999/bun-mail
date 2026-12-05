@@ -93,6 +93,7 @@ export interface MessageRow {
   is_spam: number;
   body_state: number;
   show_images: number;
+  structure_json: string | null;
   created_at: string;
 }
 
@@ -559,6 +560,8 @@ export interface UpsertMessageInput {
   isTrash: boolean;
   isSpam: boolean;
   bodyState: number;
+  /** Flattened BODYSTRUCTURE leaves, or null when the server did not send it. */
+  structureJson: string | null;
   createdAt: string;
 }
 
@@ -569,8 +572,9 @@ export function upsertMessage(input: UpsertMessageInput): number {
          account_id, mailbox_path, role, uid, uid_validity, message_id, in_reply_to,
          references_json, thread_id, subject, from_name, from_address, to_json, cc_json,
          date_sent, date_received, sort_date, snippet, size, has_attachment, is_unread,
-         is_starred, is_draft, in_inbox, is_sent, is_trash, is_spam, body_state, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         is_starred, is_draft, in_inbox, is_sent, is_trash, is_spam, body_state,
+         structure_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(account_id, mailbox_path, uid_validity, uid) DO UPDATE SET
          message_id = excluded.message_id,
          in_reply_to = excluded.in_reply_to,
@@ -585,7 +589,13 @@ export function upsertMessage(input: UpsertMessageInput): number {
          date_received = excluded.date_received,
          sort_date = excluded.sort_date,
          size = excluded.size,
-         has_attachment = excluded.has_attachment,
+         -- A fetch without BODYSTRUCTURE knows nothing about attachments and
+         -- must not overwrite what an earlier one learned.
+         has_attachment = CASE
+           WHEN excluded.structure_json IS NOT NULL THEN excluded.has_attachment
+           ELSE message.has_attachment
+         END,
+         structure_json = COALESCE(excluded.structure_json, message.structure_json),
          is_unread = excluded.is_unread,
          is_starred = excluded.is_starred,
          is_draft = excluded.is_draft,
@@ -624,6 +634,7 @@ export function upsertMessage(input: UpsertMessageInput): number {
       input.isTrash ? 1 : 0,
       input.isSpam ? 1 : 0,
       input.bodyState,
+      input.structureJson,
       input.createdAt,
     ) as { id: number };
   return row.id;
@@ -675,10 +686,51 @@ export function listMessageUids(
   ).map((row) => row.uid);
 }
 
+/** Whether this exact server copy is already stored locally. */
+export function messageExists(
+  accountId: string,
+  path: string,
+  uidValidity: number,
+  uid: number,
+): boolean {
+  return Boolean(
+    getDb()
+      .query(
+        "SELECT 1 FROM message WHERE account_id = ? AND mailbox_path = ? AND uid_validity = ? AND uid = ?",
+      )
+      .get(accountId, path, uidValidity, uid),
+  );
+}
+
 export function listMessagesByThread(threadId: number): MessageRow[] {
   return getDb()
     .query("SELECT * FROM message WHERE thread_id = ? ORDER BY sort_date ASC, id ASC")
     .all(threadId) as MessageRow[];
+}
+
+/** Highest local message id of one folder, 0 when it holds none. */
+export function maxMessageId(accountId: string, path: string): number {
+  const row = getDb()
+    .query("SELECT MAX(id) AS id FROM message WHERE account_id = ? AND mailbox_path = ?")
+    .get(accountId, path) as { id: number | null } | null;
+  return Number(row?.id ?? 0);
+}
+
+/** Newest messages of one folder that were stored after `afterId`. */
+export function listMessagesAfterId(
+  accountId: string,
+  path: string,
+  afterId: number,
+  limit: number,
+): MessageRow[] {
+  return getDb()
+    .query(
+      `SELECT * FROM message
+       WHERE account_id = ? AND mailbox_path = ? AND id > ?
+       ORDER BY sort_date DESC, id DESC
+       LIMIT ?`,
+    )
+    .all(accountId, path, afterId, limit) as MessageRow[];
 }
 
 /**
@@ -887,6 +939,47 @@ export function getAttachment(id: number): AttachmentRow | null {
   return (
     (getDb().query("SELECT * FROM attachment WHERE id = ?").get(id) as AttachmentRow) ?? null
   );
+}
+
+/** Records where a downloaded attachment was written, with its real size. */
+export function setAttachmentLocalPath(id: number, localPath: string, size: number): void {
+  getDb()
+    .query("UPDATE attachment SET local_path = ?, size = ? WHERE id = ?")
+    .run(localPath, size, id);
+}
+
+/**
+ * Newest INBOX messages of one account whose body is not stored yet. Mail
+ * stored before the MIME structure was kept is included: its structure is
+ * fetched once, right before its body text.
+ */
+export function listInboxMessagesWithoutBody(accountId: string, limit: number): MessageRow[] {
+  return getDb()
+    .query(
+      `SELECT * FROM message
+       WHERE account_id = ? AND in_inbox = 1 AND body_state = 0
+       ORDER BY sort_date DESC, id DESC
+       LIMIT ?`,
+    )
+    .all(accountId, limit) as MessageRow[];
+}
+
+/** Unread messages in every account's INBOX: the number the Dock badge shows. */
+export function unifiedInboxUnreadCount(): number {
+  const row = getDb()
+    .query("SELECT COUNT(*) AS count FROM message WHERE in_inbox = 1 AND is_unread = 1")
+    .get() as { count: number };
+  return row.count;
+}
+
+/** Stores a message's MIME structure and what it says about attachments. */export function setMessageStructure(
+  id: number,
+  structureJson: string,
+  hasAttachment: boolean,
+): void {
+  getDb()
+    .query("UPDATE message SET structure_json = ?, has_attachment = ? WHERE id = ?")
+    .run(structureJson, hasAttachment ? 1 : 0, id);
 }
 
 // --------------------------------------------------------------------- FTS

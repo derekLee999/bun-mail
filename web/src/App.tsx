@@ -32,6 +32,8 @@ import {
   PlusIcon,
   SearchIcon,
   CloseIcon,
+  InboxIcon,
+  MailIcon,
   MailCheckIcon,
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
@@ -56,7 +58,7 @@ import {
 } from "./lib/translate/settings.ts";
 import { clearClientTranslationCache } from "./lib/translate/client.ts";
 import { useThemePreference } from "./lib/useTheme.ts";
-import { shellVisibility, setReloadGuard } from "./lib/native.ts";
+import { shellVisibility, setReloadGuard, requestNotificationPermission } from "./lib/native.ts";
 import {
   EMPTY_SCROLL,
   loadSnapshot,
@@ -69,7 +71,24 @@ import type { TranslateTarget } from "@shared/translate";
 import type { AccountImportResult } from "@shared/bmail";
 
 const PAGE_SIZE = 50;
+/** How many threads of the visible page ask for their body text ahead of time. */
+const PREFETCH_PAGE_SIZE = 30;
+const LIST_FILTER_KEY = "bunmail.listFilter";
+/** Earlier builds stored this boolean; it still seeds the first filter. */
 const UNREAD_ONLY_KEY = "bunmail.unreadOnly";
+
+/** Which threads the list shows. The toolbar button toggles between them. */
+type ListFilter = "all" | "unread";
+
+const NEXT_LIST_FILTER: Record<ListFilter, ListFilter> = {
+  all: "unread",
+  unread: "all",
+};
+
+const LIST_FILTER_LABEL: Record<ListFilter, string> = {
+  all: "全部",
+  unread: "未读",
+};
 
 /**
  * UI state left behind by the previous renderer. The Rust shell reloads a
@@ -87,11 +106,14 @@ interface ConfirmRequest {
   resolve: (confirmed: boolean) => void;
 }
 
-function loadUnreadOnly(): boolean {
+function loadListFilter(): ListFilter {
   try {
-    return localStorage.getItem(UNREAD_ONLY_KEY) === "1";
+    const stored = localStorage.getItem(LIST_FILTER_KEY);
+    if (stored === "unread") return stored;
+    if (!stored && localStorage.getItem(UNREAD_ONLY_KEY) === "1") return "unread";
+    return "all";
   } catch {
-    return false;
+    return "all";
   }
 }
 
@@ -152,7 +174,7 @@ export default function App() {
   const [openingDraft, setOpeningDraft] = useState(false);
   const [reauthAccount, setReauthAccount] = useState<Account | null>(null);
   const [renameAccount, setRenameAccount] = useState<Account | null>(null);
-  const [unreadOnly, setUnreadOnly] = useState(loadUnreadOnly);
+  const [listFilter, setListFilter] = useState<ListFilter>(loadListFilter);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -175,11 +197,13 @@ export default function App() {
   const listPaneRef = useRef<HTMLElement | null>(null);
   const selectionRef = useRef(selection);
   const queryRef = useRef(query);
-  const unreadRef = useRef(unreadOnly);
+  const listFilterRef = useRef(listFilter);
   const threadsRef = useRef(threads);
   const selectedRef = useRef(selectedThreadId);
   const syncedMailboxes = useRef(new Set<string>());
   const previewRequested = useRef(new Set<number>());
+  /** Latest message ids whose body text was already asked for. */
+  const prefetchRequested = useRef(new Set<number>());
   const threadsReq = useRef(0);
   const detailReq = useRef(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -194,7 +218,7 @@ export default function App() {
 
   selectionRef.current = selection;
   queryRef.current = query;
-  unreadRef.current = unreadOnly;
+  listFilterRef.current = listFilter;
   threadsRef.current = threads;
   selectedRef.current = selectedThreadId;
 
@@ -243,11 +267,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(UNREAD_ONLY_KEY, unreadOnly ? "1" : "0");
+      localStorage.setItem(LIST_FILTER_KEY, listFilter);
     } catch {
       // localStorage can be unavailable; the filter still works this session
     }
-  }, [unreadOnly]);
+  }, [listFilter]);
 
   useEffect(() => {
     if (!toast) return;
@@ -292,7 +316,7 @@ export default function App() {
     params.set("limit", String(PAGE_SIZE));
     params.set("offset", String(append ? threadsRef.current.length : 0));
 
-    if (unreadRef.current) params.set("unread", "1");
+    if (listFilterRef.current === "unread") params.set("unread", "1");
 
     const q = queryRef.current.trim();
     if (q) {
@@ -321,6 +345,21 @@ export default function App() {
         setThreads((previous) => (append ? [...previous, ...result.threads] : result.threads));
         setTotal(result.total);
         setBackendError(null);
+
+        // Fetch the body text of the page the user is looking at, so opening
+        // one of these threads does not wait for the server.
+        const uncached = result.threads
+          .filter(
+            (thread) =>
+              thread.latestMessageId && !prefetchRequested.current.has(thread.latestMessageId),
+          )
+          .slice(0, PREFETCH_PAGE_SIZE);
+        if (uncached.length) {
+          for (const thread of uncached) prefetchRequested.current.add(thread.latestMessageId!);
+          void api.prefetch(uncached.map((thread) => thread.id)).catch(() => {
+            for (const thread of uncached) prefetchRequested.current.delete(thread.latestMessageId!);
+          });
+        }
 
         const candidates = result.threads
           .filter(
@@ -796,6 +835,7 @@ export default function App() {
             ...(message.messageId ? [message.messageId] : []),
           ]),
         ],
+        signatureKind: "reply",
       });
     },
     [accounts, bodies],
@@ -900,6 +940,7 @@ export default function App() {
   const compose = useCallback(() => {
     setComposer({
       accountId: selectionAccountId(selectionRef.current) ?? accounts[0]?.id ?? null,
+      signatureKind: "new",
     });
   }, [accounts]);
 
@@ -1031,6 +1072,21 @@ export default function App() {
     };
   }, []);
 
+  // Message notifications are on by default, so ask macOS for permission once
+  // the app is up. After the first answer the system remembers the choice and
+  // shows no prompt again.
+  useEffect(() => {
+    if (!ready) return;
+    void api
+      .notificationSettings()
+      .then((settings) => {
+        if (settings.notify || settings.dockBadge) requestNotificationPermission();
+      })
+      .catch(() => {
+        // The settings page can still turn notifications on later.
+      });
+  }, [ready]);
+
   // Window visibility after boot: tell the sidecar so it can reclaim caches
   // while the window stays closed, and refresh stale data when it comes back.
   useEffect(() => {
@@ -1145,7 +1201,7 @@ export default function App() {
     }
     const timer = setTimeout(() => void refreshThreads(false), query ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [ready, selection, query, unreadOnly, refreshThreads]);
+  }, [ready, selection, query, listFilter, refreshThreads]);
 
   // load the selected thread
   useEffect(() => {
@@ -1365,6 +1421,7 @@ export default function App() {
         event.preventDefault();
         setComposer({
           accountId: selectionAccountId(selectionRef.current) ?? accounts[0]?.id ?? null,
+          signatureKind: "new",
         });
         return;
       }
@@ -1434,10 +1491,10 @@ export default function App() {
   );
 
   const emptyTitle = query.trim()
-    ? unreadOnly
+    ? listFilter === "unread"
       ? "没有匹配的未读邮件"
       : "没有匹配的邮件"
-    : unreadOnly
+    : listFilter === "unread"
       ? "没有未读邮件"
       : selection.kind === "unified"
         ? "收件箱是空的"
@@ -1446,8 +1503,8 @@ export default function App() {
           : "这里还没有邮件";
   const emptyHint = query.trim()
     ? "换个关键词试试。"
-    : unreadOnly
-      ? "切换到「全部」可以查看已读邮件。"
+    : listFilter === "unread"
+      ? "再点一次筛选按钮可以查看全部邮件。"
       : selection.kind === "flagged"
         ? "在邮件上点红旗，即可把收件箱里的邮件设为红旗。"
         : "新邮件会在后台自动同步到这里。";
@@ -1511,26 +1568,16 @@ export default function App() {
                 </button>
               )}
             </div>
-            <div className="filter-switch" role="group" aria-label="邮件筛选">
-              <button
-                type="button"
-                className={unreadOnly ? "" : "active"}
-                aria-pressed={!unreadOnly}
-                title="显示全部邮件"
-                onClick={() => setUnreadOnly(false)}
-              >
-                全部
-              </button>
-              <button
-                type="button"
-                className={unreadOnly ? "active" : ""}
-                aria-pressed={unreadOnly}
-                title="只看未读邮件"
-                onClick={() => setUnreadOnly(true)}
-              >
-                未读
-              </button>
-            </div>
+            <button
+              type="button"
+              className={`filter-button ${listFilter === "all" ? "" : "active"}`}
+              aria-label={`邮件筛选：${LIST_FILTER_LABEL[listFilter]}`}
+              title="点击切换：全部 ↔ 未读"
+              onClick={() => setListFilter((current) => NEXT_LIST_FILTER[current])}
+            >
+              {listFilter === "unread" ? <MailIcon size={14} /> : <InboxIcon size={14} />}
+              <span>{LIST_FILTER_LABEL[listFilter]}</span>
+            </button>
           </div>
 
           {backendError && (

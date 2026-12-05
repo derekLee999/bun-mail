@@ -76,12 +76,55 @@ export function textToHtml(text: string): string {
     .join("");
 }
 
+/**
+ * Turn signature HTML back into the plain text the settings editor shows.
+ * Only the subset `textToHtml` produces is handled: paragraphs, line breaks
+ * and the five escaped entities.
+ */
+export function htmlToText(html: string): string {
+  if (!html) return "";
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>\s*<p[^>]*>/gi, "\n\n")
+    .replace(/<\/?p[^>]*>/gi, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function htmlIsEmpty(html: string): boolean {
   if (!html.trim()) return true;
   const host = document.createElement("div");
   host.innerHTML = html;
   if (host.querySelector("img, video, audio, hr, table")) return false;
   return !(host.textContent ?? "").replace(/\u00a0/g, " ").trim();
+}
+
+/**
+ * Whether the body holds anything the user wrote. Two blocks do not count:
+ * the signature the composer inserts on its own, and the quoted original a
+ * reply starts with (the "… 写道：" header plus the block right after it).
+ * A blockquote the user made with the toolbar has no such header and stays.
+ */
+export function bodyHasContentWithoutSignature(html: string): boolean {
+  if (!html.trim()) return false;
+  const host = document.createElement("div");
+  host.innerHTML = html;
+  host.querySelectorAll("[data-bunmail-signature]").forEach((node) => node.remove());
+  host.querySelectorAll(".bunmail-quote-header").forEach((header) => {
+    // Read the sibling before detaching the header: once it is out of the
+    // tree it no longer has one.
+    const quote = header.nextElementSibling;
+    header.remove();
+    if (quote?.tagName === "BLOCKQUOTE") quote.remove();
+  });
+  return !htmlIsEmpty(host.innerHTML);
 }
 
 export function formatBytes(size: number): string {

@@ -105,6 +105,13 @@ import {
   setAutostartEnabled,
 } from "./autostart.ts";
 import {
+  getNotificationSettings,
+  NotificationSettingsError,
+  refreshDockBadge,
+  saveNotificationSettings,
+  sendTestNotification,
+} from "./notifications.ts";
+import {
   isCustomProvider,
   isOAuthProvider,
   normalizeCustomServers,
@@ -134,6 +141,15 @@ import {
   clearTranslationMemory,
   translateSegments,
 } from "./translate/index.ts";
+import {
+  SignatureError,
+  createSignature,
+  deleteSignature,
+  setSignatureBelowQuote,
+  setSignatureDefault,
+  signatureState,
+  updateSignature,
+} from "./signatures.ts";
 
 const CORS_ORIGINS = new Set([
   "http://localhost:5173",
@@ -315,7 +331,19 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
     };
   }
 
+  let badgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Unread counts move with every sync and flag change; coalesce them. */
+  function scheduleDockBadge() {
+    if (badgeTimer) return;
+    badgeTimer = setTimeout(() => {
+      badgeTimer = null;
+      refreshDockBadge();
+    }, 300);
+  }
+
   function broadcast(event: Record<string, unknown>) {
+    scheduleDockBadge();
     const payload = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
     for (const client of clients) {
       try {
@@ -558,6 +586,106 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           return json(setAutostartEnabled(body.enabled, autostartOptions), 200, cors);
         } catch (error) {
           if (error instanceof AutostartError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (pathname === "/api/settings/notifications" && method === "GET") {
+        return json(getNotificationSettings(), 200, cors);
+      }
+
+      if (pathname === "/api/settings/notifications" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as unknown;
+        try {
+          const saved = saveNotificationSettings(body);
+          refreshDockBadge();
+          return json(saved, 200, cors);
+        } catch (error) {
+          if (error instanceof NotificationSettingsError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (pathname === "/api/settings/notifications/test" && method === "POST") {
+        sendTestNotification();
+        return json({ ok: true }, 200, cors);
+      }
+
+      // --------------------------------------------------------- signatures
+      //
+      // Every mutating call answers with the whole state, so the settings page
+      // and the composer never have to reconcile partial updates.
+      if (pathname === "/api/signatures" && method === "GET") {
+        return json(signatureState(), 200, cors);
+      }
+
+      if (pathname === "/api/signatures" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          name?: unknown;
+          html?: unknown;
+        } | null;
+        try {
+          createSignature(body ?? {});
+          return json(signatureState(), 201, cors);
+        } catch (error) {
+          if (error instanceof SignatureError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (pathname === "/api/signatures/defaults" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          accountId?: unknown;
+          kind?: unknown;
+          signatureId?: unknown;
+        } | null;
+        const kind = body?.kind === "new" || body?.kind === "reply" ? body.kind : null;
+        if (!kind) return fail("kind 必须是 new 或 reply", 400, cors);
+        const signatureId =
+          body?.signatureId === null || body?.signatureId === undefined
+            ? null
+            : String(body.signatureId);
+        try {
+          setSignatureDefault(String(body?.accountId ?? ""), kind, signatureId);
+          return json(signatureState(), 200, cors);
+        } catch (error) {
+          if (error instanceof SignatureError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (pathname === "/api/signatures/below-quote" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          belowQuote?: unknown;
+        } | null;
+        if (typeof body?.belowQuote !== "boolean") {
+          return fail("belowQuote 必须是布尔值", 400, cors);
+        }
+        setSignatureBelowQuote(body.belowQuote);
+        return json(signatureState(), 200, cors);
+      }
+
+      const signatureMatch = pathname.match(/^\/api\/signatures\/([^/]+)$/);
+      if (signatureMatch && method === "PATCH") {
+        const body = (await request.json().catch(() => null)) as {
+          name?: unknown;
+          html?: unknown;
+        } | null;
+        try {
+          updateSignature(decodeURIComponent(signatureMatch[1]), body ?? {});
+          return json(signatureState(), 200, cors);
+        } catch (error) {
+          if (error instanceof SignatureError) return fail(error.message, 400, cors);
+          throw error;
+        }
+      }
+
+      if (signatureMatch && method === "DELETE") {
+        try {
+          deleteSignature(decodeURIComponent(signatureMatch[1]));
+          return json(signatureState(), 200, cors);
+        } catch (error) {
+          if (error instanceof SignatureError) return fail(error.message, 404, cors);
           throw error;
         }
       }
@@ -1301,6 +1429,28 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         return json({ updates }, 200, cors);
       }
 
+      // ------------------------------------------------------------ prefetch
+      if (pathname === "/api/prefetch" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as { threadIds?: number[] } | null;
+        const ids = Array.isArray(body?.threadIds)
+          ? [...new Set(body.threadIds.filter((id) => Number.isFinite(id)))].slice(0, 80)
+          : [];
+        const byAccount = new Map<string, number[]>();
+        for (const threadId of ids) {
+          const thread = getThreadRow(threadId);
+          if (!thread) continue;
+          const messages = listMessagesByThread(threadId);
+          const latest = messages[messages.length - 1];
+          if (!latest || latest.body_state === 1) continue;
+          if (latest.is_draft || latest.role === "drafts") continue;
+          const list = byAccount.get(thread.account_id) ?? [];
+          list.push(latest.id);
+          byAccount.set(thread.account_id, list);
+        }
+        for (const [accountId, messageIds] of byAccount) manager.prefetch(accountId, messageIds);
+        return json({ ok: true }, 200, cors);
+      }
+
       // ---------------------------------------------------------- messages
       const bodyMatch = pathname.match(/^\/api\/messages\/(\d+)\/body$/);
       if (bodyMatch && method === "POST") {
@@ -1449,10 +1599,20 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       const attachmentMatch = pathname.match(/^\/api\/attachments\/(\d+)$/);
       if (attachmentMatch && method === "GET") {
         const attachment = getAttachment(Number(attachmentMatch[1]));
-        if (!attachment || !attachment.local_path || !existsSync(attachment.local_path)) {
-          return fail("附件不存在", 404, cors);
+        if (!attachment) return fail("附件不存在", 404, cors);
+        let localPath = attachment.local_path;
+        if (!localPath || !existsSync(localPath)) {
+          // A prefetched body comes without its files, so this one part is
+          // downloaded now instead of the whole message having been fetched.
+          const row = getMessageRow(attachment.message_id);
+          if (!row) return fail("附件不存在", 404, cors);
+          try {
+            localPath = await manager.downloadAttachment(row.account_id, row.id, attachment.id);
+          } catch (error) {
+            return fail(`附件下载失败：${errorMessage(error)}`, 502, cors);
+          }
         }
-        const file = Bun.file(attachment.local_path);
+        const file = Bun.file(localPath);
         return new Response(file, {
           headers: {
             ...cors,
@@ -2346,6 +2506,8 @@ async function syncPendingDrafts(manager: AccountManager, delay = 4_000): Promis
 if (import.meta.main) {
   mkdirSync(ATTACHMENTS_DIR, { recursive: true });
   initDb();
+  // The shell shows the Dock badge from the first moment, if it is enabled.
+  refreshDockBadge();
 
   let broadcastFn: (event: Record<string, unknown>) => void = () => {};
   const manager = new AccountManager((event) => broadcastFn(event));

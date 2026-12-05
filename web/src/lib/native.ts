@@ -61,3 +61,45 @@ export function setReloadGuard(busy: boolean): void {
     // window, so a failed call must not break the page.
   });
 }
+
+/**
+ * Asks macOS for permission to show notification banners. Safe to call on
+ * every launch: after the first answer macOS remembers the choice.
+ */
+export function requestNotificationPermission(): void {
+  const invoke = tauriInvoke();
+  if (!invoke) return;
+  void Promise.resolve(invoke("request_notification_permission")).catch(() => {
+    // The settings page still shows the switch; the shell falls back to
+    // asking on the first banner.
+  });
+}
+
+/**
+ * "granted" | "denied" | "not-determined" | "unknown" | "unsupported", or
+ * null outside the shell.
+ */
+export async function notificationPermissionState(): Promise<string | null> {
+  const invoke = tauriInvoke();
+  if (!invoke) return null;
+  try {
+    return (await invoke("notification_permission_state")) as string;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * "enabled" | "disabled" | "unknown" | "unsupported", or null outside the
+ * shell: whether macOS draws the Dock badge. Notifications can be allowed
+ * while the separate "Badge application icon" switch is off.
+ */
+export async function notificationBadgeState(): Promise<string | null> {
+  const invoke = tauriInvoke();
+  if (!invoke) return null;
+  try {
+    return (await invoke("notification_badge_state")) as string;
+  } catch {
+    return null;
+  }
+}

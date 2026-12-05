@@ -25,6 +25,234 @@ struct ShellMemoryState {
     reload_guard: AtomicBool,
 }
 
+/// Prefix of the lines the Bun sidecar writes to stdout to request a banner
+/// and/or a sound. Everything else on that stream is log output.
+const NOTIFY_LINE_PREFIX: &str = "@@BUNMAIL-NOTIFY ";
+
+/// Prefix of the lines that carry the Dock icon's unread count.
+const BADGE_LINE_PREFIX: &str = "@@BUNMAIL-BADGE ";
+
+/// "Ping" is the system sound macOS Mail uses for new mail. It ships with
+/// every macOS, so nothing has to be bundled or licensed.
+#[cfg(target_os = "macos")]
+const NOTIFICATION_SOUND: &str = "/System/Library/Sounds/Ping.aiff";
+
+/// Set once the shell has asked macOS for notification permission itself.
+static AUTHORIZATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn bunmail_notifications_request_authorization();
+    fn bunmail_notifications_show(title: *const std::ffi::c_char, body: *const std::ffi::c_char);
+    fn bunmail_notifications_authorization_status() -> std::ffi::c_int;
+    fn bunmail_notifications_badge_enabled() -> std::ffi::c_int;
+    fn bunmail_set_dock_badge(label: *const std::ffi::c_char);
+}
+
+/// What the sidecar asks the shell to present. Title and body are only sent
+/// when a banner is wanted; `sound` is independent of them.
+#[derive(serde::Deserialize)]
+struct ShellNotification {
+    title: Option<String>,
+    body: Option<String>,
+    #[serde(default)]
+    sound: bool,
+}
+
+/// What the sidecar wants on the Dock icon: 0 clears the badge.
+#[derive(serde::Deserialize)]
+struct ShellBadge {
+    #[serde(default)]
+    count: u64,
+}
+
+/// UNUserNotificationCenter traps in a process that has no bundle, so the
+/// plain binary run by `tauri dev` stays silent instead of crashing.
+fn notifications_supported() -> bool {
+    cfg!(target_os = "macos") && app_bundle_path().is_some()
+}
+
+#[cfg(target_os = "macos")]
+fn request_notification_authorization() {
+    if !notifications_supported() {
+        return;
+    }
+    // SAFETY: the shim only talks to UNUserNotificationCenter, which accepts
+    // calls from any thread.
+    unsafe { bunmail_notifications_request_authorization() };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn request_notification_authorization() {}
+
+#[cfg(target_os = "macos")]
+fn show_notification(title: &str, body: &str) {
+    if !notifications_supported() {
+        return;
+    }
+    let (Ok(title), Ok(body)) = (std::ffi::CString::new(title), std::ffi::CString::new(body))
+    else {
+        return;
+    };
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    unsafe { bunmail_notifications_show(title.as_ptr(), body.as_ptr()) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_notification(_title: &str, _body: &str) {}
+
+#[cfg(target_os = "macos")]
+fn set_dock_badge(count: u64) {
+    if !notifications_supported() {
+        return;
+    }
+    let label = if count == 0 { String::new() } else { count.to_string() };
+    let Ok(label) = std::ffi::CString::new(label) else {
+        return;
+    };
+    // SAFETY: the string is NUL-terminated and outlives the call.
+    unsafe { bunmail_set_dock_badge(label.as_ptr()) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_dock_badge(_count: u64) {}
+
+fn play_notification_sound() {
+    #[cfg(target_os = "macos")]
+    {
+        if !Path::new(NOTIFICATION_SOUND).is_file() {
+            return;
+        }
+        let Ok(mut player) = Command::new("/usr/bin/afplay")
+            .arg(NOTIFICATION_SOUND)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        // Reap the short-lived player so repeated notifications leave no
+        // zombie processes behind.
+        std::thread::spawn(move || {
+            let _ = player.wait();
+        });
+    }
+}
+
+/// Asks macOS for permission to show banners. The web layer calls this when
+/// the user turns notifications on and at startup while they are on.
+#[tauri::command]
+fn request_notification_permission() -> bool {
+    if !notifications_supported() {
+        return false;
+    }
+    request_notification_authorization();
+    AUTHORIZATION_REQUESTED.store(true, Ordering::SeqCst);
+    true
+}
+
+/// "granted" | "denied" | "not-determined" | "unknown" | "unsupported".
+#[tauri::command]
+async fn notification_permission_state() -> Result<String, String> {
+    if !notifications_supported() {
+        return Ok("unsupported".to_string());
+    }
+    let status = tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: the shim is thread-safe and bounded by its own timeout.
+            unsafe { bunmail_notifications_authorization_status() }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            -1
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(match status {
+        0 => "not-determined",
+        1 => "denied",
+        2 | 3 => "granted",
+        _ => "unknown",
+    }
+    .to_string())
+}
+
+/// "enabled" | "disabled" | "unknown" | "unsupported": whether macOS draws the
+/// Dock badge for this app. Notifications can be allowed while the separate
+/// "Badge application icon" switch is off.
+#[tauri::command]
+async fn notification_badge_state() -> Result<String, String> {
+    if !notifications_supported() {
+        return Ok("unsupported".to_string());
+    }
+    let state = tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: the shim is thread-safe and bounded by its own timeout.
+            unsafe { bunmail_notifications_badge_enabled() }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            -1
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(match state {
+        1 => "enabled",
+        0 => "disabled",
+        _ => "unknown",
+    }
+    .to_string())
+}
+
+/// Reads the sidecar's stdout. A hidden or reloaded webview cannot be relied
+/// on to still be listening, so new mail reaches the shell through the pipe
+/// the shell owns.
+fn spawn_sidecar_reader(stdout: std::process::ChildStdout) {
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match std::io::BufRead::read_line(&mut reader, &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let text = line.trim_end_matches(['\r', '\n']);
+            if let Some(json) = text.strip_prefix(BADGE_LINE_PREFIX) {
+                if let Ok(request) = serde_json::from_str::<ShellBadge>(json) {
+                    set_dock_badge(request.count);
+                }
+                continue;
+            }
+            let Some(json) = text.strip_prefix(NOTIFY_LINE_PREFIX) else {
+                // Debug builds used to inherit this stream; keep the sidecar's
+                // logs visible in the terminal that started `tauri dev`.
+                #[cfg(debug_assertions)]
+                eprintln!("[sidecar] {text}");
+                continue;
+            };
+            let Ok(request) = serde_json::from_str::<ShellNotification>(json) else {
+                continue;
+            };
+            if let (Some(title), Some(body)) = (request.title.as_deref(), request.body.as_deref()) {
+                // Covers a sidecar that starts before the web layer could ask.
+                if !AUTHORIZATION_REQUESTED.swap(true, Ordering::SeqCst) {
+                    request_notification_authorization();
+                }
+                show_notification(title, body);
+            }
+            if request.sound {
+                play_notification_sound();
+            }
+        }
+    });
+}
+
 /// Formats offered by the avatar picker. Anything that is not a common raster
 /// image stays unselectable in the native panel, and the web layer validates
 /// against the same list before it decodes the bytes.
@@ -506,7 +734,7 @@ fn spawn_server(version: &str, bundle: Option<&Path>) -> std::io::Result<Child> 
                 .current_dir(root)
                 .env("BUN_MAIL_PORT", "43117")
                 .env("BUN_MAIL_APP_VERSION", version)
-                .stdout(Stdio::inherit())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::inherit());
             if let Some(bundle) = bundle {
                 command.env("BUN_MAIL_APP_BUNDLE", bundle);
@@ -546,7 +774,8 @@ fn spawn_server(version: &str, bundle: Option<&Path>) -> std::io::Result<Child> 
         command
             .env("BUN_MAIL_PORT", "43117")
             .env("BUN_MAIL_APP_VERSION", version)
-            .stdout(Stdio::null())
+            // The shell reads notification requests from this stream.
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(bundle) = bundle {
             command.env("BUN_MAIL_APP_BUNDLE", bundle);
@@ -680,7 +909,10 @@ pub fn run() {
             let version = app.package_info().version.to_string();
             let bundle = app_bundle_path();
             match spawn_server(&version, bundle.as_deref()) {
-                Ok(child) => {
+                Ok(mut child) => {
+                    if let Some(stdout) = child.stdout.take() {
+                        spawn_sidecar_reader(stdout);
+                    }
                     app.manage(Sidecar(Mutex::new(Some(child))));
                 }
                 Err(error) => {
@@ -716,7 +948,10 @@ pub fn run() {
             restart_to_update,
             set_app_theme,
             shell_visibility,
-            set_reload_guard
+            set_reload_guard,
+            request_notification_permission,
+            notification_permission_state,
+            notification_badge_state
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

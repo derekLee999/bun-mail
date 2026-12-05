@@ -42,6 +42,11 @@ export function initDb(path: string = DB_PATH): Database {
   if (!messageColumns.some((column) => column.name === "show_images")) {
     db.exec("ALTER TABLE message ADD COLUMN show_images INTEGER NOT NULL DEFAULT 0");
   }
+  if (!messageColumns.some((column) => column.name === "structure_json")) {
+    // Messages already stored keep their bodies; they just cannot be
+    // prefetched part by part until their next header fetch.
+    db.exec("ALTER TABLE message ADD COLUMN structure_json TEXT");
+  }
 
   // The composer grew from a plain-text v1 draft into a rich draft with
   // Cc/Bcc, attachments and reply headers. Keep existing local drafts by

@@ -1,6 +1,6 @@
 [package]
 name = "bun-mail"
-version = "0.1.8"
+version = "0.2.0"
 description = "Local-first multi-account mail client"
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Compiles the Objective-C shim behind src/notifications.m.
+cc = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.1.8";
+export const APP_VERSION = "0.2.0";
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);
@@ -56,6 +56,15 @@ export const INITIAL_HEADER_LIMIT = Number(
 export const BACKGROUND_SYNC = process.env.BUN_MAIL_BACKGROUND_SYNC !== "0";
 export const SECONDARY_HEADER_LIMIT = Number(
   process.env.BUN_MAIL_SECONDARY_LIMIT ?? 300,
+);
+
+// How many message bodies to fetch ahead of the user, per trigger: the newest
+// INBOX messages after connecting, the messages that just arrived, and the
+// threads on the page the list is showing. Only the body text is fetched;
+// attachments wait until they are opened. 0 turns prefetching off.
+export const PREFETCH_LIMIT = Math.max(
+  0,
+  Number(process.env.BUN_MAIL_PREFETCH ?? 30) || 0,
 );
 
 function resolveWebDist(): string {

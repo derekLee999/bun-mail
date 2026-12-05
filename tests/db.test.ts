@@ -166,6 +166,36 @@ describe("listing and search", () => {
     expect(unread.total).toBeGreaterThan(0);
     for (const row of unread.rows) expect(row.has_unread).toBe(1);
   });
+
+  test("counts unread INBOX messages for the Dock badge", () => {
+    const before = repo.unifiedInboxUnreadCount();
+    const unread = repo.listMessagesByThread(1).find((message) => message.is_unread)!;
+    repo.updateMessageFlags(unread.id, { isUnread: false });
+    expect(repo.unifiedInboxUnreadCount()).toBe(before - 1);
+  });
+
+  test("a read thread drops out of the unread filter", () => {
+    // Everything seeded above is unread, so read one thread first. The
+    // "flags and deletion" block below still needs thread 1 to hold unread
+    // mail, so the unrelated thread is the one that gets read.
+    const seeded = repo.listThreadRows({ view: "unified", limit: 50, offset: 0 });
+    const target = seeded.rows.find((row) => row.id !== 1)!;
+    for (const message of repo.listMessagesByThread(target.id)) {
+      repo.updateMessageFlags(message.id, { isUnread: false });
+    }
+    repo.recomputeThread(target.id);
+
+    const all = repo.listThreadRows({ view: "unified", limit: 50, offset: 0 });
+    const unread = repo.listThreadRows({
+      view: "unified",
+      unreadOnly: true,
+      limit: 50,
+      offset: 0,
+    });
+
+    expect(unread.total).toBe(all.total - 1);
+    for (const row of unread.rows) expect(row.has_unread).toBe(1);
+  });
 });
 
 describe("flags and deletion", () => {
