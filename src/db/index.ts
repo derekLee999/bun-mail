@@ -36,6 +36,16 @@ export function initDb(path: string = DB_PATH): Database {
     );
   }
 
+  const stateColumns = db.query("PRAGMA table_info(mailbox_state)").all() as Array<{
+    name: string;
+  }>;
+  if (!stateColumns.some((column) => column.name === "window_start")) {
+    // Folders synced before this column existed keep 0 ("not known"), which
+    // makes the reconciliation treat everything below the oldest stored
+    // message as the part of the folder that was never synced.
+    db.exec("ALTER TABLE mailbox_state ADD COLUMN window_start INTEGER NOT NULL DEFAULT 0");
+  }
+
   const messageColumns = db.query("PRAGMA table_info(message)").all() as Array<{
     name: string;
   }>;
@@ -46,6 +56,19 @@ export function initDb(path: string = DB_PATH): Database {
     // Messages already stored keep their bodies; they just cannot be
     // prefetched part by part until their next header fetch.
     db.exec("ALTER TABLE message ADD COLUMN structure_json TEXT");
+  }
+  if (!messageColumns.some((column) => column.name === "reply_to_json")) {
+    // "Reply" must answer the Reply-To header when there is one; mail stored
+    // before this column existed simply has none until its next header fetch.
+    db.exec("ALTER TABLE message ADD COLUMN reply_to_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!messageColumns.some((column) => column.name === "is_answered")) {
+    db.exec("ALTER TABLE message ADD COLUMN is_answered INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!messageColumns.some((column) => column.name === "reply_to_checked")) {
+    // Mail stored before Reply-To was kept has to be asked for once; this
+    // remembers that the server has already answered, even when it had none.
+    db.exec("ALTER TABLE message ADD COLUMN reply_to_checked INTEGER NOT NULL DEFAULT 0");
   }
 
   // The composer grew from a plain-text v1 draft into a rich draft with

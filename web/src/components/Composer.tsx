@@ -18,6 +18,11 @@ import { senderNameFor } from "@shared/account";
 import DOMPurify from "dompurify";
 import { api } from "../api.ts";
 import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_INLINE_IMAGE_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+} from "../lib/attachments.ts";
+import {
   bodyHasContentWithoutSignature,
   escapeHtml,
   fileToBase64,
@@ -99,9 +104,6 @@ interface AttachmentItem extends OutgoingAttachment {
 
 type DraftState = "idle" | "saving" | "saved" | "local" | "error";
 
-const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
 /** Rapid save clicks inside this window collapse into one update. */
 const DRAFT_SAVE_DEBOUNCE = 3000;
 

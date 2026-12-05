@@ -15,6 +15,7 @@ import type {
   SaveDraftResult,
   ServerSettings,
   SendMessageInput,
+  ThreadAction,
   ThreadDetail,
   ThreadSummary,
 } from "../shared/types.ts";
@@ -46,8 +47,10 @@ import {
   getAttachment,
   getDraft,
   getDraftByServerMessageId,
+  getMailboxRow,
   getMessageBody,
   getMessageBodyRecord,
+  getMessageByMessageId,
   getMessageRow,
   getThreadRow,
   indexMessage,
@@ -167,6 +170,21 @@ const encoder = new TextEncoder();
 // oversized data URL out of SQLite while still allowing high-DPI avatars.
 const MAX_ACCOUNT_AVATAR_CHARS = 400_000;
 const ACCOUNT_AVATAR_PATTERN = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+/** Actions a batch request may ask for; anything else is rejected outright. */
+const THREAD_ACTIONS = new Set<ThreadAction>([
+  "archive",
+  "inbox",
+  "spam",
+  "notspam",
+  "trash",
+  "move",
+  "delete",
+  "read",
+  "unread",
+  "star",
+  "unstar",
+]);
 
 interface SseClient {
   controller: ReadableStreamDefaultController<Uint8Array>;
@@ -461,6 +479,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       },
       to,
       cc,
+      replyTo: safeJson(row.reply_to_json),
       dateSent: row.date_sent,
       dateReceived: row.date_received,
       snippet: row.snippet,
@@ -468,6 +487,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       hasAttachment: Boolean(row.has_attachment),
       isUnread: Boolean(row.is_unread),
       isStarred: Boolean(row.is_starred),
+      isAnswered: Boolean(row.is_answered),
       isDraft: Boolean(row.is_draft),
       bodyState: row.body_state,
       showImages: Boolean(row.show_images),
@@ -1182,6 +1202,20 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         }
       }
 
+      // Emptying a folder cannot be undone, so only Trash and Spam qualify.
+      if (pathname === "/api/mailboxes/empty" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          accountId?: unknown;
+          path?: unknown;
+        } | null;
+        const accountId = typeof body?.accountId === "string" ? body.accountId : "";
+        const path = typeof body?.path === "string" ? body.path : "";
+        if (!accountId || !path) return fail("缺少账号或文件夹", 400, cors);
+        if (!getMailboxRow(accountId, path)) return fail("文件夹不存在", 404, cors);
+        const deleted = await manager.emptyMailbox(accountId, path);
+        return json({ ok: true, deleted }, 200, cors);
+      }
+
       // ----------------------------------------------------------- threads
       if (pathname === "/api/threads" && method === "GET") {
         const accountId = url.searchParams.get("account") ?? undefined;
@@ -1246,6 +1280,57 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           permanent: body.permanent === true,
         });
         return json({ ok: true, ...result }, 200, cors);
+      }
+
+      const threadMoveMatch = pathname.match(/^\/api\/threads\/(\d+)\/move$/);
+      if (threadMoveMatch && method === "POST") {
+        const threadId = Number(threadMoveMatch[1]);
+        const thread = getThreadRow(threadId);
+        if (!thread) return fail("会话不存在", 404, cors);
+        const body = (await request.json().catch(() => null)) as {
+          target?: unknown;
+          sources?: unknown;
+        } | null;
+        const target = typeof body?.target === "string" ? body.target.trim() : "";
+        if (!target) return fail("缺少目标文件夹", 400, cors);
+        const result = await manager.moveThread(
+          thread.account_id,
+          threadId,
+          target,
+          stringList(body?.sources),
+        );
+        return json({ ok: true, ...result }, 200, cors);
+      }
+
+      // One action for many conversations. The request itself is all-or-nothing
+      // (a malformed body changes nothing); each conversation then reports its
+      // own outcome, so one offline account does not undo the whole selection.
+      if (pathname === "/api/threads/batch" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          threadIds?: unknown;
+          action?: unknown;
+          target?: unknown;
+          sources?: unknown;
+        } | null;
+        const threadIds = Array.isArray(body?.threadIds)
+          ? [
+              ...new Set(
+                body.threadIds
+                  .map((id) => Number(id))
+                  .filter((id) => Number.isInteger(id) && id > 0),
+              ),
+            ].slice(0, 200)
+          : [];
+        if (!threadIds.length) return fail("没有选中任何会话", 400, cors);
+        const action = typeof body?.action === "string" ? body.action : "";
+        if (!THREAD_ACTIONS.has(action as ThreadAction)) {
+          return fail("不支持的操作", 400, cors);
+        }
+        const results = await manager.batchThreads(threadIds, action as ThreadAction, {
+          target: typeof body?.target === "string" ? body.target : undefined,
+          sources: stringList(body?.sources),
+        });
+        return json({ ok: true, results }, 200, cors);
       }
 
       // --------------------------------------------------------- open browser
@@ -1543,6 +1628,26 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         return json(content, 200, cors);
       }
 
+      // Replying needs the Reply-To header even for mail stored before it was
+      // kept. A message the server cannot be asked about falls back to From.
+      const replyToMatch = pathname.match(/^\/api\/messages\/(\d+)\/reply-to$/);
+      if (replyToMatch && method === "GET") {
+        const messageId = Number(replyToMatch[1]);
+        const row = getMessageRow(messageId);
+        if (!row) return fail("邮件不存在", 404, cors);
+        const stored = safeJson(row.reply_to_json);
+        if (stored.length || row.reply_to_checked) {
+          return json({ replyTo: stored }, 200, cors);
+        }
+        try {
+          const replyTo = await manager.replyTo(row.account_id, messageId);
+          return json({ replyTo }, 200, cors);
+        } catch (error) {
+          log("api", `reply-to lookup failed: ${errorMessage(error)}`);
+          return json({ replyTo: [] }, 200, cors);
+        }
+      }
+
       const flagsMatch = pathname.match(/^\/api\/messages\/(\d+)\/flags$/);
       if (flagsMatch && method === "POST") {
         const messageId = Number(flagsMatch[1]);
@@ -1570,6 +1675,18 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         if (!row) return fail("邮件不存在", 404, cors);
         await manager.deleteMessage(row.account_id, messageId);
         return json({ ok: true }, 200, cors);
+      }
+
+      const messageMoveMatch = pathname.match(/^\/api\/messages\/(\d+)\/move$/);
+      if (messageMoveMatch && method === "POST") {
+        const messageId = Number(messageMoveMatch[1]);
+        const row = getMessageRow(messageId);
+        if (!row) return fail("邮件不存在", 404, cors);
+        const body = (await request.json().catch(() => null)) as { target?: unknown } | null;
+        const target = typeof body?.target === "string" ? body.target.trim() : "";
+        if (!target) return fail("缺少目标文件夹", 400, cors);
+        const result = await manager.moveMessage(row.account_id, messageId, target);
+        return json({ ok: true, ...result }, 200, cors);
       }
 
       const discardDraftMatch = pathname.match(/^\/api\/messages\/(\d+)\/discard-draft$/);
@@ -1613,11 +1730,17 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           }
         }
         const file = Bun.file(localPath);
+        // `inline` is what the reader uses for `cid:` images inside a body.
+        // It is only ever loaded through an <img>, and nosniff keeps a part
+        // that claims to be HTML from being rendered as a page.
+        const inline = url.searchParams.get("inline") === "1";
         return new Response(file, {
           headers: {
             ...cors,
             "content-type": attachment.mime_type || "application/octet-stream",
-            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`,
+            "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`,
+            "x-content-type-options": "nosniff",
+            "cache-control": inline ? "private, max-age=86400" : "no-store",
           },
         });
       }
@@ -1979,6 +2102,18 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             log("smtp", `${account.email} delete sent draft failed: ${errorMessage(error)}`);
           }
         }
+        // Replying marks the original answered on the server. The message is
+        // already sent at this point, so a failure here is only logged.
+        if (typeof body.inReplyTo === "string" && body.inReplyTo) {
+          const original = getMessageByMessageId(account.id, body.inReplyTo);
+          if (original) {
+            try {
+              await manager.setAnswered(account.id, original.id);
+            } catch (error) {
+              log("imap", `${account.email} mark answered failed: ${errorMessage(error)}`);
+            }
+          }
+        }
         broadcast({ type: "mail", accountId: account.id });
         return json(
           {
@@ -1997,7 +2132,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (pathname === "/api/sync" && method === "POST") {
         const body = (await request.json()) as { accountId?: string; mailbox?: string };
         if (!body.accountId) return fail("缺少 accountId", 400, cors);
-        const result = await manager.syncMailbox(body.accountId, body.mailbox || "INBOX");
+        // A refresh the user asked for also catches up on flags and expunges.
+        const result = await manager.syncMailbox(body.accountId, body.mailbox || "INBOX", {
+          reconcile: true,
+        });
         broadcast({ type: "mail", accountId: body.accountId });
         return json(result, 200, cors);
       }

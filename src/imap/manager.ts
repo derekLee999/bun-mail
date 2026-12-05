@@ -1,10 +1,18 @@
 import { ImapFlow } from "imapflow";
 import type { ImapFlowOptions } from "imapflow";
 import { existsSync } from "node:fs";
-import type { ProviderId, ServerSettings, SyncStatus } from "../../shared/types.ts";
+import type {
+  BatchThreadResult,
+  MailboxRole,
+  ProviderId,
+  ServerSettings,
+  SyncStatus,
+  ThreadAction,
+} from "../../shared/types.ts";
 import {
   APP_VERSION,
   BACKGROUND_SYNC,
+  FLAG_RECONCILE_INTERVAL_MS,
   IDLE_DELAY_MS,
   IDLE_ENABLED,
   INITIAL_HEADER_LIMIT,
@@ -14,28 +22,36 @@ import {
   SECONDARY_HEADER_LIMIT,
 } from "../config.ts";
 import {
+  bumpMailboxUidNext,
   deleteDraftsByServerMessageId,
   deleteFromIndex,
   deleteMessageRow,
   getAttachment,
+  getMailboxRow,
   getMailboxState,
   getMessageBody,
   getMessageByUid,
   getMessageRow,
+  getThreadRow,
   indexMessage,
   listInboxMessagesWithoutBody,
   listMailboxRows,
   listMessagesAfterId,
   listMessagesByThread,
+  listMessagesForMailbox,
   listUnreadMessageRows,
   markMessagesRead,
   maxMessageId,
   recomputeThread,
+  relocateMessageRow,
+  removeMessageRows,
   replaceMailboxes,
   setMessageStructure,
   updateMessageFlags,
+  updateMessageReplyTo,
   updateMessageSnippet,
   type AccountRow,
+  type MailboxRow,
   type MessageRow,
 } from "../db/repo.ts";
 import { getPassword } from "../auth/keychain.ts";
@@ -47,11 +63,13 @@ import {
 import {
   fetchAndStoreBody,
   fetchPreview,
+  fetchReplyTo,
   ingestMessage,
   mailboxRole,
   syncMailbox,
   toMailboxDescriptors,
 } from "./sync.ts";
+import { reconcileMailboxFlags } from "./reconcile.ts";
 import {
   isOAuthProvider,
   resolveAccountServers,
@@ -76,6 +94,29 @@ export type EventSink = (event: Record<string, unknown>) => void;
  * keeps every batch inside the limit even for seven-digit UIDs.
  */
 const UID_STORE_BATCH = 100;
+
+/** The Reply-To addresses stored for a message, or an empty list. */
+function storedReplyTo(json: string): Array<{ name?: string; address: string }> {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed)
+      ? (parsed as Array<{ name?: string; address: string }>)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Role keywords the UI can send instead of a folder path. */
+const MOVE_ROLE_KEYWORDS = new Set(["archive", "inbox", "spam", "trash"]);
+/** Created on servers that have no Archive folder of their own. */
+const ARCHIVE_FOLDER_NAME = "归档";
+const MOVE_ROLE_LABEL: Record<string, string> = {
+  archive: "归档",
+  inbox: "收件箱",
+  spam: "垃圾邮件",
+  trash: "已删除",
+};
 
 export interface FlagPatch {
   isUnread?: boolean;
@@ -200,6 +241,8 @@ export class AccountRuntime {
   private backgroundSyncStarted = false;
   /** Set while a bulk flag change stores \Seen for many UIDs at once. */
   private bulkFlagging = false;
+  /** When each folder's flags were last reconciled with the server. */
+  private lastReconcile = new Map<string, number>();
 
   constructor(
     public account: AccountRow,
@@ -274,8 +317,9 @@ export class AccountRuntime {
 
       this.setStatus({ state: "syncing", progress: "INBOX" });
       // doSync announces newly stored mail itself, so connecting does not
-      // have to repeat the event here.
-      await this.doSync("INBOX", INITIAL_HEADER_LIMIT);
+      // have to repeat the event here. Flags are reconciled on every connect:
+      // whatever changed while the app was closed is only known to the server.
+      await this.doSync("INBOX", INITIAL_HEADER_LIMIT, true);
       // The newest INBOX messages are the ones opened first, so their body
       // text is fetched ahead of time.
       this.prefetch(
@@ -371,11 +415,16 @@ export class AccountRuntime {
     );
   }
 
-  private scheduleIdleSync(delayMs: number, path = "INBOX"): void {
+  /**
+   * Runs a sync of `path` after a short debounce. `reconcile` also compares
+   * the flags of every stored message, which a plain incremental sync does
+   * not do.
+   */
+  private scheduleIdleSync(delayMs: number, path = "INBOX", reconcile = false): void {
     if (this.idleSyncTimer) clearTimeout(this.idleSyncTimer);
     this.idleSyncTimer = setTimeout(() => {
       this.idleSyncTimer = null;
-      void this.syncMailbox(path).catch((error) => {
+      void this.syncMailbox(path, INITIAL_HEADER_LIMIT, { reconcile }).catch((error) => {
         log("imap", `${this.account.email} idle sync failed: ${errorMessage(error)}`);
       });
     }, delayMs);
@@ -411,24 +460,38 @@ export class AccountRuntime {
   ): void {
     const mailbox = client.mailbox;
     if (!mailbox || mailbox.path !== data.path) return;
-    if (typeof data.uid !== "number" || !data.flags) return;
     // A bulk store makes the server report every flagged message. The local
     // rows are updated once for the whole batch, so the per-message path would
     // only repeat that work and flood the UI with one event per message.
     if (this.bulkFlagging) return;
+    // IDLE may report a flag change without saying which message changed, and
+    // a message the index does not have cannot be updated either. Both cases
+    // are answered by comparing the folder's flags with the server.
+    if (typeof data.uid !== "number" || !data.flags) {
+      this.scheduleIdleSync(300, data.path, true);
+      return;
+    }
     const row = getMessageByUid(
       this.account.id,
       data.path,
       Number(mailbox.uidValidity),
       data.uid,
     );
-    if (!row) return;
-    const isUnread = !data.flags.has("\\Seen");
-    const isStarred = data.flags.has("\\Flagged");
-    if (Boolean(row.is_unread) === isUnread && Boolean(row.is_starred) === isStarred) {
+    if (!row) {
+      this.scheduleIdleSync(300, data.path, true);
       return;
     }
-    updateMessageFlags(row.id, { isUnread, isStarred });
+    const isUnread = !data.flags.has("\\Seen");
+    const isStarred = data.flags.has("\\Flagged");
+    const isAnswered = data.flags.has("\\Answered");
+    if (
+      Boolean(row.is_unread) === isUnread &&
+      Boolean(row.is_starred) === isStarred &&
+      Boolean(row.is_answered) === isAnswered
+    ) {
+      return;
+    }
+    updateMessageFlags(row.id, { isUnread, isStarred, isAnswered });
     recomputeThread(row.thread_id);
     this.emit({
       type: "thread",
@@ -566,6 +629,7 @@ export class AccountRuntime {
   private async doSync(
     path: string,
     limit: number,
+    forceReconcile = false,
   ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
     const client = this.requireClient();
     this.setStatus({ state: "syncing", progress: path });
@@ -586,6 +650,11 @@ export class AccountRuntime {
         path,
         { limit },
       );
+      // Flags changed on another device, or while this app was closed, are
+      // invisible to the fetch above, and so are messages it did not notice.
+      // Catching up here keeps unread counts, the Dock badge and the folder
+      // itself honest.
+      const reconciled = await this.reconcileFlags(client, path, role, forceReconcile);
       await this.reselectInbox(client);
       this.setStatus({
         state: "idle",
@@ -597,16 +666,17 @@ export class AccountRuntime {
       // on-demand folder sync and the manual refresh. The UI only reloads the
       // list on a "mail" event, so without this new mail that IDLE or the
       // poll stored would stay invisible until the user refreshes by hand.
-      if (result.added > 0) {
-        this.emit({ type: "mail", accountId: this.account.id, added: result.added });
+      const added = result.added + (reconciled?.added ?? 0);
+      if (added > 0) {
+        this.emit({ type: "mail", accountId: this.account.id, added });
         if (announce) {
           const fresh = listMessagesAfterId(this.account.id, path, beforeId, PREFETCH_LIMIT);
-          notifyNewMail(fresh.slice(0, 3), result.added);
+          notifyNewMail(fresh.slice(0, 3), added);
           // Mail that just arrived is what the user reads next.
           this.prefetch(fresh.map((row) => row.id));
         }
       }
-      return result;
+      return { ...result, added };
     } catch (error) {
       const message = errorMessage(error);
       this.setStatus({ state: "error", message });
@@ -614,11 +684,60 @@ export class AccountRuntime {
     }
   }
 
+  /**
+   * Reconciles a folder with the server after a sync. Which messages exist is
+   * checked every time (one cheap command, and it catches a message that
+   * arrived while the sync was running); comparing the flags of every stored
+   * message is the expensive part and runs once per interval, or whenever the
+   * caller asks for it (connecting, or a manual refresh). A failed
+   * reconciliation must not fail the sync that triggered it.
+   */
+  private async reconcileFlags(
+    client: ImapFlow,
+    path: string,
+    role: MailboxRole,
+    force: boolean,
+  ): Promise<Awaited<ReturnType<typeof reconcileMailboxFlags>> | null> {
+    if (FLAG_RECONCILE_INTERVAL_MS <= 0 && !force) return null;
+    const last = this.lastReconcile.get(path) ?? 0;
+    const checkFlags = force || Date.now() - last >= FLAG_RECONCILE_INTERVAL_MS;
+    if (checkFlags) this.lastReconcile.set(path, Date.now());
+    let result: Awaited<ReturnType<typeof reconcileMailboxFlags>>;
+    try {
+      result = await reconcileMailboxFlags(
+        { accountId: this.account.id, client, role },
+        path,
+        { flags: checkFlags },
+      );
+    } catch (error) {
+      log("imap", `${this.account.email} flag reconcile ${path} failed: ${errorMessage(error)}`);
+      return null;
+    }
+    if (!result.changed && !result.removed && !result.added) return result;
+    // Each event makes the UI reload one conversation and schedules a list
+    // refresh. A large reconciliation must not turn into hundreds of them.
+    // A thread that gained a message is new mail rather than a flag change,
+    // so it is announced as such.
+    for (const threadId of result.threadIds.slice(0, 50)) {
+      this.emit({
+        type: "thread",
+        accountId: this.account.id,
+        threadId,
+        ...(result.added > 0 ? {} : { origin: "flags" as const }),
+      });
+    }
+    if (result.removed > 0 || result.threadIds.length > 50) {
+      this.emit({ type: "mail", accountId: this.account.id });
+    }
+    return result;
+  }
+
   syncMailbox(
     path: string,
     limit: number = INITIAL_HEADER_LIMIT,
+    options?: { reconcile?: boolean },
   ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
-    return this.enqueue(() => this.doSync(path, limit));
+    return this.enqueue(() => this.doSync(path, limit, options?.reconcile === true));
   }
 
   private async syncSecondaryFolders(): Promise<void> {
@@ -987,6 +1106,352 @@ export class AccountRuntime {
   }
 
   /**
+   * Finds the folder a move or a source filter names. `target` is either the
+   * exact path of a folder of this account or one of the role keywords the UI
+   * uses: `archive`, `inbox`, `spam`, `trash`.
+   */
+  private resolveMailbox(target: string): MailboxRow {
+    const boxes = listMailboxRows(this.account.id);
+    const wanted = target.trim();
+    const exact =
+      boxes.find((box) => box.path === wanted) ??
+      boxes.find((box) => box.path.toLowerCase() === wanted.toLowerCase());
+    if (exact) return exact;
+
+    const keyword = wanted.toLowerCase();
+    if (!MOVE_ROLE_KEYWORDS.has(keyword)) throw new Error(`找不到文件夹「${wanted}」`);
+    const byRole = boxes.find((box) => box.role === keyword);
+    if (byRole) return byRole;
+    if (keyword === "archive") {
+      // Gmail has no Archive folder. Archiving there means moving the copy
+      // out of the inbox into All Mail, which already holds every message.
+      const all = boxes.find((box) => box.role === "all");
+      if (all) return all;
+    }
+    throw new Error(`这个账号没有「${MOVE_ROLE_LABEL[keyword] ?? wanted}」文件夹`);
+  }
+
+  /**
+   * Like `resolveMailbox`, for a move destination. An account with nowhere to
+   * archive into gets an Archive folder created on the server, the way a mail
+   * client does the first time something is archived there.
+   */
+  private async resolveTargetMailbox(target: string): Promise<MailboxRow> {
+    try {
+      return this.resolveMailbox(target);
+    } catch (error) {
+      if (target.trim().toLowerCase() !== "archive") throw error;
+    }
+    const client = this.requireClient();
+    const created = await client.mailboxCreate(ARCHIVE_FOLDER_NAME);
+    const list = await client.list();
+    replaceMailboxes(this.account.id, toMailboxDescriptors(list));
+    const boxes = listMailboxRows(this.account.id);
+    const box =
+      boxes.find((item) => item.path === created.path) ??
+      boxes.find((item) => item.role === "archive");
+    if (!box) throw new Error("「归档」文件夹已创建，但服务器没有列出它，请稍后重试");
+    log("imap", `${this.account.email} created archive folder ${box.path}`);
+    return box;
+  }
+
+  /** Folder paths a thread action is limited to, or null for all of them. */
+  private resolveSourcePaths(sources?: string[]): Set<string> | null {
+    if (!sources?.length) return null;
+    const paths = new Set<string>();
+    for (const source of sources) {
+      try {
+        paths.add(this.resolveMailbox(source).path.toLowerCase());
+      } catch {
+        // A folder that no longer exists matches nothing.
+      }
+    }
+    return paths;
+  }
+
+  /**
+   * Moves messages to another folder on the server and follows them in the
+   * local index. The rows keep their body and attachments: only the folder
+   * and the UID there change, which is what lets an archived or filed message
+   * open instantly.
+   */
+  private async moveRows(
+    rows: MessageRow[],
+    target: MailboxRow,
+  ): Promise<{ moved: number; lost: number; threadIds: number[] }> {
+    const client = this.requireClient();
+    const groups = new Map<string, MessageRow[]>();
+    for (const row of rows) {
+      if (row.mailbox_path.toLowerCase() === target.path.toLowerCase()) continue;
+      if (!row.uid) continue;
+      const group = groups.get(row.mailbox_path) ?? [];
+      group.push(row);
+      groups.set(row.mailbox_path, group);
+    }
+    if (!groups.size) return { moved: 0, lost: 0, threadIds: [] };
+
+    const relocated: Array<{ row: MessageRow; uid: number; uidValidity: number }> = [];
+    const unlocated: MessageRow[] = [];
+    for (const [path, group] of groups) {
+      const lock = await client.getMailboxLock(path);
+      try {
+        for (const row of group) {
+          const result = await client.messageMove(row.uid, target.path, { uid: true });
+          if (!result) throw new Error(`服务器没有接受移动到「${target.name}」`);
+          // UIDPLUS reports the new UID; without it the copy is located below.
+          const uid = Number(result.uidMap?.get(row.uid) ?? 0);
+          const uidValidity = result.uidValidity ? Number(result.uidValidity) : 0;
+          if (uid > 0 && uidValidity > 0) relocated.push({ row, uid, uidValidity });
+          else unlocated.push(row);
+        }
+      } finally {
+        lock.release();
+      }
+    }
+
+    if (unlocated.length) {
+      const lock = await client.getMailboxLock(target.path);
+      try {
+        const uidValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
+        for (const row of unlocated) {
+          let uid = 0;
+          if (row.message_id) {
+            const found = await client.search(
+              { header: { "message-id": row.message_id } },
+              { uid: true },
+            );
+            if (Array.isArray(found) && found.length) {
+              uid = Math.max(...found.map(Number).filter(Number.isFinite));
+            }
+          }
+          if (uid > 0 && uidValidity > 0) relocated.push({ row, uid, uidValidity });
+        }
+      } finally {
+        lock.release();
+      }
+    }
+
+    const threads = new Set<number>();
+    const junkAdd: number[] = [];
+    const junkRemove: number[] = [];
+    for (const { row, uid, uidValidity } of relocated) {
+      // The target may already hold this message (Gmail keeps one copy in All
+      // Mail). The moved copy replaces it instead of colliding with it.
+      const existing = getMessageByUid(this.account.id, target.path, uidValidity, uid);
+      if (existing && existing.id !== row.id) removeMessageRows([existing.id]);
+      relocateMessageRow(row.id, {
+        mailboxPath: target.path,
+        role: target.role,
+        uid,
+        uidValidity,
+      });
+      bumpMailboxUidNext(this.account.id, target.path, uid);
+      threads.add(row.thread_id);
+      if (target.role === "spam" && row.role !== "spam") junkAdd.push(uid);
+      if (row.role === "spam" && target.role !== "spam") junkRemove.push(uid);
+    }
+
+    // The \Junk keyword is what spam filters train on; not every server keeps
+    // it, so a refusal here must not fail the move.
+    if (junkAdd.length || junkRemove.length) {
+      const lock = await client.getMailboxLock(target.path);
+      try {
+        if (junkAdd.length) {
+          await client.messageFlagsAdd(junkAdd, ["\\Junk"], { uid: true, silent: true });
+        }
+        if (junkRemove.length) {
+          await client.messageFlagsRemove(junkRemove, ["\\Junk"], { uid: true, silent: true });
+        }
+      } catch (error) {
+        log("imap", `${this.account.email} junk flag update failed: ${errorMessage(error)}`);
+      } finally {
+        lock.release();
+      }
+    }
+
+    await this.reselectInbox(client);
+
+    // A copy that was moved but could not be located has to go: keeping the
+    // old row would show the message in a folder it left. The folder sync
+    // after this task brings the moved copy back.
+    const lost = rows.filter(
+      (row) =>
+        row.uid > 0 &&
+        !relocated.some((item) => item.row.id === row.id) &&
+        row.mailbox_path.toLowerCase() !== target.path.toLowerCase(),
+    );
+    for (const row of lost) threads.add(row.thread_id);
+    if (lost.length) removeMessageRows(lost.map((row) => row.id));
+    for (const threadId of threads) recomputeThread(threadId);
+    for (const threadId of threads) {
+      this.emit({ type: "thread", accountId: this.account.id, threadId });
+    }
+    return { moved: relocated.length, lost: lost.length, threadIds: [...threads] };
+  }
+
+  /**
+   * Moves a conversation to another folder. `sources` limits which copies
+   * move (folder paths or role keywords); without it every non-draft message
+   * of the conversation moves.
+   */
+  moveThread(
+    threadId: number,
+    target: string,
+    sources?: string[],
+  ): Promise<{ moved: number; target: string }> {
+    let needsSync: string | null = null;
+    return this.enqueue(async () => {
+      const messages = listMessagesByThread(threadId);
+      if (!messages.length) throw new Error("邮件不存在");
+      if (messages.some((message) => message.account_id !== this.account.id)) {
+        throw new Error("邮件不属于该账号");
+      }
+      const box = await this.resolveTargetMailbox(target);
+      const sourcePaths = this.resolveSourcePaths(sources);
+      const rows = messages.filter(
+        (message) =>
+          !message.is_draft &&
+          message.role !== "drafts" &&
+          (!sourcePaths || sourcePaths.has(message.mailbox_path.toLowerCase())),
+      );
+      if (!rows.length) return { moved: 0, target: box.path };
+      const result = await this.moveRows(rows, box);
+      if (result.lost > 0) needsSync = box.path;
+      return { moved: result.moved, target: box.path };
+    }).then(async (result) => {
+      // Queued only after the move itself finished: a sync started from
+      // inside the queue would wait for the task that is waiting for it.
+      if (needsSync) {
+        try {
+          await this.syncMailbox(needsSync, SECONDARY_HEADER_LIMIT);
+        } catch (error) {
+          log("imap", `${this.account.email} sync after move failed: ${errorMessage(error)}`);
+        }
+      }
+      return result;
+    });
+  }
+
+  moveMessage(messageId: number, target: string): Promise<{ moved: number; target: string }> {
+    let needsSync: string | null = null;
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) throw new Error("邮件不存在");
+      if (row.account_id !== this.account.id) throw new Error("邮件不属于该账号");
+      if (row.is_draft || row.role === "drafts") throw new Error("草稿不能移动");
+      const box = await this.resolveTargetMailbox(target);
+      const result = await this.moveRows([row], box);
+      if (result.lost > 0) needsSync = box.path;
+      return { moved: result.moved, target: box.path };
+    }).then(async (result) => {
+      if (needsSync) {
+        try {
+          await this.syncMailbox(needsSync, SECONDARY_HEADER_LIMIT);
+        } catch (error) {
+          log("imap", `${this.account.email} sync after move failed: ${errorMessage(error)}`);
+        }
+      }
+      return result;
+    });
+  }
+
+  /**
+   * Permanently removes every message of a Trash or Spam folder. There is no
+   * undo, which is why the API only accepts those two roles.
+   */
+  emptyMailbox(path: string): Promise<number> {
+    return this.enqueue(async () => {
+      const box = getMailboxRow(this.account.id, path);
+      if (!box) throw new Error("文件夹不存在");
+      if (box.role !== "trash" && box.role !== "spam") {
+        throw new Error("只有「已删除」和「垃圾邮件」文件夹可以清空");
+      }
+      const rows = listMessagesForMailbox(this.account.id, path);
+      if (!rows.length) return 0;
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(path);
+      this.bulkFlagging = true;
+      try {
+        // A UID identifies a message only inside one UIDVALIDITY generation.
+        // After the server rebuilt the folder the cached UIDs can point at
+        // other mail, so refuse instead of deleting the wrong messages.
+        const serverValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
+        if (rows.some((row) => row.uid > 0 && Number(row.uid_validity) !== serverValidity)) {
+          throw new Error("文件夹在服务器上已重建，正在重新同步，请稍后再试");
+        }
+        const uids = rows.map((row) => Number(row.uid)).filter((uid) => uid > 0);
+        for (let index = 0; index < uids.length; index += UID_STORE_BATCH) {
+          const deleted = await client.messageDelete(
+            uids.slice(index, index + UID_STORE_BATCH),
+            { uid: true },
+          );
+          if (!deleted) throw new Error("服务器没有接受删除操作，请稍后重试");
+        }
+      } finally {
+        this.bulkFlagging = false;
+        lock.release();
+      }
+      await this.reselectInbox(client);
+      const removed = removeMessageRows(rows.map((row) => row.id));
+      this.emit({ type: "mail", accountId: this.account.id });
+      return removed;
+    });
+  }
+
+  /**
+   * The Reply-To addresses of a message, read from the server when the stored
+   * copy has none. A message that cannot be reached (offline, expunged) keeps
+   * its empty list and the caller falls back to From.
+   */
+  replyTo(messageId: number): Promise<Array<{ name?: string; address: string }>> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) return [];
+      const stored = storedReplyTo(row.reply_to_json);
+      if (stored.length || row.reply_to_checked || !row.uid) return stored;
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      let addresses: Array<{ name?: string; address: string }>;
+      try {
+        addresses = await fetchReplyTo(client, row);
+      } finally {
+        lock.release();
+      }
+      await this.reselectInbox(client);
+      updateMessageReplyTo(row.id, addresses);
+      return addresses;
+    });
+  }
+
+  /** Stores \Answered on a message the user just replied to. */
+  setAnswered(messageId: number): Promise<void> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row || row.is_answered || !row.uid) return;
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      try {
+        const stored = await client.messageFlagsAdd(row.uid, ["\\Answered"], {
+          uid: true,
+          silent: true,
+        });
+        if (!stored) return;
+      } finally {
+        lock.release();
+      }
+      await this.reselectInbox(client);
+      updateMessageFlags(row.id, { isAnswered: true });
+      recomputeThread(row.thread_id);
+      this.emit({
+        type: "thread",
+        accountId: this.account.id,
+        threadId: row.thread_id,
+        origin: "flags",
+      });
+    });
+  }
+
+  /**
    * APPEND a draft to the account's Drafts folder and index it locally.
    *
    * IMAP has no in-place update, so saving an already-synced draft appends
@@ -1214,8 +1679,8 @@ export class AccountManager {
     return runtime;
   }
 
-  syncMailbox(accountId: string, path: string): Promise<unknown> {
-    return this.requireRuntime(accountId).syncMailbox(path);
+  syncMailbox(accountId: string, path: string, options?: { reconcile?: boolean }): Promise<unknown> {
+    return this.requireRuntime(accountId).syncMailbox(path, INITIAL_HEADER_LIMIT, options);
   }
 
   fillPreviews(accountId: string, messageIds: number[]) {
@@ -1257,6 +1722,91 @@ export class AccountManager {
     options?: { permanent?: boolean },
   ): Promise<{ trashed: boolean }> {
     return this.requireRuntime(accountId).deleteThread(threadId, options);
+  }
+
+  moveThread(
+    accountId: string,
+    threadId: number,
+    target: string,
+    sources?: string[],
+  ): Promise<{ moved: number; target: string }> {
+    return this.requireRuntime(accountId).moveThread(threadId, target, sources);
+  }
+
+  moveMessage(
+    accountId: string,
+    messageId: number,
+    target: string,
+  ): Promise<{ moved: number; target: string }> {
+    return this.requireRuntime(accountId).moveMessage(messageId, target);
+  }
+
+  emptyMailbox(accountId: string, path: string): Promise<number> {
+    return this.requireRuntime(accountId).emptyMailbox(path);
+  }
+
+  setAnswered(accountId: string, messageId: number): Promise<void> {
+    return this.requireRuntime(accountId).setAnswered(messageId);
+  }
+
+  replyTo(accountId: string, messageId: number) {
+    return this.requireRuntime(accountId).replyTo(messageId);
+  }
+
+  /**
+   * Applies one action to many conversations, one after another. A
+   * conversation that cannot be changed (its account is offline, the folder
+   * is missing, the server refused) is reported on its own and the rest still
+   * run, so a batch never fails as a whole because of one row.
+   */
+  async batchThreads(
+    threadIds: number[],
+    action: ThreadAction,
+    options: { target?: string; sources?: string[] } = {},
+  ): Promise<BatchThreadResult[]> {
+    const results: BatchThreadResult[] = [];
+    for (const threadId of threadIds) {
+      const thread = getThreadRow(threadId);
+      if (!thread) {
+        results.push({ threadId, ok: false, error: "会话不存在" });
+        continue;
+      }
+      try {
+        const runtime = this.requireRuntime(thread.account_id);
+        switch (action) {
+          case "archive":
+          case "inbox":
+          case "spam":
+          case "trash":
+            await runtime.moveThread(threadId, action, options.sources);
+            break;
+          case "notspam":
+            await runtime.moveThread(threadId, "inbox", options.sources);
+            break;
+          case "move":
+            if (!options.target) throw new Error("缺少目标文件夹");
+            await runtime.moveThread(threadId, options.target, options.sources);
+            break;
+          case "delete":
+            await runtime.deleteThread(threadId, { permanent: true });
+            break;
+          case "read":
+          case "unread":
+            await runtime.setThreadFlags(threadId, { isUnread: action === "unread" });
+            break;
+          case "star":
+          case "unstar":
+            await runtime.setThreadFlags(threadId, { isStarred: action === "star" });
+            break;
+          default:
+            throw new Error("不支持的操作");
+        }
+        results.push({ threadId, ok: true });
+      } catch (error) {
+        results.push({ threadId, ok: false, error: errorMessage(error) });
+      }
+    }
+    return results;
   }
 
   saveDraft(accountId: string, input: SaveServerDraftInput) {

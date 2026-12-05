@@ -1,14 +1,25 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { ThreadSummary } from "@shared/types";
 import { listDate, participantsLabel } from "../lib/format.ts";
 import { groupThreadsByDate } from "../lib/thread-groups.ts";
+import type { ListAction } from "../lib/thread-actions.ts";
 import {
+  ArchiveIcon,
   EditIcon,
+  FolderIcon,
   InboxIcon,
   MailIcon,
   MailOpenIcon,
   PaperclipIcon,
+  SpamIcon,
   StarIcon,
   TrashIcon,
 } from "./Icons.tsx";
@@ -33,6 +44,20 @@ interface ThreadListProps {
   onWriteDraft: (thread: ThreadSummary) => void;
   emptyTitle: string;
   emptyHint?: string;
+  /** Rows picked for a batch action; the list never changes it itself. */
+  selectedIds: Set<number>;
+  /** ⌘/Ctrl+click and the row checkbox. */
+  onToggleSelect: (id: number) => void;
+  /** Shift+click: the range from the anchor row to this one. */
+  onRangeSelect: (id: number) => void;
+  /** The current folder is Spam: offer "这不是垃圾" instead. */
+  spamMode: boolean;
+  /** The current folder is Trash: offer "恢复到收件箱". */
+  showRestore: boolean;
+  /** One batch action on the rows the context menu stands for. */
+  onListAction: (action: ListAction, threadIds: number[]) => void;
+  /** Ask the app for the folder list of these rows. */
+  onOpenMoveMenu: (threadIds: number[], x: number, y: number) => void;
 }
 
 interface ThreadMenu {
@@ -44,8 +69,12 @@ interface ThreadMenu {
 // The menu is positioned before it is rendered, so keep a conservative box
 // size and clamp its origin inside the window instead of letting it overflow.
 const MENU_WIDTH = 200;
-const MENU_HEIGHT = 118;
-const DRAFT_MENU_HEIGHT = 160;
+const MENU_ITEM_HEIGHT = 33;
+const MENU_SEPARATOR_HEIGHT = 9;
+const MENU_LABEL_HEIGHT = 24;
+const MENU_PADDING = 12;
+/** A long menu scrolls instead of growing past the window. */
+const MENU_MAX_HEIGHT = 420;
 
 export default function ThreadList({
   threads,
@@ -63,10 +92,19 @@ export default function ThreadList({
   onWriteDraft,
   emptyTitle,
   emptyHint,
+  selectedIds,
+  onToggleSelect,
+  onRangeSelect,
+  spamMode,
+  showRestore,
+  onListAction,
+  onOpenMoveMenu,
 }: ThreadListProps) {
   // 今天 / 昨天 / 本周 / 月份分组；列表本身按时间倒序，分组顺序自然成立。
   const groups = useMemo(() => groupThreadsByDate(threads), [threads]);
   const [menu, setMenu] = useState<ThreadMenu | null>(null);
+  /** Shift held on the last checkbox click; read by the change handler. */
+  const shiftClickRef = useRef(false);
 
   // A click anywhere else, a scroll, a resize or Escape dismisses the menu,
   // matching the account menu in the sidebar.
@@ -103,6 +141,24 @@ export default function ThreadList({
     }
   }, [menu, threads]);
 
+  const onRowClick = (event: ReactMouseEvent<HTMLButtonElement>, id: number) => {
+    if (event.metaKey || event.ctrlKey) {
+      onToggleSelect(id);
+      return;
+    }
+    if (event.shiftKey) {
+      onRangeSelect(id);
+      return;
+    }
+    onSelect(id);
+  };
+
+  const openMenu = (event: ReactMouseEvent<HTMLElement>, thread: ThreadSummary) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setMenu({ thread, x: event.clientX, y: event.clientY });
+  };
+
   if (!loading && threads.length === 0) {
     return (
       <div className="list-empty">
@@ -115,21 +171,38 @@ export default function ThreadList({
     );
   }
 
+  // A right-click on a selected row stands for the whole selection; on any
+  // other row it stands for that conversation alone.
+  const menuIds = menu
+    ? selectedIds.has(menu.thread.id)
+      ? [...selectedIds]
+      : [menu.thread.id]
+    : [];
+  const menuActsOnSelection = menuIds.length > 1;
+  const runAction = (action: ListAction) => {
+    setMenu(null);
+    onListAction(action, menuIds);
+  };
+  const spamLabel = spamMode ? "这不是垃圾" : "标记为垃圾";
+  const deleteLabel = trashMode ? "彻底删除" : "删除";
+  const menuItems = draftMode ? 3 : 7 + (showRestore ? 1 : 0);
+  const menuHeight =
+    menuItems * MENU_ITEM_HEIGHT +
+    2 * MENU_SEPARATOR_HEIGHT +
+    MENU_PADDING +
+    (menuActsOnSelection && !draftMode ? MENU_LABEL_HEIGHT : 0);
   const menuLeft = menu
     ? Math.max(8, Math.min(menu.x, window.innerWidth - MENU_WIDTH - 8))
     : 0;
   const menuTop = menu
     ? Math.max(
         8,
-        Math.min(
-          menu.y,
-          window.innerHeight - (draftMode ? DRAFT_MENU_HEIGHT : MENU_HEIGHT) - 8,
-        ),
+        Math.min(menu.y, window.innerHeight - Math.min(menuHeight, MENU_MAX_HEIGHT) - 8),
       )
     : 0;
 
   return (
-    <div className="thread-list">
+    <div className={`thread-list ${selectedIds.size ? "has-selection" : ""}`}>
       {groups.map((group) => (
         <Fragment key={group.label}>
           <div className="thread-group-label" role="heading" aria-level={2}>
@@ -138,57 +211,76 @@ export default function ThreadList({
           {group.threads.map((thread) => {
             const redFlagged =
               thread.accountProvider === "163" && thread.hasStarred;
+            const checked = selectedIds.has(thread.id);
             return (
-              <button
+              <div
+                className={`thread-row-wrap ${checked ? "is-checked" : ""}`}
                 key={thread.id}
-                className={`thread-row ${thread.id === selectedId ? "selected" : ""} ${
-                  thread.hasUnread ? "unread" : ""
-                } ${redFlagged ? "red-flag" : ""}`}
-                onClick={() => onSelect(thread.id)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setMenu({ thread, x: event.clientX, y: event.clientY });
-                }}
               >
-                <span className="thread-avatar">
-                  <Avatar person={thread.participants[0]} size={27} />
-                  {thread.hasUnread && <span className="thread-unread" />}
-                </span>
-                <div className="thread-body">
-                  <div className="thread-top">
-                    <span className="thread-people">
-                      {participantsLabel(thread.participants, 3)}
-                    </span>
-                    <span className="thread-flags">
-                      {thread.hasStarred &&
-                        (thread.accountProvider === "163" ? (
-                          <img
-                            className="thread-red-flag"
-                            src={redFlag}
-                            width={12}
-                            height={13}
-                            alt="红旗"
-                            draggable={false}
-                          />
-                        ) : (
-                          <StarIcon size={13} filled className="star" />
-                        ))}
-                      {thread.hasAttachment && <PaperclipIcon size={13} />}
-                    </span>
-                    <span className="thread-date">{listDate(thread.lastDate)}</span>
+                {/* Before the row in the DOM: its focus state can then hide
+                    the avatar with a sibling selector. */}
+                <input
+                  type="checkbox"
+                  className="thread-check"
+                  checked={checked}
+                  aria-label={`选择「${thread.subject || "（无主题）"}」`}
+                  onClick={(event) => {
+                    shiftClickRef.current = event.shiftKey;
+                  }}
+                  onContextMenu={(event) => openMenu(event, thread)}
+                  onChange={() => {
+                    const range = shiftClickRef.current;
+                    shiftClickRef.current = false;
+                    if (range) onRangeSelect(thread.id);
+                    else onToggleSelect(thread.id);
+                  }}
+                />
+                <button
+                  className={`thread-row ${thread.id === selectedId ? "selected" : ""} ${
+                    thread.hasUnread ? "unread" : ""
+                  } ${redFlagged ? "red-flag" : ""} ${checked ? "multi-selected" : ""}`}
+                  onClick={(event) => onRowClick(event, thread.id)}
+                  onContextMenu={(event) => openMenu(event, thread)}
+                >
+                  <span className="thread-avatar">
+                    <Avatar person={thread.participants[0]} size={27} />
+                    {thread.hasUnread && <span className="thread-unread" />}
+                  </span>
+                  <div className="thread-body">
+                    <div className="thread-top">
+                      <span className="thread-people">
+                        {participantsLabel(thread.participants, 3)}
+                      </span>
+                      <span className="thread-flags">
+                        {thread.hasStarred &&
+                          (thread.accountProvider === "163" ? (
+                            <img
+                              className="thread-red-flag"
+                              src={redFlag}
+                              width={12}
+                              height={13}
+                              alt="红旗"
+                              draggable={false}
+                            />
+                          ) : (
+                            <StarIcon size={13} filled className="star" />
+                          ))}
+                        {thread.hasAttachment && <PaperclipIcon size={13} />}
+                      </span>
+                      <span className="thread-date">{listDate(thread.lastDate)}</span>
+                    </div>
+                    <div className="thread-line">
+                      <span className="thread-subject">{thread.subject}</span>
+                      {thread.messageCount > 1 && (
+                        <span className="thread-count">{thread.messageCount}</span>
+                      )}
+                      <span className="thread-preview">
+                        {thread.snippet || (showAccount ? thread.accountEmail : "")}
+                      </span>
+                    </div>
                   </div>
-                  <div className="thread-line">
-                    <span className="thread-subject">{thread.subject}</span>
-                    {thread.messageCount > 1 && (
-                      <span className="thread-count">{thread.messageCount}</span>
-                    )}
-                    <span className="thread-preview">
-                      {thread.snippet || (showAccount ? thread.accountEmail : "")}
-                    </span>
-                  </div>
-                </div>
-              </button>
+                </button>
+              </div>
             );
           })}
         </Fragment>
@@ -224,7 +316,7 @@ export default function ThreadList({
             onMouseDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
           >
-            {draftMode && (
+            {draftMode ? (
               <>
                 <button
                   type="button"
@@ -241,39 +333,125 @@ export default function ThreadList({
                   {writingDraft ? "正在打开…" : "写邮件"}
                 </button>
                 <div className="context-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => {
+                    const thread = menu.thread;
+                    setMenu(null);
+                    onSetUnread(thread, !thread.hasUnread);
+                  }}
+                >
+                  {menu.thread.hasUnread ? (
+                    <MailOpenIcon size={15} />
+                  ) : (
+                    <MailIcon size={15} />
+                  )}
+                  {menu.thread.hasUnread ? "设为已读" : "标记为未读"}
+                </button>
+                <div className="context-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item danger"
+                  onClick={() => {
+                    const thread = menu.thread;
+                    setMenu(null);
+                    onDelete(thread);
+                  }}
+                >
+                  <TrashIcon size={15} />
+                  删除
+                </button>
+              </>
+            ) : (
+              <>
+                {menuActsOnSelection && (
+                  <div className="move-menu-label">已选 {menuIds.length} 项</div>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => runAction("archive")}
+                >
+                  <ArchiveIcon size={15} />
+                  归档
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => {
+                    const { x, y } = menu;
+                    setMenu(null);
+                    onOpenMoveMenu(menuIds, x, y);
+                  }}
+                >
+                  <FolderIcon size={15} />
+                  移动到…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => runAction(spamMode ? "notspam" : "spam")}
+                >
+                  {spamMode ? <InboxIcon size={15} /> : <SpamIcon size={15} />}
+                  {spamLabel}
+                </button>
+                {showRestore && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="context-menu-item"
+                    onClick={() => runAction("restore")}
+                  >
+                    <InboxIcon size={15} />
+                    恢复到收件箱
+                  </button>
+                )}
+                <div className="context-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => runAction("read")}
+                >
+                  <MailOpenIcon size={15} />
+                  标为已读
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => runAction("unread")}
+                >
+                  <MailIcon size={15} />
+                  标为未读
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => runAction("star")}
+                >
+                  <StarIcon size={15} />
+                  星标
+                </button>
+                <div className="context-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item danger"
+                  onClick={() => runAction("delete")}
+                >
+                  <TrashIcon size={15} />
+                  {deleteLabel}
+                </button>
               </>
             )}
-            <button
-              type="button"
-              role="menuitem"
-              className="context-menu-item"
-              onClick={() => {
-                const thread = menu.thread;
-                setMenu(null);
-                onSetUnread(thread, !thread.hasUnread);
-              }}
-            >
-              {menu.thread.hasUnread ? (
-                <MailOpenIcon size={15} />
-              ) : (
-                <MailIcon size={15} />
-              )}
-              {menu.thread.hasUnread ? "设为已读" : "标记为未读"}
-            </button>
-            <div className="context-menu-separator" />
-            <button
-              type="button"
-              role="menuitem"
-              className="context-menu-item danger"
-              onClick={() => {
-                const thread = menu.thread;
-                setMenu(null);
-                onDelete(thread);
-              }}
-            >
-              <TrashIcon size={15} />
-              {trashMode ? "彻底删除" : "删除"}
-            </button>
           </div>,
           document.body,
         )}

@@ -116,6 +116,27 @@ export const ReplyIcon = (p: IconProps) => (
   </Icon>
 );
 
+export const ReplyAllIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m7 17-5-5 5-5" />
+    <path d="m12 17-5-5 5-5" />
+    <path d="M22 18v-2a4 4 0 0 0-4-4H7" />
+  </Icon>
+);
+
+export const ForwardIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m15 17 5-5-5-5" />
+    <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+  </Icon>
+);
+
+export const FolderIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+  </Icon>
+);
+
 export const PlusIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 5v14M5 12h14" />

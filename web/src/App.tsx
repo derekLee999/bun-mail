@@ -11,6 +11,7 @@ import type {
   Mailbox,
   MessageBody,
   MessageDetail,
+  OutgoingAttachment,
   ThreadDetail,
   ThreadSummary,
 } from "@shared/types";
@@ -27,14 +28,21 @@ import SettingsModal from "./components/SettingsModal.tsx";
 import ExportAccountsModal from "./components/ExportAccountsModal.tsx";
 import ImportAccountsModal from "./components/ImportAccountsModal.tsx";
 import UpdateStatus from "./components/UpdateStatus.tsx";
+import TooltipLayer from "./components/TooltipLayer.tsx";
 import appIcon from "./assets/app-icon.png";
 import {
   PlusIcon,
   SearchIcon,
   CloseIcon,
+  ArchiveIcon,
+  FolderIcon,
   InboxIcon,
   MailIcon,
   MailCheckIcon,
+  MailOpenIcon,
+  SpamIcon,
+  StarIcon,
+  TrashIcon,
 } from "./components/Icons.tsx";
 import { sameSelection, type Selection } from "./types.ts";
 import {
@@ -50,7 +58,29 @@ import { copyText } from "./lib/clipboard.ts";
 import { fileToAvatarDataUrl } from "./lib/avatar.ts";
 import { pickImageFile } from "./lib/picker.ts";
 import { pickAccountsFile, type PickedAccountsFile } from "./lib/accounts-file.ts";
-import { escapeHtml } from "./lib/compose.ts";
+import {
+  escapeHtml,
+  forwardQuoteLines,
+  replyRecipients,
+  replySubject,
+  type ComposeMode,
+} from "./lib/compose.ts";
+import {
+  bytesToBase64,
+  fitsAttachment,
+  planForwardAttachments,
+} from "./lib/attachments.ts";
+import { pruneSelection, rangeIds, toggleSelection } from "./lib/selection.ts";
+import {
+  batchSummary,
+  batchToast,
+  listActionRequest,
+  moveFolderOptions,
+  moveSources,
+  viewFolderPaths,
+  type ListAction,
+} from "./lib/thread-actions.ts";
+import MoveMenu, { type MoveFolderGroup } from "./lib/move-menu.tsx";
 import { threadNeedsTranslation } from "./lib/translate/language.ts";
 import {
   loadTranslateTarget,
@@ -149,6 +179,19 @@ function selectionAccountId(selection: Selection): string | null {
   return "accountId" in selection ? selection.accountId : null;
 }
 
+/** Plain text of a message body for a quote, trimmed to a sane length. */
+function quotedText(body: MessageBody | undefined): string {
+  return (
+    body?.text ||
+    body?.html?.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ") ||
+    ""
+  )
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 4000);
+}
+
 export default function App() {
   const { themePreference, changeThemePreference } = useThemePreference();
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -184,6 +227,16 @@ export default function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [importFile, setImportFile] = useState<PickedAccountsFile | null>(null);
   const [translationRevision, setTranslationRevision] = useState(0);
+  /** Rows picked for a batch action, and the row a Shift+click range starts from. */
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [anchorId, setAnchorId] = useState<number | null>(null);
+  /** Folder list opened by "移动到…" in the batch bar or a row menu. */
+  const [moveMenu, setMoveMenu] = useState<{
+    threadIds: number[];
+    x: number;
+    y: number;
+  } | null>(null);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
   // The reader divider remembers a user-picked width; `null` means the CSS
   // default for the current window size.
   const [storedListWidth, setStoredListWidth] = useState<number | null>(loadListWidth);
@@ -195,15 +248,20 @@ export default function App() {
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const listPaneRef = useRef<HTMLElement | null>(null);
+  /** "移动到…" button of the batch bar, to place the folder list under it. */
+  const batchMoveRef = useRef<HTMLButtonElement | null>(null);
   const selectionRef = useRef(selection);
   const queryRef = useRef(query);
   const listFilterRef = useRef(listFilter);
   const threadsRef = useRef(threads);
   const selectedRef = useRef(selectedThreadId);
+  const anchorRef = useRef(anchorId);
   const syncedMailboxes = useRef(new Set<string>());
   const previewRequested = useRef(new Set<number>());
   /** Latest message ids whose body text was already asked for. */
   const prefetchRequested = useRef(new Set<number>());
+  /** A reply / forward is being prepared (forward downloads attachments). */
+  const openingComposeRef = useRef(false);
   const threadsReq = useRef(0);
   const detailReq = useRef(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -221,16 +279,77 @@ export default function App() {
   listFilterRef.current = listFilter;
   threadsRef.current = threads;
   selectedRef.current = selectedThreadId;
+  anchorRef.current = anchorId;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
   }, []);
+
+  // ------------------------------------------------------- list selection
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setAnchorId(null);
+  }, []);
+
+  /** Plain click: open the conversation and drop the multi-selection. */
+  const openThread = useCallback((id: number) => {
+    setSelectedThreadId(id);
+    setSelectedIds(new Set());
+    // The opened row becomes the anchor, so a following Shift+click can
+    // select a range that starts at it.
+    setAnchorId(id);
+  }, []);
+
+  /** ⌘/Ctrl+click or the row checkbox: toggle one row, which becomes the anchor. */
+  const toggleRow = useCallback((id: number) => {
+    setSelectedIds((previous) => toggleSelection(previous, id));
+    setAnchorId(id);
+  }, []);
+
+  /** Shift+click: the rows from the anchor to this one replace the selection. */
+  const selectRange = useCallback((id: number) => {
+    const order = threadsRef.current.map((thread) => thread.id);
+    const range = rangeIds(order, anchorRef.current, id);
+    if (!range.length) return;
+    setSelectedIds(new Set(range));
+    setAnchorId((current) =>
+      current != null && order.includes(current) ? current : id,
+    );
+  }, []);
+
+  /** "全选本页": every row the list has loaded so far. */
+  const selectAllVisible = useCallback(() => {
+    const order = threadsRef.current.map((thread) => thread.id);
+    setSelectedIds(new Set(order));
+    setAnchorId(order[0] ?? null);
+  }, []);
+
+  // A refresh can remove rows: a selected row that is gone must not stay in
+  // the batch, and neither must a stale range anchor.
+  useEffect(() => {
+    const visible = threads.map((thread) => thread.id);
+    setSelectedIds((previous) => pruneSelection(previous, visible));
+    setAnchorId((current) =>
+      current != null && visible.includes(current) ? current : null,
+    );
+  }, [threads]);
+
+  // A different folder or search shows other conversations entirely.
+  useEffect(() => {
+    clearSelection();
+  }, [selection, query, clearSelection]);
 
   // The Drafts folder swaps the reader actions for "write" and "delete":
   // replies, stars and translation do not apply to a draft.
   const draftMode = selection.kind === "mailbox" && selection.role === "drafts";
   // In the Trash folder delete becomes permanent and needs a confirmation.
   const trashMode = selection.kind === "mailbox" && selection.role === "trash";
+  // In the Spam folder the junk action turns into "not junk".
+  const spamMode = selection.kind === "mailbox" && selection.role === "spam";
+  // "恢复到收件箱" belongs to Trash; the Spam view already offers
+  // "这不是垃圾", which does the same thing.
+  const showRestore = trashMode;
+  const searchActive = query.trim().length > 0;
 
   // Whether the open thread should offer translation. This runs on subjects
   // and snippets that are already loaded, not on the bodies.
@@ -685,6 +804,40 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [confirmRequest, answerConfirm]);
 
+  /**
+   * A moved message gets a new UID in Trash. Re-index that folder in the
+   * background so opening it right after the move shows the mail.
+   */
+  const resyncTrash = useCallback(
+    (accountIds: string[]) => {
+      for (const accountId of new Set(accountIds)) {
+        const trash = mailboxes.find(
+          (box) => box.accountId === accountId && box.role === "trash",
+        );
+        if (!trash) continue;
+        syncedMailboxes.current.delete(`${accountId}:${trash.path}`);
+        void api
+          .sync(accountId, trash.path)
+          .then(() => {
+            void refreshMailboxes();
+            const current = selectionRef.current;
+            if (
+              current.kind === "mailbox" &&
+              current.accountId === accountId &&
+              current.path === trash.path
+            ) {
+              void refreshThreads(false);
+            }
+          })
+          .catch(() => {
+            // Let the next visit to Trash retry the folder sync.
+            syncedMailboxes.current.delete(`${accountId}:${trash.path}`);
+          });
+      }
+    },
+    [mailboxes, refreshMailboxes, refreshThreads],
+  );
+
   const removeThread = useCallback(
     async (thread: ThreadSummary) => {
       const permanent = trashMode;
@@ -713,31 +866,7 @@ export default function App() {
               ? "邮件已移到「已删除」"
               : "邮件已删除",
         );
-        const trash = mailboxes.find(
-          (box) => box.accountId === thread.accountId && box.role === "trash",
-        );
-        if (!permanent && result.trashed && trash) {
-          // A moved message gets a new UID in Trash. Re-index that folder in
-          // the background so opening it right after deleting shows the mail.
-          syncedMailboxes.current.delete(`${thread.accountId}:${trash.path}`);
-          void api
-            .sync(thread.accountId, trash.path)
-            .then(() => {
-              void refreshMailboxes();
-              const current = selectionRef.current;
-              if (
-                current.kind === "mailbox" &&
-                current.accountId === thread.accountId &&
-                current.path === trash.path
-              ) {
-                void refreshThreads(false);
-              }
-            })
-            .catch(() => {
-              // Let the next visit to Trash retry the folder sync.
-              syncedMailboxes.current.delete(`${thread.accountId}:${trash.path}`);
-            });
-        }
+        if (!permanent && result.trashed) resyncTrash([thread.accountId]);
         scheduleRefresh();
       } catch (error) {
         showToast(error instanceof Error ? error.message : String(error));
@@ -747,9 +876,9 @@ export default function App() {
     },
     [
       confirmAction,
-      mailboxes,
       refreshMailboxes,
       refreshThreads,
+      resyncTrash,
       scheduleRefresh,
       showToast,
       trashMode,
@@ -795,51 +924,300 @@ export default function App() {
     [showToast, updateMessage],
   );
 
-  const replyTo = useCallback(
-    (message: MessageDetail) => {
-      const body = bodies[message.id];
-      const quoted = (
-        body?.text ||
-        body?.html?.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ") ||
-        ""
-      )
-        .replace(/[ \t]+\n/g, "\n")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim()
-        .slice(0, 4000);
-      const ownAddress = accounts
-        .find((account) => account.id === message.accountId)
-        ?.email.toLowerCase();
-      const replyAddress =
-        message.from.address.toLowerCase() === ownAddress
-          ? message.to[0]?.address ?? message.from.address
-          : message.from.address;
-      const quoteHeader = `${fullDate(message.dateSent || message.dateReceived)}，${personLabel(
-        message.from,
-      )} 写道：`;
-      const quotedHtml = quoted
-        ? escapeHtml(quoted).replace(/\n/g, "<br>")
-        : "（原邮件正文未加载）";
-      setComposer({
-        accountId: message.accountId,
-        to: [replyAddress],
-        subject: /^re:/i.test(message.subject) ? message.subject : `Re: ${message.subject}`,
-        bodyHtml: `<p><br></p><p class="bunmail-quote-header" style="color:#6f6f68;font-size:13px">${escapeHtml(
-          quoteHeader,
-        )}</p><blockquote style="margin:10px 0;padding-left:12px;border-left:3px solid #d8d8d2;color:#6f6f68">${quotedHtml}</blockquote>`,
-        bodyText: `\n\n${quoteHeader}\n> ${quoted.replace(/\n/g, "\n> ")}`,
-        inReplyTo: message.messageId,
-        references: [
-          ...new Set([
-            ...(message.references ?? []),
-            ...(message.messageId ? [message.messageId] : []),
-          ]),
-        ],
-        signatureKind: "reply",
-      });
+  /**
+   * Opens the composer for one message: reply, reply all or forward.
+   *
+   * A reply asks the server for a Reply-To header the stored copy does not
+   * have yet. A forward quotes the whole message and carries its attachments,
+   * so it loads the body when the card was never expanded and downloads the
+   * files that fit the composer's limits before the sheet opens.
+   */
+  const openComposerFor = useCallback(
+    async (message: MessageDetail, mode: ComposeMode) => {
+      if (openingComposeRef.current) return;
+      openingComposeRef.current = true;
+      try {
+        let body = bodies[message.id];
+        if (mode === "forward" && !body) {
+          try {
+            body = await api.body(message.id);
+          } catch (error) {
+            // The composer still opens; the quote says the body is missing.
+            showToast(error instanceof Error ? error.message : String(error));
+          }
+        }
+        const quoted = quotedText(body);
+        // Mail stored before Reply-To was kept has none in the detail; the
+        // server reads the header for it. A failure just falls back to From.
+        let replyTo = message.replyTo ?? [];
+        if (mode !== "forward" && replyTo.length === 0) {
+          try {
+            replyTo = (await api.replyTo(message.id)).replyTo ?? [];
+          } catch {
+            replyTo = [];
+          }
+        }
+        const { to, cc } = replyRecipients(
+          {
+            from: message.from,
+            to: message.to,
+            cc: message.cc,
+            replyTo,
+          },
+          accounts.map((account) => account.email),
+          mode,
+        );
+        const subject = replySubject(message.subject, mode);
+        const quoteStyle =
+          "margin:10px 0;padding-left:12px;border-left:3px solid #d8d8d2;color:#6f6f68";
+        let quoteHeaderHtml: string;
+        let quoteHeaderText: string;
+        let quotedHtml: string;
+        if (mode === "forward") {
+          const lines = forwardQuoteLines(message);
+          quoteHeaderHtml = lines.map(escapeHtml).join("<br>");
+          quoteHeaderText = lines.join("\n");
+          // A forward that could not load the original says so; one whose
+          // original really is empty quotes nothing.
+          quotedHtml = quoted
+            ? escapeHtml(quoted).replace(/\n/g, "<br>")
+            : body
+              ? ""
+              : "（原邮件正文未加载）";
+        } else {
+          const quoteHeader = `${fullDate(
+            message.dateSent || message.dateReceived,
+          )}，${personLabel(message.from)} 写道：`;
+          quoteHeaderHtml = escapeHtml(quoteHeader);
+          quoteHeaderText = quoteHeader;
+          quotedHtml = quoted
+            ? escapeHtml(quoted).replace(/\n/g, "<br>")
+            : "（原邮件正文未加载）";
+        }
+
+        let attachments: OutgoingAttachment[] | undefined;
+        if (mode === "forward") {
+          const plan = planForwardAttachments(message.attachments);
+          const loaded: OutgoingAttachment[] = [];
+          let skipped = plan.skipped.length;
+          let failed = 0;
+          let total = 0;
+          for (const attachment of plan.keep) {
+            try {
+              const response = await fetch(api.attachmentUrl(attachment.id));
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
+              const bytes = new Uint8Array(await response.arrayBuffer());
+              // The declared size can be off; the bytes decide what fits.
+              if (!fitsAttachment(total, bytes.byteLength)) {
+                skipped += 1;
+                continue;
+              }
+              total += bytes.byteLength;
+              loaded.push({
+                filename: attachment.filename || "attachment",
+                mimeType: attachment.mimeType || "application/octet-stream",
+                size: bytes.byteLength,
+                dataBase64: bytesToBase64(bytes),
+              });
+            } catch {
+              failed += 1;
+            }
+          }
+          attachments = loaded;
+          if (skipped > 0) {
+            showToast(`部分附件超过大小限制，已跳过 ${skipped} 个`);
+          }
+          if (failed > 0) showToast("部分附件未能加载");
+        }
+
+        setComposer({
+          accountId: message.accountId,
+          to,
+          cc,
+          subject,
+          bodyHtml: `<p><br></p><p class="bunmail-quote-header" style="color:#6f6f68;font-size:13px">${quoteHeaderHtml}</p><blockquote style="${quoteStyle}">${quotedHtml}</blockquote>`,
+          bodyText: `\n\n${quoteHeaderText}\n> ${quoted.replace(/\n/g, "\n> ")}`,
+          ...(attachments ? { attachments } : {}),
+          // A forward is a new message: it only carries the original's text.
+          inReplyTo: mode === "forward" ? null : message.messageId,
+          references:
+            mode === "forward"
+              ? []
+              : [
+                  ...new Set([
+                    ...(message.references ?? []),
+                    ...(message.messageId ? [message.messageId] : []),
+                  ]),
+                ],
+          signatureKind: "reply",
+        });
+      } finally {
+        openingComposeRef.current = false;
+      }
     },
-    [accounts, bodies],
+    [accounts, bodies, showToast],
   );
+
+  // ---------------------------------------------------------- thread moves
+  /**
+   * One move from the reader toolbar. With `sources` the conversation leaves
+   * the open view, so the reader closes; without it the thread is reloaded.
+   */
+  const moveOpenThread = useCallback(
+    async (target: string, toast: string) => {
+      const threadId = detail?.thread.id;
+      if (threadId == null) return;
+      const sources = moveSources(selectionRef.current, queryRef.current);
+      try {
+        await api.moveThread(threadId, sources ? { target, sources } : { target });
+        showToast(toast);
+        scheduleRefresh();
+        if (sources) {
+          setSelectedThreadId(null);
+          setDetail(null);
+        } else {
+          void loadThread(threadId, { silent: true, markRead: false });
+        }
+      } catch (error) {
+        // Nothing changed on screen: the conversation stays where it was.
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [detail, loadThread, scheduleRefresh, showToast],
+  );
+
+  const moveOpenThreadToFolder = useCallback(
+    (path: string) => {
+      const folder = mailboxes.find(
+        (box) => box.accountId === detail?.thread.accountId && box.path === path,
+      );
+      void moveOpenThread(path, `已移动到「${folder ? mailboxDisplayName(folder) : path}」`);
+    },
+    [detail, mailboxes, moveOpenThread],
+  );
+
+  // ---------------------------------------------------------- batch actions
+  /**
+   * One batch request for the list bar and the row context menu. A permanent
+   * delete asks once for the whole selection; everything else runs at once.
+   */
+  const runListAction = useCallback(
+    async (action: ListAction, threadIds: number[], target?: string) => {
+      const ids = [...new Set(threadIds)];
+      const request = listActionRequest(action, { trashMode, target });
+      if (!ids.length || !request) return;
+      if (
+        request.action === "delete" &&
+        !(await confirmAction(
+          "彻底删除邮件",
+          `彻底删除选中的 ${ids.length} 个会话？删除后无法恢复。`,
+          "彻底删除",
+        ))
+      ) {
+        return;
+      }
+      const sources = moveSources(selectionRef.current, queryRef.current);
+      try {
+        const { results } = await api.batchThreads({
+          threadIds: ids,
+          action: request.action,
+          ...(request.target ? { target: request.target } : {}),
+          ...(sources ? { sources } : {}),
+        });
+        showToast(batchToast(batchSummary(results)));
+        scheduleRefresh();
+        if (request.action === "trash") {
+          const accountIds = threadsRef.current
+            .filter((thread) => ids.includes(thread.id))
+            .map((thread) => thread.accountId);
+          resyncTrash(accountIds);
+        }
+        // The open conversation follows the same rule as a single move.
+        const openId = selectedRef.current;
+        const relocating =
+          request.action !== "read" &&
+          request.action !== "unread" &&
+          request.action !== "star";
+        if (openId != null && ids.includes(openId) && relocating) {
+          if (sources) {
+            setSelectedThreadId(null);
+            setDetail(null);
+          } else {
+            void loadThread(openId, { silent: true, markRead: false });
+          }
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [confirmAction, loadThread, resyncTrash, scheduleRefresh, showToast, trashMode],
+  );
+
+  const openMoveMenu = useCallback((threadIds: number[], x: number, y: number) => {
+    setMoveMenu({ threadIds, x, y });
+  }, []);
+
+  // Folders "移动到…" offers for the rows it was opened for, grouped by
+  // account: a folder path only means something inside its own account.
+  const moveMenuGroups = useMemo<MoveFolderGroup[]>(() => {
+    if (!moveMenu) return [];
+    const rows = moveMenu.threadIds
+      .map((id) => threads.find((thread) => thread.id === id))
+      .filter((thread): thread is ThreadSummary => Boolean(thread));
+    const accountIds = [...new Set(rows.map((thread) => thread.accountId))];
+    return accountIds.map((accountId) => {
+      const account = accounts.find((item) => item.id === accountId);
+      return {
+        accountId,
+        label:
+          accountIds.length > 1
+            ? account?.displayName || account?.email || accountId
+            : "",
+        folders: moveFolderOptions(
+          mailboxes,
+          accountId,
+          viewFolderPaths(mailboxes, accountId, selection, query),
+        ),
+      };
+    });
+  }, [accounts, mailboxes, moveMenu, query, selection, threads]);
+
+  const pickMoveFolder = useCallback(
+    (accountId: string, path: string) => {
+      const ids = (moveMenu?.threadIds ?? []).filter(
+        (id) => threadsRef.current.find((thread) => thread.id === id)?.accountId === accountId,
+      );
+      setMoveMenu(null);
+      void runListAction("move", ids, path);
+    },
+    [moveMenu, runListAction],
+  );
+
+  // ------------------------------------------------------------- empty trash
+  const emptyTrash = useCallback(async () => {
+    if (selection.kind !== "mailbox" || selection.role !== "trash" || emptyingTrash) return;
+    const { accountId, path } = selection;
+    const confirmed = await confirmAction(
+      "清空垃圾箱",
+      "垃圾箱里的邮件会被永久删除，无法恢复。",
+      "清空",
+    );
+    if (!confirmed) return;
+    setEmptyingTrash(true);
+    try {
+      const result = await api.emptyMailbox({ accountId, path });
+      showToast(`已清空 ${result.deleted} 封邮件`);
+      clearSelection();
+      // Everything the reader showed came from this folder.
+      setSelectedThreadId(null);
+      setDetail(null);
+      scheduleRefresh();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setEmptyingTrash(false);
+    }
+  }, [clearSelection, confirmAction, emptyingTrash, scheduleRefresh, selection, showToast]);
 
   const writeDraft = useCallback(
     async (message: MessageDetail) => {
@@ -1396,6 +1774,12 @@ export default function App() {
         setSettingsOpen(false);
         setExportOpen(false);
         setImportFile(null);
+        // Escape closes whatever is on top first: a modal, the composer or an
+        // open menu. With none of them open it clears the list selection.
+        const menuOpen = Boolean(
+          document.querySelector(".account-context-menu, .move-menu"),
+        );
+        if (!overlayOpen && !composer && !menuOpen) clearSelection();
         return;
       }
       // A modal owns the keyboard: shortcuts must not open the composer or
@@ -1461,6 +1845,7 @@ export default function App() {
     confirmRequest,
     toggleTranslation,
     draftMode,
+    clearSelection,
   ]);
 
   // The divider width: the CSS default until the user drags it, otherwise the
@@ -1513,6 +1898,7 @@ export default function App() {
 
   return (
     <div className="app" style={listWidthStyle}>
+      <TooltipLayer />
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <UpdateStatus />
       <Sidebar
@@ -1550,6 +1936,20 @@ export default function App() {
                 </button>
               </div>
             )}
+            {trashMode && !searchActive && (
+              <div className="list-tools">
+                <button
+                  type="button"
+                  className="list-text-button"
+                  title="清空垃圾箱"
+                  disabled={emptyingTrash}
+                  onClick={() => void emptyTrash()}
+                >
+                  <TrashIcon size={14} />
+                  清空垃圾箱
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="search-row">
@@ -1580,6 +1980,109 @@ export default function App() {
             </button>
           </div>
 
+          {selectedIds.size > 0 && (
+            <div className="batch-bar" role="toolbar" aria-label="批量操作">
+              <div className="batch-info">
+                <span className="batch-count">已选 {selectedIds.size} 项</span>
+                <button type="button" className="link" onClick={selectAllVisible}>
+                  全选本页
+                </button>
+                <button type="button" className="link" onClick={clearSelection}>
+                  取消选择
+                </button>
+              </div>
+              {!draftMode && (
+                <div className="batch-actions">
+                  <button
+                    type="button"
+                    className="icon-button small"
+                    title="归档"
+                    aria-label="归档"
+                    onClick={() => void runListAction("archive", [...selectedIds])}
+                  >
+                    <ArchiveIcon size={15} />
+                  </button>
+                  <button
+                    ref={batchMoveRef}
+                    type="button"
+                    className="icon-button small"
+                    title="移动到…"
+                    aria-label="移动到…"
+                    aria-haspopup="menu"
+                    onClick={() => {
+                      const rect = batchMoveRef.current?.getBoundingClientRect();
+                      openMoveMenu(
+                        [...selectedIds],
+                        rect ? rect.left : 8,
+                        rect ? rect.bottom + 6 : 8,
+                      );
+                    }}
+                  >
+                    <FolderIcon size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button small"
+                    title={spamMode ? "这不是垃圾" : "标记为垃圾"}
+                    aria-label={spamMode ? "这不是垃圾" : "标记为垃圾"}
+                    onClick={() =>
+                      void runListAction(spamMode ? "notspam" : "spam", [...selectedIds])
+                    }
+                  >
+                    {spamMode ? <InboxIcon size={15} /> : <SpamIcon size={15} />}
+                  </button>
+                  {showRestore && (
+                    <button
+                      type="button"
+                      className="icon-button small"
+                      title="恢复到收件箱"
+                      aria-label="恢复到收件箱"
+                      onClick={() => void runListAction("restore", [...selectedIds])}
+                    >
+                      <InboxIcon size={15} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-button small"
+                    title="标为已读"
+                    aria-label="标为已读"
+                    onClick={() => void runListAction("read", [...selectedIds])}
+                  >
+                    <MailOpenIcon size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button small"
+                    title="标为未读"
+                    aria-label="标为未读"
+                    onClick={() => void runListAction("unread", [...selectedIds])}
+                  >
+                    <MailIcon size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button small"
+                    title="星标"
+                    aria-label="星标"
+                    onClick={() => void runListAction("star", [...selectedIds])}
+                  >
+                    <StarIcon size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button small danger"
+                    title={trashMode ? "彻底删除" : "删除"}
+                    aria-label={trashMode ? "彻底删除" : "删除"}
+                    onClick={() => void runListAction("delete", [...selectedIds])}
+                  >
+                    <TrashIcon size={15} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {backendError && (
             <div className="backend-error">
               无法连接本地服务：{backendError}
@@ -1596,7 +2099,7 @@ export default function App() {
           loading={threadsLoading}
           selectedId={selectedThreadId}
           showAccount={showAccount}
-          onSelect={setSelectedThreadId}
+          onSelect={openThread}
           onLoadMore={() => void refreshThreads(true)}
           onSetUnread={(thread, unread) => void setThreadUnread(thread, unread)}
           onDelete={(thread) => void removeThread(thread)}
@@ -1606,8 +2109,25 @@ export default function App() {
           onWriteDraft={(thread) => void writeDraftFromList(thread)}
           emptyTitle={emptyTitle}
           emptyHint={emptyHint}
+          selectedIds={selectedIds}
+          onToggleSelect={toggleRow}
+          onRangeSelect={selectRange}
+          spamMode={spamMode}
+          showRestore={showRestore}
+          onListAction={(action, ids) => void runListAction(action, ids)}
+          onOpenMoveMenu={openMoveMenu}
         />
       </main>
+
+      {moveMenu && (
+        <MoveMenu
+          groups={moveMenuGroups}
+          x={moveMenu.x}
+          y={moveMenu.y}
+          onPick={pickMoveFolder}
+          onClose={() => setMoveMenu(null)}
+        />
+      )}
 
       <ListResizer
         paneRef={listPaneRef}
@@ -1651,10 +2171,24 @@ export default function App() {
           onToggleStar={(message) => void toggleStar(message)}
           onToggleUnread={(message) => void toggleUnread(message)}
           onDelete={(message) => void deleteMessage(message)}
-          onReply={replyTo}
+          onReply={(message) => void openComposerFor(message, "reply")}
+          onReplyAll={(message) => void openComposerFor(message, "all")}
+          onForward={(message) => void openComposerFor(message, "forward")}
           onWriteDraft={(message) => void writeDraft(message)}
           writingDraft={openingDraft}
           draftMode={draftMode}
+          spamMode={spamMode}
+          showRestore={showRestore}
+          onArchive={() => void moveOpenThread("archive", "邮件已归档")}
+          onMoveTo={moveOpenThreadToFolder}
+          onSpam={() =>
+            void moveOpenThread(
+              spamMode ? "inbox" : "spam",
+              spamMode ? "这不是垃圾邮件，已移回收件箱" : "已标记为垃圾邮件",
+            )
+          }
+          onRestoreInbox={() => void moveOpenThread("inbox", "已恢复到收件箱")}
+          mailboxes={mailboxes}
           onEnableImages={enableImages}
           translated={threadTranslated}
           translateOffered={translateOffered}

@@ -1,6 +1,7 @@
 import type {
   Account,
   AutostartStatus,
+  BatchThreadResult,
   CreateAccountInput,
   Draft,
   DraftContent,
@@ -10,11 +11,13 @@ import type {
   MicrosoftDeviceFlowStart,
   MicrosoftOAuthConfig,
   OutgoingAttachment,
+  Participant,
   SaveDraftResult,
   SendMessageInput,
   SendMessageResult,
   SignatureKind,
   SignatureState,
+  ThreadAction,
   ThreadDetail,
 } from "@shared/types";
 import type { UpdateSnapshot } from "@shared/update";
@@ -245,6 +248,47 @@ export const api = {
       body: JSON.stringify({ permanent: Boolean(options?.permanent) }),
     }),
 
+  /**
+   * Move a conversation to another folder. `target` is a role keyword
+   * (`archive`, `inbox`, `spam`, `trash`) or a folder path of the thread's
+   * account. `sources` limits which copies move: folder paths or role
+   * keywords; omit it to move every non-draft message of the conversation.
+   */
+  moveThread: (threadId: number, input: { target: string; sources?: string[] }) =>
+    request<{ ok: true; moved: number; target: string }>(`/api/threads/${threadId}/move`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  moveMessage: (messageId: number, input: { target: string }) =>
+    request<{ ok: true; moved: number; target: string }>(`/api/messages/${messageId}/move`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  /** Apply one action to many conversations; each one reports its own outcome. */
+  batchThreads: (input: {
+    threadIds: number[];
+    action: ThreadAction;
+    target?: string;
+    sources?: string[];
+  }) =>
+    request<{ ok: true; results: BatchThreadResult[] }>("/api/threads/batch", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  /** Permanently remove every message of a Trash (or Spam) folder. */
+  emptyMailbox: (input: { accountId: string; path: string }) =>
+    request<{ ok: true; deleted: number }>("/api/mailboxes/empty", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  /** URL of an attachment; `inline` serves it for display inside the body. */
+  attachmentUrl: (id: number, options?: { inline?: boolean }) =>
+    `${API_BASE}/api/attachments/${id}${options?.inline ? "?inline=1" : ""}`,
+
   previews: (threadIds: number[]) =>
     request<{ updates: Record<string, string> }>("/api/previews", {
       method: "POST",
@@ -279,6 +323,14 @@ export const api = {
 
   body: (messageId: number) =>
     request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),
+
+  /**
+   * The Reply-To addresses of a message; the server reads the header from the
+   * mail server when the stored copy has none. An empty list means "reply to
+   * From".
+   */
+  replyTo: (messageId: number) =>
+    request<{ replyTo: Participant[] }>(`/api/messages/${messageId}/reply-to`),
 
   flags: (messageId: number, patch: { isUnread?: boolean; isStarred?: boolean }) =>
     request<{ ok: true }>(`/api/messages/${messageId}/flags`, {

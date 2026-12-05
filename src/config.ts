@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.2.1";
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);
@@ -65,6 +65,17 @@ export const SECONDARY_HEADER_LIMIT = Number(
 export const PREFETCH_LIMIT = Math.max(
   0,
   Number(process.env.BUN_MAIL_PREFETCH ?? 30) || 0,
+);
+
+// How often a folder's flags (read, starred, answered) and expunged messages
+// are reconciled with the server. Header sync only learns the flags of what it
+// fetches, so without this mail read on another device stays unread here.
+// Servers with CONDSTORE answer with just what changed, so they can be asked
+// more often; the full scan the others need is throttled further in
+// `reconcile.ts`.
+export const FLAG_RECONCILE_INTERVAL_MS = Math.max(
+  0,
+  Number(process.env.BUN_MAIL_FLAG_RECONCILE_MS ?? 5 * 60_000) || 0,
 );
 
 function resolveWebDist(): string {

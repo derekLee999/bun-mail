@@ -24,8 +24,11 @@ export function parseAddressList(input: unknown): Participant[] {
   for (const item of list) {
     if (!item) continue;
     if (typeof item === "string") {
-      const address = extractAddress(item);
-      if (address) out.push({ address });
+      // A raw header value holds every address, not just the first one.
+      for (const entry of splitAddressHeader(item)) {
+        const parsed = parseAddressEntry(entry);
+        if (parsed) out.push(parsed);
+      }
       continue;
     }
     const obj = item as { name?: string; address?: string };
@@ -33,6 +36,69 @@ export function parseAddressList(input: unknown): Participant[] {
     if (address) out.push({ name: obj.name || undefined, address });
   }
   return dedupeParticipants(out);
+}
+
+/** Splits a raw address header on the commas that separate its addresses. */
+function splitAddressHeader(value: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let inAngle = false;
+  for (const char of value) {
+    if (char === '"') inQuotes = !inQuotes;
+    else if (char === "<" && !inQuotes) inAngle = true;
+    else if (char === ">" && !inQuotes) inAngle = false;
+    else if (char === "," && !inQuotes && !inAngle) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+/** One `Name <address>` or bare `address` entry of an address header. */
+function parseAddressEntry(entry: string): Participant | null {
+  const angle = entry.match(/^(.*?)<([^<>]+)>\s*$/);
+  const address = extractAddress(angle ? angle[2] : entry);
+  if (!address) return null;
+  const name = angle ? decodeEncodedWords(angle[1].trim().replace(/^"|"$/g, "").trim()) : "";
+  return { name: name || undefined, address };
+}
+
+/**
+ * Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value. The
+ * IMAP envelope arrives already decoded, but a header read straight from the
+ * server (`BODY.PEEK[HEADER.FIELDS ...]`) does not.
+ */
+export function decodeEncodedWords(value: string): string {
+  if (!value.includes("=?")) return value;
+  return value.replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (match, charset: string, kind: string, text: string) => {
+    try {
+      let bytes: Buffer;
+      if (kind.toUpperCase() === "B") {
+        bytes = Buffer.from(text, "base64");
+      } else {
+        const out: number[] = [];
+        for (let index = 0; index < text.length; index += 1) {
+          const char = text[index]!;
+          const hex = text.slice(index + 1, index + 3);
+          if (char === "_") out.push(0x20);
+          else if (char === "=" && /^[0-9A-Fa-f]{2}$/.test(hex)) {
+            out.push(Number.parseInt(hex, 16));
+            index += 2;
+          } else out.push(char.charCodeAt(0) & 0xff);
+        }
+        bytes = Buffer.from(out);
+      }
+      return new TextDecoder(charset.toLowerCase()).decode(bytes);
+    } catch {
+      // An unknown charset or a malformed word: keep what the header said.
+      return match;
+    }
+  });
 }
 
 export function extractAddress(value: string | undefined | null): string {

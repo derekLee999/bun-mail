@@ -2,7 +2,7 @@ import type { ImapFlow } from "imapflow";
 import type { ListResponse, MessageStructureObject } from "imapflow";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { MailboxRole } from "../../shared/types.ts";
+import type { MailboxRole, Participant } from "../../shared/types.ts";
 import { ATTACHMENTS_DIR } from "../config.ts";
 import { getDb } from "../db/index.ts";
 import {
@@ -204,6 +204,7 @@ export interface IngestInput {
       from?: Array<{ name?: string; address?: string }>;
       to?: Array<{ name?: string; address?: string }>;
       cc?: Array<{ name?: string; address?: string }>;
+      replyTo?: Array<{ name?: string; address?: string }>;
     };
     headers?: Buffer;
     /** Parsed BODYSTRUCTURE; absent when the fetch did not ask for it. */
@@ -226,6 +227,8 @@ export function ingestMessage(input: IngestInput): number {
   const from = fromList[0] ?? { address: "unknown", name: undefined };
   const to = parseAddressList(envelope.to ?? headers.to);
   const cc = parseAddressList(envelope.cc ?? headers.cc);
+  // A reply must go where Reply-To says when the sender set one.
+  const replyTo = parseAddressList(envelope.replyTo ?? headers["reply-to"]);
 
   const dateValue = msg.internalDate ?? envelope.date ?? new Date();
   const dateReceived = toIso(dateValue);
@@ -253,6 +256,8 @@ export function ingestMessage(input: IngestInput): number {
     fromAddress: from.address ?? null,
     to,
     cc,
+    replyTo,
+    replyToChecked: true,
     dateSent,
     dateReceived,
     sortDate: dateReceived,
@@ -261,6 +266,7 @@ export function ingestMessage(input: IngestInput): number {
     hasAttachment: parts ? attachmentParts(parts).length > 0 : false,
     isUnread: !flags.has("\\Seen"),
     isStarred: flags.has("\\Flagged"),
+    isAnswered: flags.has("\\Answered"),
     isDraft: role === "drafts" || flags.has("\\Draft"),
     inInbox: role === "inbox",
     isSent: role === "sent",
@@ -368,6 +374,15 @@ export async function syncMailbox(
         : 0;
     const startUid = isDrafts ? 0 : state ? safeNonNegativeInt(state.uid_next) : firstSyncStart;
     const empty = existsCount === 0;
+    // The lowest UID this folder's messages can come from. A first sync that
+    // fitted in the limit covers everything; one that started at a window only
+    // covers from there. The reconciliation needs to know which, to tell a
+    // message that was missed from the part that was never synced.
+    const windowStart = state
+      ? safeNonNegativeInt(state.window_start)
+      : isDrafts || firstSyncStart <= 0
+        ? 1
+        : firstSyncStart;
 
     if (empty && !state) {
       if (isDrafts) {
@@ -381,6 +396,7 @@ export async function syncMailbox(
         path,
         uidValidity,
         uidNext: nextUid,
+        windowStart,
         highestModSeq,
         existsCount,
         lastSyncedAt: new Date().toISOString(),
@@ -405,6 +421,7 @@ export async function syncMailbox(
         path,
         uidValidity,
         uidNext: nextUid,
+        windowStart,
         highestModSeq,
         existsCount,
         lastSyncedAt: new Date().toISOString(),
@@ -451,6 +468,8 @@ export async function syncMailbox(
         flags: true,
         internalDate: true,
         size: true,
+        // References has no ENVELOPE field; Reply-To does, so it is not
+        // fetched again here.
         headers: ["message-id", "references", "in-reply-to"],
         // Metadata only: it tells the body text apart from the attachments,
         // so neither has to be downloaded to know which is which.
@@ -485,6 +504,7 @@ export async function syncMailbox(
       path,
       uidValidity,
       uidNext: nextUid,
+      windowStart,
       highestModSeq,
       existsCount,
       lastSyncedAt: new Date().toISOString(),
@@ -494,6 +514,24 @@ export async function syncMailbox(
   } finally {
     lock.release();
   }
+}
+
+/**
+ * Reads a message's Reply-To header from the server. Header sync only keeps
+ * it for mail it fetches, so mail stored earlier has none until it is asked
+ * for here; replying must not silently fall back to From for those.
+ */
+export async function fetchReplyTo(
+  client: ImapFlow,
+  row: MessageRow,
+): Promise<Participant[]> {
+  const message = await client.fetchOne(
+    row.uid,
+    { uid: true, headers: ["reply-to"] },
+    { uid: true },
+  );
+  const headers = parseHeaderBlock(message ? message.headers : undefined);
+  return parseAddressList(headers["reply-to"]);
 }
 
 export async function fetchPreview(

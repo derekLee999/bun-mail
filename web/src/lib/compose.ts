@@ -1,5 +1,8 @@
 // Small browser-side helpers shared by the composer and the reply flow.
 
+import type { Participant } from "@shared/types";
+import { fullDate, personLabel } from "./format.ts";
+
 export interface Recipient {
   address: string;
 }
@@ -147,6 +150,111 @@ export async function fileToBase64(file: File): Promise<string> {
   const dataUrl = await readFileAsDataUrl(file);
   const comma = dataUrl.indexOf(",");
   return comma >= 0 ? dataUrl.slice(comma + 1) : "";
+}
+
+/** How the composer was opened from a message: reply, reply all or forward. */
+export type ComposeMode = "reply" | "all" | "forward";
+
+/** The addressing fields the recipient rules read from one message. */
+export interface ReplySource {
+  from: Participant;
+  to: Participant[];
+  cc: Participant[];
+  /** Parsed Reply-To header; empty when the message has none. */
+  replyTo?: Participant[];
+}
+
+/** Lower-cased, de-duplicated addresses in the order they were given. */
+function addressList(people: Participant[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const person of people ?? []) {
+    const address = person.address.trim().toLowerCase();
+    if (!address || seen.has(address)) continue;
+    seen.add(address);
+    out.push(address);
+  }
+  return out;
+}
+
+/**
+ * Who a reply / reply all / forward starts with.
+ *
+ * "Own addresses" is every configured account, not just the sender's: a
+ * message can be addressed to an alias of another account. A Reply-To header
+ * wins over From unless the sender is the user themself, in which case the
+ * reply goes back to the first original recipient.
+ *
+ * - reply: To only.
+ * - reply all: To as for a reply, Cc = original To + Cc minus To minus own.
+ * - forward: nothing, the user types the recipients.
+ */
+export function replyRecipients(
+  message: ReplySource,
+  ownAddresses: string[],
+  mode: ComposeMode,
+): { to: string[]; cc: string[] } {
+  if (mode === "forward") return { to: [], cc: [] };
+
+  const own = new Set(ownAddresses.map((address) => address.trim().toLowerCase()));
+  const from = message.from.address.trim().toLowerCase();
+  const senderIsSelf = own.has(from);
+  const replyTo = addressList(message.replyTo);
+  const originalTo = addressList(message.to);
+  let to: string[];
+  if (replyTo.length && !senderIsSelf) {
+    to = replyTo;
+  } else if (senderIsSelf) {
+    // Replying to your own message goes back to whoever you wrote to.
+    to = originalTo.length ? [originalTo[0]] : [from];
+  } else {
+    to = [from];
+  }
+
+  if (mode === "reply") return { to, cc: [] };
+
+  const toSet = new Set(to);
+  const cc = [...addressList(message.to), ...addressList(message.cc)].filter(
+    (address) => !toSet.has(address) && !own.has(address),
+  );
+  return { to, cc };
+}
+
+/**
+ * Subject for a reply or a forward. A reply keeps a subject that already
+ * starts with "Re:"; a forward leaves "Re:", "Fwd:" and "Fw:" alone instead
+ * of stacking a second prefix on top.
+ */
+export function replySubject(subject: string, mode: ComposeMode): string {
+  const trimmed = subject.trimStart();
+  if (mode === "forward") {
+    return /^(?:re|fwd|fw):/i.test(trimmed) ? subject : `Fwd: ${subject}`;
+  }
+  return /^re:/i.test(trimmed) ? subject : `Re: ${subject}`;
+}
+
+/** The fields a forward quotes above the original text. */
+export interface ForwardQuoteSource {
+  from: Participant;
+  to: Participant[];
+  subject: string;
+  dateSent: string | null;
+  dateReceived: string;
+}
+
+/**
+ * The "转发邮件" header block, one entry per line. App joins the lines with
+ * `<br>` inside the `bunmail-quote-header` paragraph, so the block and the
+ * quote after it do not count as text the user wrote.
+ */
+export function forwardQuoteLines(message: ForwardQuoteSource): string[] {
+  return [
+    "---------- 转发邮件 ----------",
+    `发件人：${personLabel(message.from)} <${message.from.address}>`,
+    `日期：${fullDate(message.dateSent || message.dateReceived)}`,
+    `主题：${message.subject || "（无主题）"}`,
+    `收件人：${message.to.map(personLabel).join("、") || "（无）"}`,
+  ];
 }
 
 export function normalizeLink(raw: string): string | null {

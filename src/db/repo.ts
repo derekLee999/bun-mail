@@ -31,6 +31,8 @@ export interface MailboxStateRow {
   path: string;
   uid_validity: number;
   uid_next: number;
+  /** Lowest UID the first sync covered: 1 = whole folder, 0 = not known. */
+  window_start: number;
   highest_mod_seq: number;
   exists_count: number;
   last_synced_at: string | null;
@@ -78,6 +80,8 @@ export interface MessageRow {
   from_address: string | null;
   to_json: string;
   cc_json: string;
+  reply_to_json: string;
+  reply_to_checked: number;
   date_sent: string | null;
   date_received: string;
   sort_date: string;
@@ -86,6 +90,7 @@ export interface MessageRow {
   has_attachment: number;
   is_unread: number;
   is_starred: number;
+  is_answered: number;
   is_draft: number;
   in_inbox: number;
   is_sent: number;
@@ -244,6 +249,8 @@ export function upsertMailboxState(row: {
   path: string;
   uidValidity: number;
   uidNext: number;
+  /** Lowest UID the first sync covered; omitted or 0 keeps what is stored. */
+  windowStart?: number;
   highestModSeq: number;
   existsCount: number;
   lastSyncedAt: string;
@@ -258,11 +265,15 @@ export function upsertMailboxState(row: {
   getDb()
     .query(
       `INSERT INTO mailbox_state
-         (account_id, path, uid_validity, uid_next, highest_mod_seq, exists_count, last_synced_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+         (account_id, path, uid_validity, uid_next, window_start, highest_mod_seq, exists_count, last_synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(account_id, path) DO UPDATE SET
          uid_validity = excluded.uid_validity,
          uid_next = excluded.uid_next,
+         window_start = CASE
+           WHEN excluded.window_start > 0 THEN excluded.window_start
+           ELSE mailbox_state.window_start
+         END,
          highest_mod_seq = excluded.highest_mod_seq,
          exists_count = excluded.exists_count,
          last_synced_at = excluded.last_synced_at`,
@@ -272,6 +283,7 @@ export function upsertMailboxState(row: {
       row.path,
       safe(row.uidValidity),
       safe(row.uidNext),
+      safe(row.windowStart ?? 0),
       safe(row.highestModSeq),
       safe(row.existsCount),
       row.lastSyncedAt,
@@ -279,6 +291,18 @@ export function upsertMailboxState(row: {
 }
 
 // ---------------------------------------------------------------- threads
+
+/**
+ * Moves a folder's sync cursor past a UID the server has already handed out,
+ * so the next incremental sync does not fetch a copy this client just stored.
+ */
+export function bumpMailboxUidNext(accountId: string, path: string, uid: number): void {
+  getDb()
+    .query(
+      "UPDATE mailbox_state SET uid_next = MAX(uid_next, ?) WHERE account_id = ? AND path = ?",
+    )
+    .run(uid + 1, accountId, path);
+}
 
 export function findThreadByRef(accountId: string, ref: string): number | null {
   const row = getDb()
@@ -546,6 +570,9 @@ export interface UpsertMessageInput {
   fromAddress: string | null;
   to: Array<{ name?: string; address: string }>;
   cc: Array<{ name?: string; address: string }>;
+  replyTo: Array<{ name?: string; address: string }>;
+  /** Whether the Reply-To header has been read from the server for this copy. */
+  replyToChecked: boolean;
   dateSent: string | null;
   dateReceived: string;
   sortDate: string;
@@ -554,6 +581,7 @@ export interface UpsertMessageInput {
   hasAttachment: boolean;
   isUnread: boolean;
   isStarred: boolean;
+  isAnswered: boolean;
   isDraft: boolean;
   inInbox: boolean;
   isSent: boolean;
@@ -571,10 +599,11 @@ export function upsertMessage(input: UpsertMessageInput): number {
       `INSERT INTO message (
          account_id, mailbox_path, role, uid, uid_validity, message_id, in_reply_to,
          references_json, thread_id, subject, from_name, from_address, to_json, cc_json,
-         date_sent, date_received, sort_date, snippet, size, has_attachment, is_unread,
-         is_starred, is_draft, in_inbox, is_sent, is_trash, is_spam, body_state,
-         structure_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         reply_to_json, reply_to_checked, date_sent, date_received, sort_date, snippet, size,
+         has_attachment,
+         is_unread, is_starred, is_answered, is_draft, in_inbox, is_sent, is_trash, is_spam,
+         body_state, structure_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(account_id, mailbox_path, uid_validity, uid) DO UPDATE SET
          message_id = excluded.message_id,
          in_reply_to = excluded.in_reply_to,
@@ -585,6 +614,13 @@ export function upsertMessage(input: UpsertMessageInput): number {
          from_address = excluded.from_address,
          to_json = excluded.to_json,
          cc_json = excluded.cc_json,
+         reply_to_checked = 1,
+         -- A header fetch without Reply-To must not erase what an earlier one
+         -- learned, so an empty list keeps the stored addresses.
+         reply_to_json = CASE
+           WHEN excluded.reply_to_json <> '[]' THEN excluded.reply_to_json
+           ELSE message.reply_to_json
+         END,
          date_sent = excluded.date_sent,
          date_received = excluded.date_received,
          sort_date = excluded.sort_date,
@@ -598,6 +634,7 @@ export function upsertMessage(input: UpsertMessageInput): number {
          structure_json = COALESCE(excluded.structure_json, message.structure_json),
          is_unread = excluded.is_unread,
          is_starred = excluded.is_starred,
+         is_answered = excluded.is_answered,
          is_draft = excluded.is_draft,
          in_inbox = excluded.in_inbox,
          is_sent = excluded.is_sent,
@@ -620,6 +657,8 @@ export function upsertMessage(input: UpsertMessageInput): number {
       input.fromAddress,
       JSON.stringify(input.to),
       JSON.stringify(input.cc),
+      JSON.stringify(input.replyTo),
+      input.replyToChecked ? 1 : 0,
       input.dateSent,
       input.dateReceived,
       input.sortDate,
@@ -628,6 +667,7 @@ export function upsertMessage(input: UpsertMessageInput): number {
       input.hasAttachment ? 1 : 0,
       input.isUnread ? 1 : 0,
       input.isStarred ? 1 : 0,
+      input.isAnswered ? 1 : 0,
       input.isDraft ? 1 : 0,
       input.inInbox ? 1 : 0,
       input.isSent ? 1 : 0,
@@ -787,7 +827,7 @@ export function markMailboxMessagesRead(accountId: string, path: string): number
 
 export function updateMessageFlags(
   id: number,
-  flags: { isUnread?: boolean; isStarred?: boolean },
+  flags: { isUnread?: boolean; isStarred?: boolean; isAnswered?: boolean },
 ): void {
   const sets: string[] = [];
   const params: Array<number> = [];
@@ -798,6 +838,10 @@ export function updateMessageFlags(
   if (flags.isStarred !== undefined) {
     sets.push("is_starred = ?");
     params.push(flags.isStarred ? 1 : 0);
+  }
+  if (flags.isAnswered !== undefined) {
+    sets.push("is_answered = ?");
+    params.push(flags.isAnswered ? 1 : 0);
   }
   if (!sets.length) return;
   params.push(id);
@@ -879,6 +923,20 @@ export function updateMessageSnippet(id: number, snippet: string): void {
   getDb().query("UPDATE message SET snippet = ? WHERE id = ?").run(snippet, id);
 }
 
+/**
+ * Stores the Reply-To addresses read from the server for one message and
+ * marks them as read, so a message without a Reply-To header is not asked
+ * about again on every reply.
+ */
+export function updateMessageReplyTo(
+  id: number,
+  replyTo: Array<{ name?: string; address: string }>,
+): void {
+  getDb()
+    .query("UPDATE message SET reply_to_json = ?, reply_to_checked = 1 WHERE id = ?")
+    .run(JSON.stringify(replyTo), id);
+}
+
 export function updateMessageAttachmentFlag(id: number, has: boolean): void {
   getDb().query("UPDATE message SET has_attachment = ? WHERE id = ?").run(has ? 1 : 0, id);
 }
@@ -898,6 +956,91 @@ export function deleteMessagesForMailbox(accountId: string, path: string): void 
     .all(accountId, path) as Array<{ thread_id: number }>;
   db.query("DELETE FROM message WHERE account_id = ? AND mailbox_path = ?").run(accountId, path);
   for (const thread of threads) recomputeThread(thread.thread_id);
+}
+
+/** Every stored copy of one folder, oldest row first. */
+export function listMessagesForMailbox(accountId: string, path: string): MessageRow[] {
+  return getDb()
+    .query("SELECT * FROM message WHERE account_id = ? AND mailbox_path = ? ORDER BY id")
+    .all(accountId, path) as MessageRow[];
+}
+
+export interface MessageFlagRow {
+  id: number;
+  uid: number;
+  thread_id: number;
+  is_unread: number;
+  is_starred: number;
+  is_answered: number;
+}
+
+/** What the local index believes about the flags of one folder's messages. */
+export function listMessageFlagRows(
+  accountId: string,
+  path: string,
+  uidValidity: number,
+): MessageFlagRow[] {
+  return getDb()
+    .query(
+      `SELECT id, uid, thread_id, is_unread, is_starred, is_answered FROM message
+       WHERE account_id = ? AND mailbox_path = ? AND uid_validity = ? AND uid > 0`,
+    )
+    .all(accountId, path, uidValidity) as MessageFlagRow[];
+}
+
+/**
+ * Changes one message's folder in place after the server moved it. The row
+ * keeps its body and attachments; only where it lives and its UID there
+ * change, together with the flags that follow the folder's role.
+ */
+export function relocateMessageRow(
+  id: number,
+  target: { mailboxPath: string; role: MailboxRole; uid: number; uidValidity: number },
+): void {
+  getDb()
+    .query(
+      `UPDATE message SET
+         mailbox_path = ?, role = ?, uid = ?, uid_validity = ?,
+         in_inbox = ?, is_sent = ?, is_trash = ?, is_spam = ?
+       WHERE id = ?`,
+    )
+    .run(
+      target.mailboxPath,
+      target.role,
+      target.uid,
+      target.uidValidity,
+      target.role === "inbox" ? 1 : 0,
+      target.role === "sent" ? 1 : 0,
+      target.role === "trash" ? 1 : 0,
+      target.role === "spam" ? 1 : 0,
+      id,
+    );
+}
+
+/**
+ * Removes messages together with everything that points at them: the search
+ * entries, the local drafts linked to a server copy, and any thread left
+ * without messages. Returns how many rows were removed.
+ */
+export function removeMessageRows(ids: number[]): number {
+  if (!ids.length) return 0;
+  const db = getDb();
+  return db.transaction(() => {
+    const find = db.query("SELECT thread_id FROM message WHERE id = ?");
+    const threads = new Set<number>();
+    let removed = 0;
+    for (const id of ids) {
+      const row = find.get(id) as { thread_id: number } | null;
+      if (!row) continue;
+      threads.add(row.thread_id);
+      db.query("DELETE FROM message_search WHERE message_id = ?").run(id);
+      db.query("DELETE FROM draft WHERE server_message_id = ?").run(id);
+      db.query("DELETE FROM message WHERE id = ?").run(id);
+      removed += 1;
+    }
+    for (const threadId of threads) recomputeThread(threadId);
+    return removed;
+  })();
 }
 
 // ------------------------------------------------------------- attachments

@@ -2,12 +2,19 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
-import type { MessageBody, MessageDetail, ThreadDetail } from "@shared/types";
+import type {
+  Attachment,
+  Mailbox,
+  MessageBody,
+  MessageDetail,
+  ThreadDetail,
+} from "@shared/types";
 import { targetLabel, type TranslateTarget } from "@shared/translate";
 import { API_BASE, api } from "../api.ts";
 import { copyText } from "../lib/clipboard.ts";
@@ -18,16 +25,29 @@ import {
   translatePlainTextCached,
   translateTextCached,
 } from "../lib/translate/client.ts";
+import {
+  buildInlineAttachmentMap,
+  contentIdFromSrc,
+  inlineAttachmentKey,
+} from "../lib/inline-images.ts";
+import { moveFolderOptions } from "../lib/thread-actions.ts";
+import MoveMenu, { type MoveFolderGroup } from "../lib/move-menu.tsx";
 import Avatar from "./Avatar.tsx";
 import redFlag from "../assets/red-flag.png";
 import {
+  ArchiveIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
   ExternalLinkIcon,
+  FolderIcon,
+  ForwardIcon,
   ImageIcon,
+  InboxIcon,
   PaperclipIcon,
+  ReplyAllIcon,
   ReplyIcon,
+  SpamIcon,
   StarIcon,
   TrashIcon,
 } from "./Icons.tsx";
@@ -45,9 +65,21 @@ interface ReaderProps {
   onToggleUnread: (message: MessageDetail) => void;
   onDelete: (message: MessageDetail) => void;
   onReply: (message: MessageDetail) => void;
+  onReplyAll: (message: MessageDetail) => void;
+  onForward: (message: MessageDetail) => void;
   onWriteDraft: (message: MessageDetail) => void;
   writingDraft: boolean;
   draftMode: boolean;
+  /** The open view is the Spam folder: offer "这不是垃圾" instead. */
+  spamMode: boolean;
+  /** The open view is Trash: offer "恢复到收件箱". */
+  showRestore: boolean;
+  onArchive: () => void;
+  onMoveTo: (path: string) => void;
+  onSpam: () => void;
+  onRestoreInbox: () => void;
+  /** Every folder of every account; the popover keeps the thread's own. */
+  mailboxes: Mailbox[];
   onEnableImages: (message: MessageDetail) => void;
   translated: boolean;
   translateOffered: boolean;
@@ -71,8 +103,15 @@ interface PreparedHtml {
  * build the whole document twice. Marketing emails are large and are parsed
  * again on every thread switch / image toggle, so this halves the transient
  * DOM (and the WebContent memory it peaks at).
+ *
+ * `inlineMap` resolves `cid:` images to the message's own attachments. They
+ * are local files, so the remote-image switch neither hides nor counts them.
  */
-function prepareHtml(html: string, showImages: boolean): PreparedHtml {
+function prepareHtml(
+  html: string,
+  showImages: boolean,
+  inlineMap: Map<string, Attachment>,
+): PreparedHtml {
   const fragment = DOMPurify.sanitize(html, {
     FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "input", "button", "link", "meta"],
     FORBID_ATTR: ["srcset", "ping"],
@@ -82,7 +121,17 @@ function prepareHtml(html: string, showImages: boolean): PreparedHtml {
   let blocked = 0;
   fragment.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") ?? "";
-    if (/^https?:/i.test(src)) {
+    const contentId = contentIdFromSrc(src);
+    if (contentId !== null) {
+      const attachment = inlineMap.get(contentId);
+      if (attachment) {
+        img.setAttribute("src", api.attachmentUrl(attachment.id, { inline: true }));
+      } else {
+        // The part is missing: hide the image instead of leaving a broken icon.
+        img.style.display = "none";
+        img.setAttribute("alt", "");
+      }
+    } else if (/^https?:/i.test(src)) {
       if (!showImages) {
         img.setAttribute("data-blocked-src", src);
         img.removeAttribute("src");
@@ -135,17 +184,20 @@ function preparedHtmlFor(
   messageId: number,
   html: string,
   showImages: boolean,
+  inlineMap: Map<string, Attachment>,
+  inlineKey: string,
 ): PreparedHtml {
   // A draft's body changes when the user saves it; messageId alone would
-  // keep serving the first prepared version from this cache.
-  const key = `${showImages ? 1 : 0}:${messageId}:${html.length}:${hashHtml(html)}`;
+  // keep serving the first prepared version from this cache. `inlineKey`
+  // does the same for an attachment list that arrives with a later reload.
+  const key = `${showImages ? 1 : 0}:${messageId}:${html.length}:${hashHtml(html)}:${inlineKey}`;
   const cached = preparedCache.get(key);
   if (cached) {
     preparedCache.delete(key);
     preparedCache.set(key, cached);
     return cached;
   }
-  const prepared = prepareHtml(html, showImages);
+  const prepared = prepareHtml(html, showImages, inlineMap);
   preparedCache.set(key, prepared);
   while (preparedCache.size > PREPARED_CACHE_LIMIT) {
     const oldest = preparedCache.keys().next().value;
@@ -187,6 +239,7 @@ function MessageBodyView({
   onRetry,
   initialShowImages,
   onEnableImages,
+  attachments,
   translated,
   translateTarget,
   translationRevision,
@@ -201,6 +254,8 @@ function MessageBodyView({
   onRetry?: () => void;
   initialShowImages: boolean;
   onEnableImages: () => void;
+  /** The message's own parts, for `cid:` images in the body. */
+  attachments: Attachment[];
   translated: boolean;
   translateTarget: TranslateTarget;
   translationRevision: number;
@@ -268,9 +323,15 @@ function MessageBodyView({
     });
   };
 
+  const inlineMap = useMemo(() => buildInlineAttachmentMap(attachments), [attachments]);
+  const inlineKey = useMemo(() => inlineAttachmentKey(inlineMap), [inlineMap]);
+
   const prepared = useMemo(
-    () => (body?.html ? preparedHtmlFor(messageId, body.html, showImages) : null),
-    [messageId, body?.html, showImages],
+    () =>
+      body?.html
+        ? preparedHtmlFor(messageId, body.html, showImages, inlineMap, inlineKey)
+        : null,
+    [messageId, body?.html, showImages, inlineMap, inlineKey],
   );
 
   const [translation, setTranslation] = useState<{
@@ -456,6 +517,8 @@ function MessageCard({
   onToggleUnread,
   onDelete,
   onReply,
+  onReplyAll,
+  onForward,
   onEnableImages,
   translated,
   translateTarget,
@@ -477,6 +540,8 @@ function MessageCard({
   onToggleUnread: (message: MessageDetail) => void;
   onDelete: (message: MessageDetail) => void;
   onReply: (message: MessageDetail) => void;
+  onReplyAll: (message: MessageDetail) => void;
+  onForward: (message: MessageDetail) => void;
   onEnableImages: (message: MessageDetail) => void;
   translated: boolean;
   translateTarget: TranslateTarget;
@@ -509,9 +574,16 @@ function MessageCard({
           </div>
         </div>
         <div className="message-side">
-          <time title={message.dateSent || message.dateReceived}>
-            {fullDate(message.dateSent || message.dateReceived)}
-          </time>
+          <div className="message-side-top">
+            <time title={message.dateSent || message.dateReceived}>
+              {fullDate(message.dateSent || message.dateReceived)}
+            </time>
+            {message.isAnswered && (
+              <span className="message-answered" title="已回复">
+                已回复
+              </span>
+            )}
+          </div>
           {!draftMode && (
             <div className="message-actions">
               <button
@@ -556,9 +628,34 @@ function MessageCard({
               >
                 <span className={`unread-toggle ${message.isUnread ? "is-unread" : ""}`} />
               </button>
-              <button className="icon-button small" title="回复" onClick={() => onReply(message)}>
-                <ReplyIcon size={15} />
-              </button>
+              {!message.isDraft && (
+                <>
+                  <button
+                    className="icon-button small"
+                    title="回复"
+                    aria-label="回复"
+                    onClick={() => onReply(message)}
+                  >
+                    <ReplyIcon size={15} />
+                  </button>
+                  <button
+                    className="icon-button small"
+                    title="全部回复"
+                    aria-label="全部回复"
+                    onClick={() => onReplyAll(message)}
+                  >
+                    <ReplyAllIcon size={15} />
+                  </button>
+                  <button
+                    className="icon-button small"
+                    title="转发"
+                    aria-label="转发"
+                    onClick={() => onForward(message)}
+                  >
+                    <ForwardIcon size={15} />
+                  </button>
+                </>
+              )}
               <button
                 className="icon-button small danger"
                 title="删除"
@@ -580,6 +677,7 @@ function MessageCard({
           onRetry={() => onRetryBody(message.id)}
           initialShowImages={message.showImages}
           onEnableImages={() => onEnableImages(message)}
+          attachments={message.attachments}
           translated={translated}
           translateTarget={translateTarget}
           translationRevision={translationRevision}
@@ -642,9 +740,18 @@ export default function Reader({
   onToggleUnread,
   onDelete,
   onReply,
+  onReplyAll,
+  onForward,
   onWriteDraft,
   writingDraft,
   draftMode,
+  spamMode,
+  showRestore,
+  onArchive,
+  onMoveTo,
+  onSpam,
+  onRestoreInbox,
+  mailboxes,
   onEnableImages,
   translated,
   translateOffered,
@@ -657,10 +764,35 @@ export default function Reader({
   const [translatedSubject, setTranslatedSubject] = useState<string | null>(null);
   const [subjectStatus, setSubjectStatus] = useState<TranslateStatus>("idle");
   const [bodyStatus, setBodyStatus] = useState<Record<number, TranslateStatus>>({});
+  const [moveMenu, setMoveMenu] = useState<{ x: number; y: number } | null>(null);
+  const moveButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // "移动到…" offers the folders of the thread's own account, minus the ones
+  // its messages already sit in.
+  const moveGroups = useMemo<MoveFolderGroup[]>(() => {
+    if (!detail) return [];
+    const current = new Set(detail.messages.map((message) => message.mailboxPath));
+    return [
+      {
+        accountId: detail.thread.accountId,
+        label: "",
+        folders: moveFolderOptions(mailboxes, detail.thread.accountId, current),
+      },
+    ];
+  }, [detail, mailboxes]);
 
   useEffect(() => {
     setBodyStatus({});
   }, [thread?.id]);
+
+  useEffect(() => {
+    setMoveMenu(null);
+  }, [thread?.id]);
+
+  const openMoveMenu = () => {
+    const rect = moveButtonRef.current?.getBoundingClientRect();
+    setMoveMenu({ x: rect ? rect.right - 216 : 8, y: rect ? rect.bottom + 6 : 8 });
+  };
 
   useEffect(() => {
     if (!translated || !thread?.subject) {
@@ -800,7 +932,6 @@ export default function Reader({
                     className={`icon-button translate-button ${translated ? "active" : ""} ${
                       busy ? "is-working" : ""
                     } ${failed ? "has-error" : ""}`}
-                    title={`${translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}（T）`}
                     aria-label={translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}
                     aria-pressed={translated}
                     onClick={onToggleTranslate}
@@ -817,8 +948,10 @@ export default function Reader({
                 className="secondary"
                 onClick={() => last && onReply(last)}
                 disabled={!last}
+                title="回复"
+                aria-label="回复"
               >
-                <ReplyIcon size={15} /> 回复
+                <ReplyIcon size={15} /> <span className="action-label">回复</span>
               </button>
               <button
                 className={`icon-button ${threadFlagged ? "active" : ""} ${
@@ -856,10 +989,58 @@ export default function Reader({
                   <StarIcon size={17} filled={threadFlagged} />
                 )}
               </button>
+              <span className="reader-actions-separator" aria-hidden="true" />
+              <button
+                className="icon-button"
+                title="归档"
+                aria-label="归档"
+                onClick={onArchive}
+              >
+                <ArchiveIcon size={17} />
+              </button>
+              <button
+                ref={moveButtonRef}
+                className={`icon-button ${moveMenu ? "is-open" : ""}`}
+                title="移动到…"
+                aria-label="移动到…"
+                aria-haspopup="menu"
+                aria-expanded={Boolean(moveMenu)}
+                onClick={() => (moveMenu ? setMoveMenu(null) : openMoveMenu())}
+              >
+                <FolderIcon size={17} />
+              </button>
+              <button
+                className="icon-button"
+                title={spamMode ? "这不是垃圾" : "标记为垃圾"}
+                aria-label={spamMode ? "这不是垃圾" : "标记为垃圾"}
+                onClick={onSpam}
+              >
+                {spamMode ? <InboxIcon size={17} /> : <SpamIcon size={17} />}
+              </button>
+              {showRestore ? (
+                <button
+                  className="icon-button"
+                  title="恢复到收件箱"
+                  aria-label="恢复到收件箱"
+                  onClick={onRestoreInbox}
+                >
+                  <InboxIcon size={17} />
+                </button>
+              ) : null}
             </>
           )}
         </div>
       </header>
+
+      {moveMenu ? (
+        <MoveMenu
+          groups={moveGroups}
+          x={moveMenu.x}
+          y={moveMenu.y}
+          onPick={(_accountId, path) => onMoveTo(path)}
+          onClose={() => setMoveMenu(null)}
+        />
+      ) : null}
 
       <div className="reader-scroll">
         {messages.map((message, index) => (
@@ -875,6 +1056,8 @@ export default function Reader({
             onToggleUnread={onToggleUnread}
             onDelete={onDelete}
             onReply={onReply}
+            onReplyAll={onReplyAll}
+            onForward={onForward}
             onEnableImages={onEnableImages}
             translated={translated}
             translateTarget={translateTarget}

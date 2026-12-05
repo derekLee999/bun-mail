@@ -159,6 +159,8 @@ export interface MessageDetail {
   from: Participant;
   to: Participant[];
   cc: Participant[];
+  /** Addresses from the Reply-To header; empty when the message has none. */
+  replyTo: Participant[];
   dateSent: string | null;
   dateReceived: string;
   snippet: string;
@@ -166,12 +168,46 @@ export interface MessageDetail {
   hasAttachment: boolean;
   isUnread: boolean;
   isStarred: boolean;
+  /** The server's \Answered flag: this message has already been replied to. */
+  isAnswered: boolean;
   isDraft: boolean;
   bodyState: number;
   showImages: boolean;
   body?: MessageBody | null;
   attachments: Attachment[];
 }
+
+/**
+ * What a batch request does to every selected conversation.
+ *
+ * `archive`, `inbox`, `spam`, `notspam`, `trash` and `move` relocate the
+ * messages; `delete` removes them for good; the rest only change flags.
+ */
+export type ThreadAction =
+  | "archive"
+  | "inbox"
+  | "spam"
+  | "notspam"
+  | "trash"
+  | "move"
+  | "delete"
+  | "read"
+  | "unread"
+  | "star"
+  | "unstar";
+
+/** Outcome of one conversation inside a batch request. */
+export interface BatchThreadResult {
+  threadId: number;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Where a move goes. Either a role keyword (`archive`, `inbox`, `spam`,
+ * `trash`) or the exact path of a folder of the conversation's account.
+ */
+export type MoveTarget = string;
 
 export interface ThreadDetail {
   thread: ThreadSummary;
