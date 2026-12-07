@@ -356,7 +356,13 @@ function MessageBodyView({
     const run = async () => {
       try {
         if (prepared) {
-          const result = await translateHtmlCached(prepared.html, translateTarget);
+          const result = await translateHtmlCached(prepared.html, translateTarget, {
+            // Show each batch as soon as it lands; the rest stays original
+            // until its turn, and the icon keeps pulsing meanwhile.
+            onProgress: (partial) => {
+              if (!cancelled) setTranslation({ html: partial, failed: false });
+            },
+          });
           if (cancelled) return;
           if (result.translated > 0) {
             setTranslation({ html: result.html, failed: result.failed });
@@ -370,7 +376,13 @@ function MessageBodyView({
             );
           }
         } else if (body.text) {
-          const result = await translatePlainTextCached(body.text, translateTarget);
+          const result = await translatePlainTextCached(body.text, translateTarget, {
+            onProgress: (partial) => {
+              if (!cancelled && partial !== body.text) {
+                setTranslation({ text: partial, failed: false });
+              }
+            },
+          });
           if (cancelled) return;
           if (!result.failed && result.text !== body.text) {
             setTranslation({ text: result.text, failed: false });

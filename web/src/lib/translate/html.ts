@@ -57,9 +57,23 @@ export interface TranslateHtmlResult {
   translated: number;
 }
 
-export interface TranslateHtmlOptions {
+interface TranslateRequestOptions {
   /** Injectable for tests; defaults to the local /api/translate endpoint. */
   translate?: (segments: readonly string[]) => Promise<string[]>;
+}
+
+export interface TranslateHtmlOptions extends TranslateRequestOptions {
+  /**
+   * Called after each finished batch with the document as translated so far,
+   * so the reader can show finished paragraphs while later ones are still in
+   * flight. Never called for a batch that failed or translated nothing.
+   */
+  onProgress?: (html: string, translated: number) => void;
+}
+
+export interface TranslateTextOptions extends TranslateRequestOptions {
+  /** Called after each finished batch with the text as translated so far. */
+  onProgress?: (text: string) => void;
 }
 
 function untranslated(node: Element): boolean {
@@ -281,28 +295,38 @@ function rebuild(doc: Document, html: string, parts: readonly Node[]): DocumentF
   return fragment;
 }
 
-function applyTranslations(
+/** Drops the wrapper, leaving its children where the wrapper stood. */
+function unwrap(record: Paragraph): void {
+  const parent = record.wrapper.parentNode;
+  if (!parent) return;
+  while (record.wrapper.firstChild) {
+    parent.insertBefore(record.wrapper.firstChild, record.wrapper);
+  }
+  parent.removeChild(record.wrapper);
+}
+
+/**
+ * Rebuilds the paragraphs in [start, end) from their translations. Each one is
+ * unwrapped as soon as it is replaced, so a document serialized midway only
+ * carries wrappers around paragraphs that are still waiting for their batch.
+ */
+function applyBatch(
   doc: Document,
   records: readonly Paragraph[],
   translations: ReadonlyArray<string | undefined>,
+  start: number,
+  end: number,
 ): number {
   let applied = 0;
-  records.forEach((record, index) => {
+  for (let index = start; index < end; index += 1) {
+    const record = records[index];
     const translation = translations[index];
-    if (translation === undefined || !translation.trim()) return;
+    if (!record || translation === undefined || !translation.trim()) continue;
     const fragment = rebuild(doc, translation, record.parts);
     while (record.wrapper.firstChild) record.wrapper.removeChild(record.wrapper.firstChild);
     record.wrapper.appendChild(fragment);
+    unwrap(record);
     applied += 1;
-  });
-
-  for (const record of records) {
-    const parent = record.wrapper.parentNode;
-    if (!parent) continue;
-    while (record.wrapper.firstChild) {
-      parent.insertBefore(record.wrapper.firstChild, record.wrapper);
-    }
-    parent.removeChild(record.wrapper);
   }
   return applied;
 }
@@ -328,21 +352,32 @@ export async function translateHtml(
     options.translate ?? ((segments: readonly string[]) => requestSegments(segments, target, "html"));
   const translations = new Array<string | undefined>(records.length);
   let failed = false;
+  let applied = 0;
 
   for (let start = 0; start < records.length; start += BATCH_SIZE) {
     const slice = records.slice(start, start + BATCH_SIZE);
+    let received = false;
     try {
       const result = await translate(slice.map((record) => record.html));
       if (result.length !== slice.length) throw new Error("translation count mismatch");
       result.forEach((text, index) => {
         translations[start + index] = text;
       });
+      received = true;
     } catch {
       failed = true;
     }
+    if (!received) continue;
+
+    const batchApplied = applyBatch(doc, records, translations, start, start + slice.length);
+    applied += batchApplied;
+    if (batchApplied > 0) options.onProgress?.(doc.body.innerHTML, applied);
   }
 
-  const applied = applyTranslations(doc, records, translations);
+  // Paragraphs whose batch never arrived keep their original nodes; they only
+  // need the wrapper they were collected into removed.
+  for (const record of records) unwrap(record);
+
   if (applied === 0) return { html, failed: failed || records.length > 0, translated: 0 };
   return { html: doc.body.innerHTML, failed, translated: applied };
 }
@@ -356,7 +391,7 @@ export interface TranslateTextResult {
 export async function translatePlainText(
   text: string,
   target: TranslateTarget,
-  options: TranslateHtmlOptions = {},
+  options: TranslateTextOptions = {},
 ): Promise<TranslateTextResult> {
   if (!text.trim()) return { text, failed: false };
   const chunks = text.split(/(\r?\n{2,})/);
@@ -384,6 +419,7 @@ export async function translatePlainText(
       result.forEach((translated, offset) => {
         output[indexes[start + offset]] = translated;
       });
+      options.onProgress?.(output.join(""));
     } catch {
       failed = true;
     }

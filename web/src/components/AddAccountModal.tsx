@@ -16,6 +16,7 @@ import {
 import { api } from "../api.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { fileToAvatarDataUrl } from "../lib/avatar.ts";
+import { useModalFocus } from "../lib/modal-focus.ts";
 import { pickImageFile } from "../lib/picker.ts";
 import appIcon from "../assets/app-icon.png";
 import { initialsFor } from "../lib/format.ts";
@@ -102,12 +103,14 @@ export default function AddAccountModal({
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollToken = useRef(0);
   const openRef = useRef(open);
+  const overlayRef = useRef<HTMLDivElement>(null);
 
   const preset = PROVIDERS[provider];
   const isOauth = preset.auth === "oauth";
   const isCustom = preset.auth === "custom";
 
   openRef.current = open;
+  useModalFocus(overlayRef, open);
 
   const stopPolling = useCallback(() => {
     pollToken.current += 1;
@@ -391,6 +394,7 @@ export default function AddAccountModal({
   return (
     <div
       className="modal-overlay"
+      ref={overlayRef}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

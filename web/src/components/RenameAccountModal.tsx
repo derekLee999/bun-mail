@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Account } from "@shared/types";
 import { api } from "../api.ts";
+import { useModalFocus } from "../lib/modal-focus.ts";
 import { CloseIcon, EditIcon } from "./Icons.tsx";
 
 interface RenameAccountModalProps {
@@ -18,6 +19,8 @@ export default function RenameAccountModal({
   const [senderName, setSenderName] = useState(account.senderName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  useModalFocus(overlayRef);
 
   useEffect(() => {
     setName(account.displayName);
@@ -57,6 +60,7 @@ export default function RenameAccountModal({
   return (
     <div
       className="modal-overlay"
+      ref={overlayRef}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

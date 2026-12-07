@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BMAIL_MAX_PASSWORD,
   type AccountImportItem,
@@ -6,6 +6,7 @@ import {
 } from "@shared/bmail";
 import { api } from "../api.ts";
 import { fullDate } from "../lib/format.ts";
+import { useModalFocus } from "../lib/modal-focus.ts";
 import type { PickedAccountsFile } from "../lib/accounts-file.ts";
 import {
   AlertIcon,
@@ -48,6 +49,8 @@ export default function ImportAccountsModal({
   const [phase, setPhase] = useState<Phase>("form");
   const [result, setResult] = useState<AccountImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  useModalFocus(overlayRef, file !== null);
 
   useEffect(() => {
     if (!file) return;
@@ -104,6 +107,7 @@ export default function ImportAccountsModal({
   return (
     <div
       className="modal-overlay transfer-overlay"
+      ref={overlayRef}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}

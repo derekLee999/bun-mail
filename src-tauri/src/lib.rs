@@ -365,27 +365,38 @@ const IMPORT_ACCOUNTS_MENU_ID: &str = "import-accounts";
 /// Marks the "restart the app" item below the account-backup section.
 const RESTART_MENU_ID: &str = "restart-app";
 
+/// Key equivalents of the two menu items that act on the app itself. macOS
+/// draws them next to the titles as ⌃⌘C / ⌃⌘R, the same way it shows ⌘H and
+/// ⌘Q on the system items below. Control is spelled out instead of
+/// `CmdOrCtrl` because the shortcut must stay Control+Command on every
+/// platform.
+const CHECK_UPDATES_ACCELERATOR: &str = "Ctrl+Cmd+C";
+const RESTART_ACCELERATOR: &str = "Ctrl+Cmd+R";
+
 /// Upper bound for a `.bmail` document on its way through the Tauri IPC.
 /// The Bun server enforces the same limit when it encrypts/decrypts.
 const MAX_ACCOUNTS_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Default macOS menu with a small transfer section below "检查更新…":
 ///
-///   About · 检查更新… | ─ | 加密导出账号 · 导入账号 | ─ | 重新启动 · Services…
+///   About · 检查更新… (⌃⌘C) | ─ | 加密导出账号 · 导入账号 | ─ | 重新启动 (⌃⌘R) · Services…
 ///
 /// Keeping `Menu::default` as the base preserves Services/Hide/Quit and the
 /// Edit menu (copy & paste shortcuts) exactly as macOS expects them.
 fn install_app_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let menu = Menu::default(app)?;
-    let check_updates =
-        MenuItemBuilder::with_id(CHECK_UPDATES_MENU_ID, "检查更新…").build(app)?;
+    let check_updates = MenuItemBuilder::with_id(CHECK_UPDATES_MENU_ID, "检查更新…")
+        .accelerator(CHECK_UPDATES_ACCELERATOR)
+        .build(app)?;
     let top_separator = PredefinedMenuItem::separator(app)?;
     let export_accounts =
         MenuItemBuilder::with_id(EXPORT_ACCOUNTS_MENU_ID, "加密导出账号").build(app)?;
     let import_accounts =
         MenuItemBuilder::with_id(IMPORT_ACCOUNTS_MENU_ID, "导入账号").build(app)?;
     let bottom_separator = PredefinedMenuItem::separator(app)?;
-    let restart = MenuItemBuilder::with_id(RESTART_MENU_ID, "重新启动").build(app)?;
+    let restart = MenuItemBuilder::with_id(RESTART_MENU_ID, "重新启动")
+        .accelerator(RESTART_ACCELERATOR)
+        .build(app)?;
     let items = menu.items()?;
     if let Some(app_menu) = items.first().and_then(|item| item.as_submenu()) {
         app_menu.insert(&check_updates, 1)?;

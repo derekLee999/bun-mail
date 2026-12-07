@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BMAIL_MAX_PASSWORD,
   BMAIL_MIN_PASSWORD,
@@ -6,6 +6,7 @@ import {
 } from "@shared/bmail";
 import { api } from "../api.ts";
 import { saveAccountsFile, type SavedAccountsFile } from "../lib/accounts-file.ts";
+import { useModalFocus } from "../lib/modal-focus.ts";
 import {
   AlertIcon,
   CheckIcon,
@@ -42,6 +43,8 @@ export default function ExportAccountsModal({
   const [generated, setGenerated] = useState<AccountExportResult | null>(null);
   const [saved, setSaved] = useState<SavedAccountsFile | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  useModalFocus(overlayRef, open);
 
   useEffect(() => {
     if (!open) return;
@@ -129,6 +132,7 @@ export default function ExportAccountsModal({
   return (
     <div
       className="modal-overlay transfer-overlay"
+      ref={overlayRef}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) canClose();
       }}

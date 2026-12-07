@@ -276,12 +276,15 @@ Gmail 走 `smtp.gmail.com:465`，Outlook / iCloud 走 587 端口的 STARTTLS，Q
   测试通过后优先使用 AI，未启用、调用失败或返回格式不合法时自动回退 Google。支持
   OpenAI 兼容 `/v1/chat/completions`、OpenAI Responses `/v1/responses`、Anthropic
   Messages `/v1/messages`。API Key 存在 macOS 钥匙串，不返回给界面、不写入邮件数据库
+- AI 翻译的速度：翻译请求会关闭模型的思考模式（端点不支持时自动回退），并把批次并行
+  发送（最多 4 个同时进行）；任一批次失败时整个请求回退 Google
 - DeepSeek 示例：协议「OpenAI 兼容」，Base URL `https://api.deepseek.com`，模型
   `deepseek-flash`
 - 语言判定：脚本比例 + 简繁标记，零运行时依赖；置信度低时也会提供按钮
 - 缓存：段落译文写入 `translation_cache` 表，按 `provider + target + format + sha256(源文)`
   分开缓存；同一段签名/引用只请求一次，重启后仍有效
 - 失败：已成功的段落保留译文，失败段落显示原文，并提供「重试」
+- 边翻边显示：正文每 40 段一批，译完一批立即显示，其余段落保持原文直到轮到它们
 
 默认使用 Google 的网页翻译端点 `https://translate.googleapis.com/translate_a/t`，不需要
 API key。该端点是非官方接口，可能限流或不可用；在大陆网络下通常需要代理。可以把它指向
@@ -561,6 +564,8 @@ bun run scripts/preview-smoke.ts
 **安全**
 
 - `tauri.conf.json` 中仍是 `csp: null`，尚未启用 CSP；正式包已签名并公证。
+- 凭据通过 `security -i` 的标准输入写入（`-X` 十六进制），不放在命令行参数里，`ps` 看不到；
+  超过单行长度上限的密钥（例如 Microsoft 登录令牌）拆成 `<账号>#<n>` 分片存储，写入后会读回校验。
 - 账号迁移的 `.bmail` 备份是唯一会把账号凭据写入普通文件的流程；文件已用用户密码加密，仍应按敏感文件保管。
 
 **翻译**

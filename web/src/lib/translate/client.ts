@@ -2,7 +2,9 @@ import type { TranslateTarget } from "@shared/translate";
 import {
   translateHtml,
   translatePlainText,
+  type TranslateHtmlOptions,
   type TranslateHtmlResult,
+  type TranslateTextOptions,
   type TranslateTextResult,
 } from "./html.ts";
 import { requestSegments } from "./transport.ts";
@@ -59,12 +61,13 @@ export function cachedTranslatedHtml(html: string, target: TranslateTarget): str
 export async function translateHtmlCached(
   html: string,
   target: TranslateTarget,
+  options?: TranslateHtmlOptions,
 ): Promise<TranslateHtmlResult> {
   const key = `${target}\0${hash(html)}`;
   const cached = htmlCache.get(key);
   if (cached !== undefined) return { html: cached, failed: false, translated: 1 };
 
-  const result = await translateHtml(html, target);
+  const result = await translateHtml(html, target, options);
   if (!result.failed && result.translated > 0) {
     remember(htmlCache, key, result.html, HTML_CACHE_LIMIT, HTML_CACHE_BYTES);
   }
@@ -89,12 +92,13 @@ export async function translateTextCached(
 export async function translatePlainTextCached(
   text: string,
   target: TranslateTarget,
+  options?: TranslateTextOptions,
 ): Promise<TranslateTextResult> {
   const key = `plain\0${target}\0${hash(text)}`;
   const cached = htmlCache.get(key);
   if (cached !== undefined) return { text: cached, failed: false };
 
-  const result = await translatePlainText(text, target);
+  const result = await translatePlainText(text, target, options);
   if (!result.failed) {
     remember(htmlCache, key, result.text, HTML_CACHE_LIMIT, HTML_CACHE_BYTES);
   }

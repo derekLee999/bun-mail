@@ -24,6 +24,10 @@ const TRANSLATE_TIMEOUT_MS = 60_000;
 const MAX_BATCH_SEGMENTS = 8;
 const MAX_BATCH_CHARS = 4_000;
 const MAX_TOKENS = 4_096;
+// Batches run side by side so a long email does not wait for every earlier
+// batch in turn. The limit is process-wide: one thread translates several
+// messages at once, and they all share the provider's rate limit.
+const MAX_CONCURRENT_AI = 4;
 
 const HAN = /\p{Script=Han}/u;
 
@@ -245,12 +249,65 @@ function responseText(protocol: AiProtocol, data: unknown): string {
   return "";
 }
 
+/**
+ * Reasoning models think before they answer. For a mechanical translation that
+ * adds seconds and output tokens to every batch without making it better, and
+ * several providers enable it by default. Each request therefore turns thinking
+ * off. An endpoint that rejects the switch answers with a client error; the
+ * first such answer per endpoint and model is remembered, so later batches go
+ * straight to the plain request body.
+ */
+function thinkingField(protocol: AiProtocol): Record<string, unknown> {
+  return protocol === "openai-responses"
+    ? { reasoning: { effort: "none" } }
+    : { thinking: { type: "disabled" } };
+}
+
+const thinkingRejected = new Set<string>();
+
+function probeKey(config: AiEndpointConfig): string {
+  return `${config.protocol}\0${aiEndpoint(config.protocol, config.baseUrl)}\0${config.model}`;
+}
+
+/** Used by tests; forgets which endpoints rejected the thinking switch. */
+export function resetAiProbe(): void {
+  thinkingRejected.clear();
+}
+
 async function requestAi(
   config: AiEndpointConfig,
   apiKey: string,
   system: string,
   user: string,
   timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const key = probeKey(config);
+  if (thinkingRejected.has(key)) {
+    return sendAi(config, apiKey, system, user, timeoutMs, signal, false);
+  }
+  try {
+    return await sendAi(config, apiKey, system, user, timeoutMs, signal, true);
+  } catch (error) {
+    if (
+      error instanceof AiRequestError &&
+      (error.status === 400 || error.status === 422)
+    ) {
+      thinkingRejected.add(key);
+      return sendAi(config, apiKey, system, user, timeoutMs, signal, false);
+    }
+    throw error;
+  }
+}
+
+async function sendAi(
+  config: AiEndpointConfig,
+  apiKey: string,
+  system: string,
+  user: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  disableThinking: boolean,
 ): Promise<string> {
   const endpoint = aiEndpoint(config.protocol, config.baseUrl);
   const headers: Record<string, string> = {
@@ -290,64 +347,75 @@ async function requestAi(
       stream: false,
     };
   }
+  if (disableThinking) Object.assign(body, thinkingField(config.protocol));
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  // A signal that was already aborted will not fire again.
+  if (signal?.aborted) controller.abort();
+
   try {
-    response = await fetch(endpoint, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new AiRequestError("AI 请求超时");
+    // fetch resolves on the response headers, so the deadline has to stay
+    // armed until the body has been read as well.
+    const raw = await response.text();
+    if (!response.ok) {
+      let detail = raw.slice(0, 300);
+      try {
+        const parsed = JSON.parse(raw) as {
+          error?: { message?: unknown };
+          message?: unknown;
+        };
+        const message =
+          typeof parsed.error?.message === "string"
+            ? parsed.error.message
+            : typeof parsed.message === "string"
+              ? parsed.message
+              : "";
+        if (message) detail = message.slice(0, 300);
+      } catch {
+        // keep the short raw body
+      }
+      throw new AiRequestError(
+        `AI 服务返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
+        response.status,
+      );
     }
+
+    let data: unknown;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new AiRequestError("AI 服务返回的不是 JSON");
+    }
+    if (!data || typeof data !== "object") {
+      throw new AiRequestError("AI 返回格式不正确");
+    }
+    const text = responseText(config.protocol, data);
+    if (!text.trim()) throw new AiRequestError("AI 返回内容为空");
+    return text;
+  } catch (error) {
+    if (error instanceof AiRequestError) throw error;
+    if (timedOut) throw new AiRequestError("AI 请求超时");
+    if (signal?.aborted) throw new AiRequestError("AI 请求已取消");
     throw new AiRequestError(
       `无法连接 AI 服务：${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
-
-  const raw = await response.text();
-  if (!response.ok) {
-    let detail = raw.slice(0, 300);
-    try {
-      const parsed = JSON.parse(raw) as {
-        error?: { message?: unknown };
-        message?: unknown;
-      };
-      const message =
-        typeof parsed.error?.message === "string"
-          ? parsed.error.message
-          : typeof parsed.message === "string"
-            ? parsed.message
-            : "";
-      if (message) detail = message.slice(0, 300);
-    } catch {
-      // keep the short raw body
-    }
-    throw new AiRequestError(
-      `AI 服务返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
-      response.status,
-    );
-  }
-
-  let data: unknown;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new AiRequestError("AI 服务返回的不是 JSON");
-  }
-  if (!data || typeof data !== "object") {
-    throw new AiRequestError("AI 返回格式不正确");
-  }
-  const text = responseText(config.protocol, data);
-  if (!text.trim()) throw new AiRequestError("AI 返回内容为空");
-  return text;
 }
 
 function systemPrompt(target: TranslateTarget, format: TranslateFormat): string {
@@ -432,10 +500,18 @@ async function translateBatch(
   segments: readonly string[],
   target: TranslateTarget,
   format: TranslateFormat,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const system = systemPrompt(target, format);
   const user = JSON.stringify({ segments });
-  const raw = await requestAi(config, apiKey, system, user, TRANSLATE_TIMEOUT_MS);
+  const raw = await requestAi(
+    config,
+    apiKey,
+    system,
+    user,
+    TRANSLATE_TIMEOUT_MS,
+    signal,
+  );
   return parseAiTranslations(raw, segments);
 }
 
@@ -513,6 +589,9 @@ let verifiedCache: {
 
 function invalidateVerifiedCache(): void {
   verifiedCache = null;
+  // A new or changed configuration may accept the thinking switch even if an
+  // earlier one did not.
+  resetAiProbe();
 }
 
 /** The verified config and key, or null when AI is not active. */
@@ -547,14 +626,29 @@ export async function markAiUnverified(): Promise<void> {
   invalidateVerifiedCache();
 }
 
-export async function translateWithAi(
-  config: AiEndpointConfig,
-  apiKey: string,
-  segments: readonly string[],
-  target: TranslateTarget,
-  format: TranslateFormat,
-): Promise<string[]> {
-  const output: string[] = [];
+let activeAiCalls = 0;
+const aiQueue: Array<() => void> = [];
+
+/** Runs `task` once one of the shared AI slots is free, in arrival order. */
+async function withAiSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeAiCalls >= MAX_CONCURRENT_AI || aiQueue.length > 0) {
+    // A released slot is handed straight to the next waiter, so the running
+    // count does not change here.
+    await new Promise<void>((resolve) => aiQueue.push(resolve));
+  } else {
+    activeAiCalls += 1;
+  }
+  try {
+    return await task();
+  } finally {
+    const next = aiQueue.shift();
+    if (next) next();
+    else activeAiCalls -= 1;
+  }
+}
+
+function splitBatches(segments: readonly string[]): string[][] {
+  const batches: string[][] = [];
   let start = 0;
   while (start < segments.length) {
     let end = start;
@@ -567,13 +661,54 @@ export async function translateWithAi(
       chars += segments[end]?.length ?? 0;
       end += 1;
     }
-    const slice = segments.slice(start, end);
-    const translated = await translateBatch(config, apiKey, slice, target, format);
-    if (translated.length !== slice.length) {
-      throw new AiRequestError("AI 返回的段落数量不一致");
-    }
-    output.push(...translated);
+    batches.push(segments.slice(start, end));
     start = end;
   }
+  return batches;
+}
+
+export async function translateWithAi(
+  config: AiEndpointConfig,
+  apiKey: string,
+  segments: readonly string[],
+  target: TranslateTarget,
+  format: TranslateFormat,
+): Promise<string[]> {
+  if (segments.length === 0) return [];
+
+  const output = new Array<string>(segments.length);
+  const controller = new AbortController();
+  let start = 0;
+
+  await Promise.all(
+    splitBatches(segments).map((batch) => {
+      const offset = start;
+      start += batch.length;
+      return withAiSlot(async () => {
+        try {
+          const translated = await translateBatch(
+            config,
+            apiKey,
+            batch,
+            target,
+            format,
+            controller.signal,
+          );
+          if (translated.length !== batch.length) {
+            throw new AiRequestError("AI 返回的段落数量不一致");
+          }
+          translated.forEach((text, index) => {
+            output[offset + index] = text;
+          });
+        } catch (error) {
+          // The caller falls back to Google for the whole request, so whatever
+          // the other batches still produce would only cost tokens.
+          controller.abort();
+          throw error;
+        }
+      });
+    }),
+  );
+
   return output;
 }

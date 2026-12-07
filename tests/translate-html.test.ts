@@ -103,3 +103,61 @@ describe("html paragraph translation", () => {
     expect(result.text).toBe("译:Hello\n\n译:World");
   });
 });
+
+describe("progressive translation", () => {
+  const paragraphs = (count: number) =>
+    Array.from({ length: count }, (_, index) => `<p>Paragraph ${index}</p>`).join("");
+
+  test("reports the document after each finished batch", async () => {
+    const progress: Array<{ html: string; translated: number }> = [];
+    const result = await translateHtml(paragraphs(60), "zh-Hans", {
+      translate: fakeTranslate,
+      onProgress: (html, translated) => progress.push({ html, translated }),
+    });
+
+    expect(progress).toHaveLength(2);
+    expect(progress[0]?.translated).toBe(40);
+    expect(progress[0]?.html).toContain("译Paragraph 39");
+    expect(progress[0]?.html).toContain("Paragraph 40");
+    expect(progress[0]?.html).not.toContain("译Paragraph 40");
+    expect(progress[1]?.translated).toBe(60);
+    expect(progress[1]?.html).toContain("译Paragraph 59");
+    expect(result.translated).toBe(60);
+  });
+
+  test("reports nothing for a batch that failed", async () => {
+    let calls = 0;
+    const progress: string[] = [];
+    const result = await translateHtml(paragraphs(41), "zh-Hans", {
+      translate: async (segments) => {
+        calls += 1;
+        if (calls === 1) throw new Error("offline");
+        return fakeTranslate(segments);
+      },
+      onProgress: (html) => progress.push(html),
+    });
+
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toContain("译Paragraph 40");
+    expect(progress[0]).not.toContain("译Paragraph 0");
+    expect(progress[0]).toContain("Paragraph 0");
+    expect(result.failed).toBe(true);
+    expect(result.translated).toBe(1);
+    expect(result.html).not.toContain("bunmail-tr");
+  });
+
+  test("reports plain text after each finished batch", async () => {
+    const text = Array.from({ length: 41 }, (_, index) => `Paragraph ${index}`).join("\n\n");
+    const progress: string[] = [];
+    const result = await translatePlainText(text, "zh-Hans", {
+      translate: async (segments) => segments.map((segment) => `译:${segment}`),
+      onProgress: (partial) => progress.push(partial),
+    });
+
+    expect(progress).toHaveLength(2);
+    expect(progress[0]).toContain("译:Paragraph 39");
+    expect(progress[0]).not.toContain("译:Paragraph 40");
+    expect(progress[1]).toContain("译:Paragraph 40");
+    expect(result.failed).toBe(false);
+  });
+});

@@ -1,53 +1,75 @@
 import { KEYCHAIN_SERVICE } from "../config.ts";
+import {
+  MAX_CHUNKS,
+  addGenericPasswordLine,
+  chunkAccount,
+  decodeMainItem,
+  planWrite,
+  reassemble,
+} from "./keychain-codec.ts";
 
 // Credentials never touch SQLite. They live in the macOS login keychain under
 // a service name owned by this app, keyed by the account email.
-async function runSecurity(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn(["security", ...args], {
+//
+// Writes run `security -i` and feed the command, secret included, through
+// stdin. A secret passed as `-w <password>` sits in the `security` process's
+// argv instead, where `ps` can read it for as long as the command runs.
+// keychain-codec.ts explains the chunking used for secrets too large for one
+// interactive line.
+
+const SECURITY = "/usr/bin/security";
+
+export interface CommandResult {
+  code: number;
+  stdout: Buffer;
+  stderr: Buffer;
+}
+
+export type SecurityRunner = (args: string[], input?: string) => Promise<CommandResult>;
+
+/** Runs `security`; `input` is written to the child's stdin. */
+export async function runSecurity(args: string[], input?: string): Promise<CommandResult> {
+  const proc = Bun.spawn([SECURITY, ...args], {
     stdout: "pipe",
     stderr: "pipe",
+    stdin: input === undefined ? "ignore" : "pipe",
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { code, stdout, stderr };
-}
-
-export async function savePassword(email: string, password: string): Promise<void> {
-  const result = await runSecurity([
-    "add-generic-password",
-    "-s",
-    KEYCHAIN_SERVICE,
-    "-a",
-    email,
-    "-w",
-    password,
-    "-U",
-  ]);
-  if (result.code !== 0) {
-    throw new Error(`无法写入钥匙串: ${result.stderr.trim() || result.code}`);
+  // Drain the pipes before writing stdin so neither side can block the other.
+  const stdout = new Response(proc.stdout).arrayBuffer();
+  const stderr = new Response(proc.stderr).arrayBuffer();
+  if (input !== undefined && proc.stdin) {
+    try {
+      const written = proc.stdin.write(input);
+      if (written instanceof Promise) await written;
+      const ended = proc.stdin.end();
+      if (ended instanceof Promise) await ended;
+    } catch {
+      // The child is already gone; its exit code reports the failure.
+    }
   }
+  const [out, err, code] = await Promise.all([stdout, stderr, proc.exited]);
+  return { code, stdout: Buffer.from(out), stderr: Buffer.from(err) };
 }
 
-export async function getPassword(email: string): Promise<string> {
-  const result = await runSecurity([
-    "find-generic-password",
-    "-s",
-    KEYCHAIN_SERVICE,
-    "-a",
-    email,
-    "-w",
-  ]);
-  if (result.code !== 0) {
-    throw new Error(`钥匙串里找不到 ${email} 的密码`);
-  }
-  return result.stdout.replace(/\n$/, "");
+function describeFailure(code: number, stderr: Buffer): string {
+  // An over-long line makes `security` echo the leftover text as "unknown
+  // command", which would repeat the secret's hex. Long hex runs carry no
+  // diagnostic value, so drop them.
+  const detail = stderr
+    .toString("utf8")
+    .replace(/[0-9a-fA-F]{8,}/g, "[已隐去]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return detail ? `security 退出码 ${code}：${detail.slice(0, 200)}` : `security 退出码 ${code}`;
 }
 
-export async function deletePassword(email: string): Promise<void> {
-  await runSecurity(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", email]);
+/**
+ * `security -w` prints printable data as is and anything else as hex, so a
+ * secret outside ASCII reads back in its hex form. Either way the stored bytes
+ * are the ones that were written.
+ */
+function storedMatches(stored: Buffer, data: Buffer): boolean {
+  return stored.equals(data) || stored.toString("utf8").toLowerCase() === data.toString("hex");
 }
 
 // OAuth providers never store a password. Access/refresh tokens live under a
@@ -64,66 +86,164 @@ export interface OAuthTokenRecord {
   tokenType?: string;
 }
 
-function oauthAccount(email: string): string {
-  return `${OAUTH_ACCOUNT_PREFIX}${email}`;
+export interface Keychain {
+  savePassword(account: string, password: string): Promise<void>;
+  getPassword(account: string): Promise<string>;
+  deletePassword(account: string): Promise<void>;
+  saveOAuthTokens(email: string, tokens: OAuthTokenRecord): Promise<void>;
+  getOAuthTokens(email: string): Promise<OAuthTokenRecord | null>;
+  deleteOAuthTokens(email: string): Promise<void>;
 }
 
-export async function saveOAuthTokens(
-  email: string,
-  tokens: OAuthTokenRecord,
-): Promise<void> {
-  const result = await runSecurity([
-    "add-generic-password",
-    "-s",
-    KEYCHAIN_SERVICE,
-    "-a",
-    oauthAccount(email),
-    "-w",
-    JSON.stringify(tokens),
-    "-U",
-  ]);
-  if (result.code !== 0) {
-    throw new Error(`无法把登录令牌写入钥匙串: ${result.stderr.trim() || result.code}`);
-  }
+export interface KeychainOptions {
+  /** Keychain file to use instead of the default (login) keychain. */
+  keychain?: string;
+  /** Command runner; tests wrap it to observe and constrain what is executed. */
+  run?: SecurityRunner;
 }
 
-export async function getOAuthTokens(email: string): Promise<OAuthTokenRecord | null> {
-  const result = await runSecurity([
-    "find-generic-password",
-    "-s",
-    KEYCHAIN_SERVICE,
-    "-a",
-    oauthAccount(email),
-    "-w",
-  ]);
-  if (result.code !== 0) return null;
-  try {
-    const parsed = JSON.parse(result.stdout.replace(/\n$/, "")) as Partial<OAuthTokenRecord>;
-    if (
-      typeof parsed.accessToken !== "string" ||
-      typeof parsed.refreshToken !== "string" ||
-      typeof parsed.expiresAt !== "number"
-    ) {
-      return null;
+/**
+ * Keychain access for one service name. The app uses the default keychain and
+ * the real `security` tool; tests point both at a throwaway keychain.
+ */
+export function createKeychain(service: string, options: KeychainOptions = {}): Keychain {
+  const { keychain, run = runSecurity } = options;
+  const target = keychain ? [keychain] : [];
+
+  async function add(account: string, data: Buffer, label: string): Promise<void> {
+    const line = `${addGenericPasswordLine(service, account, data, keychain)}\n`;
+    const result = await run(["-i"], line);
+    if (result.code !== 0) {
+      throw new Error(`无法把${label}写入钥匙串：${describeFailure(result.code, result.stderr)}`);
     }
-    return {
-      accessToken: parsed.accessToken,
-      refreshToken: parsed.refreshToken,
-      expiresAt: parsed.expiresAt,
-      scope: typeof parsed.scope === "string" ? parsed.scope : undefined,
-      tokenType: typeof parsed.tokenType === "string" ? parsed.tokenType : undefined,
-    };
-  } catch {
-    return null;
   }
+
+  /** The stored bytes, or null when the item does not exist or cannot be read. */
+  async function find(account: string): Promise<Buffer | null> {
+    const result = await run([
+      "find-generic-password",
+      "-s",
+      service,
+      "-a",
+      account,
+      "-w",
+      ...target,
+    ]);
+    if (result.code !== 0) return null;
+    // `-w` prints the password followed by one newline.
+    const bytes = result.stdout;
+    return bytes.length > 0 && bytes[bytes.length - 1] === 0x0a ? bytes.subarray(0, -1) : bytes;
+  }
+
+  async function read(account: string): Promise<Buffer | null> {
+    const main = await find(account);
+    if (!main) return null;
+    const item = decodeMainItem(main);
+    if (item.kind === "secret") return item.data;
+    if (item.kind === "corrupt") return null;
+    const parts: Array<Buffer | null> = [];
+    for (let index = 0; index < item.marker.chunks; index++) {
+      parts.push(await find(chunkAccount(account, index)));
+    }
+    return reassemble(item.marker, parts);
+  }
+
+  /** Delete `<account>#<n>` items from `from` up to the first missing one. */
+  async function prune(account: string, from: number): Promise<void> {
+    for (let index = from; index < from + MAX_CHUNKS; index++) {
+      const result = await run([
+        "delete-generic-password",
+        "-s",
+        service,
+        "-a",
+        chunkAccount(account, index),
+        ...target,
+      ]);
+      if (result.code !== 0) return;
+    }
+  }
+
+  async function write(account: string, data: Buffer, label: string): Promise<void> {
+    const plan = planWrite(service, account, data, keychain);
+    // Chunks first, marker last, so an interrupted first write leaves no
+    // entry rather than a half-written one. An interrupted update of an
+    // existing chunked entry can leave it unreadable; the checksum in the
+    // marker makes that show up as a missing credential, not a wrong one.
+    for (const [index, chunk] of plan.chunks.entries()) {
+      await add(chunkAccount(account, index), chunk, label);
+    }
+    await add(account, plan.main, label);
+    await prune(account, plan.chunks.length);
+
+    const stored = await read(account);
+    if (!stored || !storedMatches(stored, data)) {
+      throw new Error(`${label}写入钥匙串后校验失败`);
+    }
+  }
+
+  async function remove(account: string): Promise<void> {
+    await run(["delete-generic-password", "-s", service, "-a", account, ...target]);
+    await prune(account, 0);
+  }
+
+  function oauthAccount(email: string): string {
+    return `${OAUTH_ACCOUNT_PREFIX}${email}`;
+  }
+
+  return {
+    async savePassword(account, password) {
+      await write(account, Buffer.from(password, "utf8"), "密码");
+    },
+
+    async getPassword(account) {
+      const data = await read(account);
+      if (!data) throw new Error(`钥匙串里找不到 ${account} 的密码`);
+      return data.toString("utf8");
+    },
+
+    async deletePassword(account) {
+      await remove(account);
+    },
+
+    async saveOAuthTokens(email, tokens) {
+      await write(oauthAccount(email), Buffer.from(JSON.stringify(tokens), "utf8"), "登录令牌");
+    },
+
+    async getOAuthTokens(email) {
+      const data = await read(oauthAccount(email));
+      if (!data) return null;
+      try {
+        const parsed = JSON.parse(data.toString("utf8")) as Partial<OAuthTokenRecord>;
+        if (
+          typeof parsed.accessToken !== "string" ||
+          typeof parsed.refreshToken !== "string" ||
+          typeof parsed.expiresAt !== "number"
+        ) {
+          return null;
+        }
+        return {
+          accessToken: parsed.accessToken,
+          refreshToken: parsed.refreshToken,
+          expiresAt: parsed.expiresAt,
+          scope: typeof parsed.scope === "string" ? parsed.scope : undefined,
+          tokenType: typeof parsed.tokenType === "string" ? parsed.tokenType : undefined,
+        };
+      } catch {
+        return null;
+      }
+    },
+
+    async deleteOAuthTokens(email) {
+      await remove(oauthAccount(email));
+    },
+  };
 }
 
-export async function deleteOAuthTokens(email: string): Promise<void> {
-  await runSecurity([
-    "delete-generic-password",
-    "-s",
-    KEYCHAIN_SERVICE,
-    "-a",
-    oauthAccount(email),
-  ]);
-}
+const loginKeychain = createKeychain(KEYCHAIN_SERVICE);
+
+export const savePassword = loginKeychain.savePassword;
+export const getPassword = loginKeychain.getPassword;
+export const deletePassword = loginKeychain.deletePassword;
+export const saveOAuthTokens = loginKeychain.saveOAuthTokens;
+export const getOAuthTokens = loginKeychain.getOAuthTokens;
+export const deleteOAuthTokens = loginKeychain.deleteOAuthTokens;

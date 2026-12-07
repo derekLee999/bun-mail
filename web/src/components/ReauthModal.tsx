@@ -3,6 +3,7 @@ import type { Account, MicrosoftOAuthConfig } from "@shared/types";
 import { PROVIDERS } from "@shared/providers";
 import { api } from "../api.ts";
 import { copyText } from "../lib/clipboard.ts";
+import { useModalFocus } from "../lib/modal-focus.ts";
 import ProviderIcon from "./ProviderIcon.tsx";
 import { ArrowUpRightIcon, CloseIcon, LockIcon, MailIcon } from "./Icons.tsx";
 
@@ -33,6 +34,8 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollToken = useRef(0);
   const aliveRef = useRef(true);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  useModalFocus(overlayRef);
 
   const stopPolling = useCallback(() => {
     pollToken.current += 1;
@@ -162,15 +165,21 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
   return (
     <div
       className="modal-overlay"
+      ref={overlayRef}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="modal reauth">
+      <div
+        className="modal reauth"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reauth-modal-title"
+      >
         <header className="modal-header">
           <div className="modal-title">
             <MailIcon size={18} />
-            <h2>{isOauth ? "重新登录 Microsoft" : "更新授权码"}</h2>
+            <h2 id="reauth-modal-title">{isOauth ? "重新登录 Microsoft" : "更新授权码"}</h2>
           </div>
           <button className="icon-button" onClick={onClose} title="关闭">
             <CloseIcon size={18} />

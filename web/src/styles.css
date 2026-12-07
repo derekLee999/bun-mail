@@ -1241,6 +1241,13 @@ a {
   padding: 18px;
 }
 
+/* Focus can rest on the dialog itself when it opens (see focusDialog in
+   lib/modal-focus.ts). The dialog is already the whole picture, so it needs
+   no ring of its own. */
+.modal:focus {
+  outline: none;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -2363,6 +2370,21 @@ html[data-theme="dark"] .composer-send:disabled {
   cursor: pointer;
   max-width: 70vw;
   text-align: center;
+}
+
+/* No message. The live region stays in the accessibility tree so the next
+   message is announced, but it paints nothing and takes no clicks. The `html`
+   prefix matches the specificity of the dark-theme rule below it. */
+html .toast.is-empty {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  background: none;
+  box-shadow: none;
+  pointer-events: none;
 }
 
 html[data-theme="dark"] .toast {

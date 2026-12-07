@@ -29,6 +29,7 @@ import {
   requestNotificationPermission,
 } from "../lib/native.ts";
 import { htmlToText, textToHtml } from "../lib/compose.ts";
+import { useModalFocus } from "../lib/modal-focus.ts";
 import {
   ArrowUpRightIcon,
   CloseIcon,
@@ -110,6 +111,8 @@ export default function SettingsModal({
   onAiChanged,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>("appearance");
+  const overlayRef = useRef<HTMLDivElement>(null);
+  useModalFocus(overlayRef);
   const [ai, setAi] = useState<AiTranslationConfig | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [protocol, setProtocol] = useState<AiProtocol>("openai-chat");
@@ -525,7 +528,7 @@ export default function SettingsModal({
   /** "全天播放" / "当天 06:00 – 18:00" / "跨天 20:00 – 次日 03:00". */
   const windowReading = describeSoundWindow(windowDraft);
   return (
-    <div className="modal-overlay settings-overlay">
+    <div className="modal-overlay settings-overlay" ref={overlayRef}>
       <div
         className="modal settings-modal"
         role="dialog"

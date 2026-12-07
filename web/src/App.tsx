@@ -29,6 +29,7 @@ import ExportAccountsModal from "./components/ExportAccountsModal.tsx";
 import ImportAccountsModal from "./components/ImportAccountsModal.tsx";
 import UpdateStatus from "./components/UpdateStatus.tsx";
 import TooltipLayer from "./components/TooltipLayer.tsx";
+import Toast from "./components/Toast.tsx";
 import appIcon from "./assets/app-icon.png";
 import {
   PlusIcon,
@@ -55,6 +56,7 @@ import {
 } from "./lib/list-layout.ts";
 import { fullDate, mailboxDisplayName, personLabel } from "./lib/format.ts";
 import { copyText } from "./lib/clipboard.ts";
+import { useModalFocus } from "./lib/modal-focus.ts";
 import { fileToAvatarDataUrl } from "./lib/avatar.ts";
 import { pickImageFile } from "./lib/picker.ts";
 import { pickAccountsFile, type PickedAccountsFile } from "./lib/accounts-file.ts";
@@ -266,6 +268,8 @@ export default function App() {
   const detailReq = useRef(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmRef = useRef<ConfirmRequest | null>(null);
+  const confirmOverlayRef = useRef<HTMLDivElement>(null);
+  useModalFocus(confirmOverlayRef, confirmRequest !== null);
   const readyRef = useRef(false);
   const scrollRef = useRef<ScrollPositions>({
     ...(bootSession?.scroll ?? EMPTY_SCROLL),
@@ -1899,7 +1903,15 @@ export default function App() {
   return (
     <div className="app" style={listWidthStyle}>
       <TooltipLayer />
-      <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
+      {/* A dialog's focus trap makes its siblings inert, which would swallow
+          the mousedown Tauri needs to start a window drag. This strip carries
+          data-modal-passthrough so it stays live. */}
+      <div
+        className="titlebar-drag"
+        data-tauri-drag-region
+        data-modal-passthrough=""
+        aria-hidden="true"
+      />
       <UpdateStatus />
       <Sidebar
         accounts={accounts}
@@ -2296,6 +2308,7 @@ export default function App() {
       {confirmRequest && (
         <div
           className="modal-overlay"
+          ref={confirmOverlayRef}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) answerConfirm(false);
           }}
@@ -2336,11 +2349,7 @@ export default function App() {
         </div>
       )}
 
-      {toast && (
-        <div className="toast" onClick={() => setToast(null)}>
-          {toast}
-        </div>
-      )}
+      <Toast message={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }

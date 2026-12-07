@@ -40,8 +40,8 @@ Bun Mail 的翻译是阅读器里的一个按需动作：打开外文会话时�
                       ├─ collectParagraphs()：切段，跳过代码/隐藏文本/已是目标语言
                       ├─ 每 40 段 → /api/translate (format=html)
                       └─ 服务端：已验证 AI → AI；失败 → Google
-                           └─ rebuild()：用原始节点克隆重建
-                                └─ 返回 HTML 字符串给 React
+                           └─ rebuild()：用原始节点克隆重建该批
+                                └─ onProgress()：把当前文档交给 React（边翻边显示）
 ```
 
 按钮状态：
@@ -49,7 +49,7 @@ Bun Mail 的翻译是阅读器里的一个按需动作：打开外文会话时�
 - 不需要翻译且未开启翻译 → 不渲染按钮；
 - 检测到需要翻译 → 显示「翻译为<目标语言>」，悬停提示带 `T`；
 - 已开启 → 按钮高亮，提示变为「显示原文」；
-- 翻译中 → 图标脉冲动画；
+- 翻译中 → 图标脉冲动画；每批译完立即显示该批译文，其余段落保持原文；
 - 失败 → 图标变红，正文顶部出现「翻译未完成，已保留原文」和「重试」；
 - 部分成功 → 成功的段落保留译文，失败段落显示原文；
 - 草稿箱的阅读器不提供翻译。
@@ -153,11 +153,15 @@ HTML 属性或样式。
 主题单独用 `translateTextCached()` 走 `format=text`：翻译成功后标题显示译文，
 `title` 属性保留原文，鼠标悬停仍可看到原主题；关闭翻译立即恢复。
 
-### 2.6 失败处理
+### 2.6 边翻边显示与失败处理
 
-段落按 40 段一批发送。某一批失败不会回滚已成功的批次：失败的段落保留原文，界面标记为
-「部分成功」并显示重试；全部失败时直接显示原文，仍可重试。服务端返回的段落数量与请求
-不一致时，客户端同样按失败处理，不会错位替换。
+段落按 40 段一批、按正文顺序发送。每批返回后立刻重建这一批的段落，并通过 `onProgress`
+把当前文档交给阅读器显示，所以后面的批次还在翻译时前面已经显示译文；还没轮到的段落
+保持原文。纯文本正文同理。
+
+某一批失败不会回滚已成功的批次：失败的段落保留原文，界面标记为「部分成功」并显示重试；
+全部失败时直接显示原文，仍可重试。服务端返回的段落数量与请求不一致时，客户端同样按失败
+处理，不会错位替换。失败的批次不触发 `onProgress`。
 
 ## 3. 提供方与回退
 
@@ -173,7 +177,7 @@ HTML 属性或样式。
 ### 3.2 回退
 
 - AI 请求失败（网络、超时、HTTP 错误、JSON 不合法、占位符不一致）→ 本次请求整体改用
-  Google，结果写入 Google 的缓存命名空间；
+  Google，结果写入 Google 的缓存命名空间；同请求里还在进行的其他批次会被取消；
 - AI 返回 401 / 403 / 404 → 认为配置失效，把 `verified` 置为 false，后续请求直接走
   Google，直到在设置里重新测试；
 - Google 也失败 → `/api/translate` 返回 502，客户端保留原文并提示重试。
@@ -212,9 +216,16 @@ BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 
 | 协议 | 端点 | 认证 | 请求体要点 |
 |---|---|---|---|
-| `openai-chat` | `Base URL` + `/v1/chat/completions` | `Authorization: Bearer` | `messages`、`temperature`、`max_tokens` |
-| `openai-responses` | `Base URL` + `/v1/responses` | `Authorization: Bearer` | `instructions`、`input`、`max_output_tokens` |
-| `anthropic` | `Base URL` + `/v1/messages` | `x-api-key` + `anthropic-version: 2023-06-01` | `system`、`messages` |
+| `openai-chat` | `Base URL` + `/v1/chat/completions` | `Authorization: Bearer` | `messages`、`temperature`、`max_tokens`、`thinking` |
+| `openai-responses` | `Base URL` + `/v1/responses` | `Authorization: Bearer` | `instructions`、`input`、`max_output_tokens`、`reasoning` |
+| `anthropic` | `Base URL` + `/v1/messages` | `x-api-key` + `anthropic-version: 2023-06-01` | `system`、`messages`、`thinking` |
+
+每次请求都会关闭模型的思考模式：`openai-chat` 和 `anthropic` 发送 `{"thinking": {"type": "disabled"}}`，
+`openai-responses` 发送 `{"reasoning": {"effort": "none"}}`。推理模型（例如 `deepseek-flash`）
+默认开启思考，会在译文之前先输出一段思维链，对翻译只是额外的等待和输出 token。端点不接受
+该参数时（HTTP 400 / 422）自动去掉重发，并记住这个端点后续不再发送；重新「测试并启用」
+后会重新探测。实测（2026-12-07，`deepseek-flash`，一批 8 段）：不带该字段时单批 4.5 秒，
+输出 1016 token 里有 840 是推理；关闭后单批 1.0–1.7 秒。
 
 Base URL 可以填版本根路径（`https://api.deepseek.com`、`https://api.openai.com/v1`），
 也可以填完整端点。`aiEndpoint()` 会自动补全路径，并拒绝「端点与协议不匹配」的组合。
@@ -249,9 +260,12 @@ Base URL 只允许 http/https、不能带用户名密码、查询参数或锚点
 
 ### 5.4 批处理与响应校验
 
-- 每批最多 8 段、4000 字符；`/api/translate` 最多接收 64 段，`translateWithAi()` 会循环
-  分批；
-- `max_tokens=4096`；OpenAI Chat 和 Anthropic 使用 `temperature=0.2`；单批 60 秒超时；
+- 每批最多 8 段、4000 字符；`/api/translate` 最多接收 64 段，`translateWithAi()` 会先分批；
+- 同一请求内的批次并行发送，全进程最多 4 个 AI 请求同时进行（一个会话里的多封正文共用
+  这个上限），结果按原顺序回填；
+- `max_tokens=4096`；OpenAI Chat 和 Anthropic 使用 `temperature=0.2`；单批 60 秒超时，
+  计时覆盖到响应体读取完成；
+- 任一批次失败会取消同请求其余批次，整个请求回退 Google；
 - 响应处理：去掉 BOM 和 JSON 代码围栏，截取第一个 `{` 到最后一个 `}`，解析
   `translations` 数组（也接受顶层数组）；
 - 校验：数组长度与输入一致；每段非空；不允许 `<script>` / `<style>`；提取原文和译文的
@@ -325,9 +339,9 @@ API Key   你的 DeepSeek API Key
 | 文件 | 覆盖 |
 |---|---|
 | `tests/translate-language.test.ts` | 主要脚本识别、是否需要翻译、简繁区分、主题/摘要判定、系统语言映射 |
-| `tests/translate-html.test.ts` | 链接/强调/图片位置、已是目标语言、双换行分段、失败保留原文、隐藏文本、裸网址、纯文本 |
+| `tests/translate-html.test.ts` | 链接/强调/图片位置、已是目标语言、双换行分段、失败保留原文、隐藏文本、裸网址、纯文本、每批完成后的进度 |
 | `tests/translate-google.test.ts` | 重复 `q` 的响应解析、嵌套行、批处理切分 |
-| `tests/translate-ai.test.ts` | Base URL 端点拼装、协议不匹配、围栏 JSON、占位符/危险标签校验、连接测试响应 |
+| `tests/translate-ai.test.ts` | Base URL 端点拼装、协议不匹配、围栏 JSON、占位符/危险标签校验、连接测试响应、思考模式开关与 400 回退、批次切分、并发上限、失败取消 |
 
 另外做过端到端验证：真实请求 Google 端点把英文邮件翻译成简体中文，链接和粗体保留；
 用 DeepSeek `deepseek-flash` 通过设置页测试并启用，正文和主题改走 AI；清除配置后回退
