@@ -32,18 +32,18 @@ const NOTIFY_LINE_PREFIX: &str = "@@BUNMAIL-NOTIFY ";
 /// Prefix of the lines that carry the Dock icon's unread count.
 const BADGE_LINE_PREFIX: &str = "@@BUNMAIL-BADGE ";
 
-/// "Ping" is the system sound macOS Mail uses for new mail. It ships with
-/// every macOS, so nothing has to be bundled or licensed.
-#[cfg(target_os = "macos")]
-const NOTIFICATION_SOUND: &str = "/System/Library/Sounds/Ping.aiff";
-
 /// Set once the shell has asked macOS for notification permission itself.
 static AUTHORIZATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
 extern "C" {
     fn bunmail_notifications_request_authorization();
-    fn bunmail_notifications_show(title: *const std::ffi::c_char, body: *const std::ffi::c_char);
+    fn bunmail_notifications_show(
+        title: *const std::ffi::c_char,
+        body: *const std::ffi::c_char,
+        sound: bool,
+    );
+    fn bunmail_notifications_play_sound();
     fn bunmail_notifications_authorization_status() -> std::ffi::c_int;
     fn bunmail_notifications_badge_enabled() -> std::ffi::c_int;
     fn bunmail_set_dock_badge(label: *const std::ffi::c_char);
@@ -89,8 +89,9 @@ fn request_notification_authorization() {
 #[cfg(not(target_os = "macos"))]
 fn request_notification_authorization() {}
 
+/// Shows a banner; `sound` asks for the system sound to be played with it.
 #[cfg(target_os = "macos")]
-fn show_notification(title: &str, body: &str) {
+fn show_notification(title: &str, body: &str, sound: bool) {
     if !notifications_supported() {
         return;
     }
@@ -99,11 +100,11 @@ fn show_notification(title: &str, body: &str) {
         return;
     };
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    unsafe { bunmail_notifications_show(title.as_ptr(), body.as_ptr()) };
+    unsafe { bunmail_notifications_show(title.as_ptr(), body.as_ptr(), sound) };
 }
 
 #[cfg(not(target_os = "macos"))]
-fn show_notification(_title: &str, _body: &str) {}
+fn show_notification(_title: &str, _body: &str, _sound: bool) {}
 
 #[cfg(target_os = "macos")]
 fn set_dock_badge(count: u64) {
@@ -310,26 +311,13 @@ fn megabytes_text(megabytes: usize) -> String {
     format!("{megabytes} MB")
 }
 
+/// Plays the system sound without a banner. A banner carries its own sound
+/// instead, so that macOS plays the two together.
 fn play_notification_sound() {
     #[cfg(target_os = "macos")]
     {
-        if !Path::new(NOTIFICATION_SOUND).is_file() {
-            return;
-        }
-        let Ok(mut player) = Command::new("/usr/bin/afplay")
-            .arg(NOTIFICATION_SOUND)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        // Reap the short-lived player so repeated notifications leave no
-        // zombie processes behind.
-        std::thread::spawn(move || {
-            let _ = player.wait();
-        });
+        // SAFETY: the shim only plays a system sound through NSSound.
+        unsafe { bunmail_notifications_play_sound() };
     }
 }
 
@@ -437,9 +425,10 @@ fn spawn_sidecar_reader(stdout: std::process::ChildStdout) {
                 if !AUTHORIZATION_REQUESTED.swap(true, Ordering::SeqCst) {
                     request_notification_authorization();
                 }
-                show_notification(title, body);
-            }
-            if request.sound {
+                // macOS plays the sound together with the banner.
+                show_notification(title, body, request.sound);
+            } else if request.sound {
+                // Sound without a banner has to be played by the shell itself.
                 play_notification_sound();
             }
         }

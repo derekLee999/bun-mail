@@ -7,18 +7,25 @@
 // for a bundled, signed app, so the Rust side never calls into this file when
 // it runs as a plain `tauri dev` binary.
 
+// "Ping" is the system sound macOS Mail uses for new mail. It ships with
+// every macOS, so nothing has to be bundled or licensed.
+static NSString *const BunMailSoundName = @"Ping";
+
 @interface BunMailNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 
 @implementation BunMailNotificationDelegate
 
 // Without this, macOS drops the banner while Bun Mail is the frontmost app.
+// The sound option is what lets a notification's own sound play in the
+// foreground; it does nothing for a banner that carries none.
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
     (void)center;
     (void)notification;
-    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+                      UNNotificationPresentationOptionSound);
 }
 
 @end
@@ -46,9 +53,10 @@ void bunmail_notifications_request_authorization(void) {
     }];
 }
 
-// One banner without a sound: the shell plays the sound itself so that the
-// banner and sound settings stay independent.
-void bunmail_notifications_show(const char *title, const char *body) {
+// One banner, with or without its sound. macOS plays a notification's sound
+// together with the banner, so the two cannot drift apart the way they do
+// when the sound comes from a separate player process.
+void bunmail_notifications_show(const char *title, const char *body, bool sound) {
     if (title == NULL || body == NULL) {
         return;
     }
@@ -56,12 +64,26 @@ void bunmail_notifications_show(const char *title, const char *body) {
         UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
         content.title = [NSString stringWithUTF8String:title];
         content.body = [NSString stringWithUTF8String:body];
+        if (sound) {
+            content.sound = [UNNotificationSound soundNamed:BunMailSoundName];
+        }
         UNNotificationRequest *request =
             [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString]
                                                   content:content
                                                   trigger:nil];
         [bunmail_center() addNotificationRequest:request withCompletionHandler:nil];
     }
+}
+
+// The sound on its own, for when the user wants sound but no banner: the
+// notification center only plays a sound as part of a notification it
+// delivers. Playing in-process skips the start-up delay of a helper process.
+// The play is started on the main queue, like the Dock badge below, so it
+// never depends on which thread read the sidecar's line.
+void bunmail_notifications_play_sound(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSSound soundNamed:BunMailSoundName] play];
+    });
 }
 
 // The Dock icon's unread count. An empty label clears the badge. The dock
