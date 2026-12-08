@@ -188,6 +188,12 @@
     "bmail.account_security_missing": "服务器设置缺少加密方式",
     "bmail.account_oauth_invalid": "Microsoft 登录信息格式无效",
     "bmail.account_oauth_incomplete": "Microsoft 登录信息不完整",
+    "bmail.export_translate_key_missing": "{{provider}}：钥匙串中没有 API Key，导入后需要重新填写",
+    "bmail.export_translate_failed": "AI 翻译设置读取失败，本次备份不包含 AI 翻译设置",
+    "bmail.import_translate_invalid": "备份里的 AI 翻译设置格式无效，已跳过",
+    "bmail.translate_provider_invalid": "备份里第 {{position}} 个 AI 翻译提供商配置无效，已跳过",
+    "bmail.import_translate_key_failed": "{{provider}} 的 API Key 无法写入钥匙串，它的配置已跳过",
+    "bmail.import_translate_failed": "备份里的 AI 翻译设置恢复失败",
 
     "keychain.password_missing": "钥匙串里找不到 {{email}} 的密码，请先在账号菜单里更新授权码",
     "keychain.password_write_failed": "无法把密码写入钥匙串：{{detail}}",

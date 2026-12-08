@@ -283,6 +283,16 @@ Anthropic 形状用 `Base URL`（去掉多余的 `/v1`）+ `/v1/models?limit=100
   `POST /api/translate/ai/disable`（`{provider}`）、`DELETE /api/translate/ai?provider=<id>`；
 - 测试会用 `Hello <b i=0>world</b>.` 翻译成简体中文，要求返回内容包含汉字且保留 `i=0`
   占位符，超时 45 秒；只有测试成功才写入 `verified: true` 和 Key。
+- 备份：`exportAiBackup()` 把每个已配置槽位的协议、Base URL、模型、思考模式、`verified`
+  和钥匙串里的 Key 交给 `.bmail` 加密备份（`src/accounts/transfer.ts`），没有配置任何供应商时
+  不写这一段；某个槽位钥匙串里没有 Key 时照常导出配置，并在导出结果里给出
+  `bmail.export_translate_key_missing` 提示。
+- 恢复：`importAiBackup()` 逐个校验备份里的供应商（id、协议、Base URL、模型长度、思考模式、
+  Key 长度），合格的写回同名槽位和钥匙串，本机独有的槽位保留；Key 写入失败时该槽位保持原样
+  并给出 `bmail.import_translate_key_failed`，读不懂的条目给出 `bmail.translate_provider_invalid`。
+  只有钥匙串里确实有 Key 的槽位才保留 `verified`，备份里的当前使用项也只在它恢复成功且
+  `verified` 时才接管，否则沿用本机原来的当前使用项；导入结果里的 `translate` 字段列出恢复的
+  供应商、当前使用项和上述提示，备份里没有这一段时该字段不出现。
 
 ### 5.4 提示词
 

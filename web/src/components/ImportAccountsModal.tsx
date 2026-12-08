@@ -241,6 +241,22 @@ export default function ImportAccountsModal({
               </p>
             ) : null}
 
+            {result.translate && result.translate.restored.length ? (
+              <p className="transfer-translate">
+                {t("accounts.import.translateRestored", {
+                  providers: new Intl.ListFormat(locale, {
+                    style: "long",
+                    type: "conjunction",
+                  }).format(result.translate.restored.map((id) => t(`translate.providers.${id}`))),
+                })}
+                {result.translate.active
+                  ? ` ${t("accounts.import.translateActive", {
+                      provider: t(`translate.providers.${result.translate.active}`),
+                    })}`
+                  : ""}
+              </p>
+            ) : null}
+
             {result.results.length ? (
               <div className="transfer-results">
                 {result.results.map((item, index) => (
@@ -267,6 +283,17 @@ export default function ImportAccountsModal({
                   <AlertIcon size={15} />
                   <span>{t("accounts.import.failedNote")}</span>
                 </div>
+              </div>
+            ) : null}
+
+            {result.translate?.warnings.length ? (
+              <div className="transfer-warnings">
+                {result.translate.warnings.map((warning, index) => (
+                  <div className="transfer-warning" key={`${warning.code}-${index}`}>
+                    <AlertIcon size={15} />
+                    <span>{noticeText(warning)}</span>
+                  </div>
+                ))}
               </div>
             ) : null}
 

@@ -30,7 +30,7 @@ FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管
 - **文件夹**：按收件箱 / 已发送 / 草稿 / 归档 / 垃圾邮件等角色排序，显示未读数；中文界面下英文特殊文件夹名（例如 QQ 的 Sent Messages / Junk / Deleted Messages）按角色显示为中文，英文界面下显示服务器上的原名
 - **账号状态**：连接/同步时头像外圈转圈、账号名变灰；连接失败或授权过期时角标变色，可重新填写授权码
 - **账号菜单**：单击账号名选中并展开文件夹，双击已展开的账号折叠；右键菜单提供刷新、复制地址、修改名称、更换头像、移除账号；「修改名称」可分别设置显示名称和发件人名称，折叠状态会记住
-- **账号备份**：菜单「Bun Mail」→「加密导出账号」生成 `.bmail` 文件；密码用 scrypt 派生密钥、AES-256-GCM 加密，账号密码 / Microsoft 登录令牌 / 显示名称 / 头像 / 自定义服务器都只在密文里。「导入账号」逐个验证连接后添加，已存在的邮箱自动跳过，密码错误、授权失效或网络问题会列在导入结果里
+- **账号备份**：菜单「Bun Mail」→「加密导出账号」生成 `.bmail` 文件；密码用 scrypt 派生密钥、AES-256-GCM 加密，账号密码 / Microsoft 登录令牌 / 显示名称 / 头像 / 自定义服务器，以及已配置的 AI 翻译供应商和它们的 API Key 都只在密文里。「导入账号」逐个验证连接后添加，已存在的邮箱自动跳过，密码错误、授权失效或网络问题会列在导入结果里；备份里的 AI 翻译供应商配置和 Key 会一并恢复，同名供应商以备份为准，本机独有的供应商保留
 
   ![菜单：检查更新下方两条分割线之间是「加密导出账号」和「导入账号」，重新启动单独放在下面](docs/app-menu-transfer.png)
 - **163 红旗邮件**：在「收件箱」下额外提供 `\Flagged` 筛选；红旗邮件的发件人和预览在列表中显示红色，
@@ -104,7 +104,7 @@ FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管
 | HTML 清洗 | DOMPurify |
 | 翻译 | Google `translate_a/t`（本地 Bun 代理 + SQLite 缓存）；可选 OpenAI / Anthropic |
 | 多语言 | `i18next` + `react-i18next`，web 与 sidecar 共用 `shared/i18n` 字典 |
-| 通知 | macOS `UNUserNotificationCenter`（`src-tauri/src/notifications.m` 这个 Objective-C 小桥）+ `afplay` 播放系统提示音 `Ping` |
+| 通知 | macOS `UNUserNotificationCenter`（`src-tauri/src/notifications.m` 这个 Objective-C 小桥），横幅自带系统提示音 `Ping` |
 | 凭据 | macOS Keychain（`security` CLI） |
 
 ## 项目结构
@@ -284,7 +284,7 @@ Gmail 走 `smtp.gmail.com:465`，Outlook / iCloud 走 587 端口的 STARTTLS，Q
   预设会自动填好模型 ID 和 Base URL，只需输入 API Key 再点「测试并启用」。测试通过后该
   供应商成为当前使用项并优先用于翻译；未启用、调用失败或返回格式不合法时自动回退 Google。
   支持 OpenAI 兼容 `/v1/chat/completions`、OpenAI Responses `/v1/responses`、Anthropic
-  Messages `/v1/messages`。API Key 存在 macOS 钥匙串，不返回给界面、不写入邮件数据库
+  Messages `/v1/messages`。API Key 存在 macOS 钥匙串，不返回给界面、不写入邮件数据库，只随加密的 `.bmail` 备份导出和恢复
 - 模型 ID：手填，或点「读取模型」让端点列出模型后从下拉里选（读不到时仍可手填，下拉里选
   「手动输入」切回输入框）；改协议、Base URL 或 Key 后列表作废
 - 「测试并启用」：当前使用中的供应商在没有任何改动时不可点；改了任何一项，或该供应商还没
@@ -319,7 +319,7 @@ BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 - 附件：`~/Library/Application Support/BunMail/attachments/<accountId>/<messageId>/`
 - 更新包：`~/Library/Application Support/BunMail/updates/`
 - 账号凭据：macOS 钥匙串，service = `com.bunmail.desktop`，account = 邮箱地址
-- 账号备份：只写入用户在保存面板里选择的 `.bmail` 路径；加密密码不保存。文件包含登录凭据，请和邮箱密码一样妥善保管
+- 账号备份：只写入用户在保存面板里选择的 `.bmail` 路径；加密密码不保存。文件包含登录凭据和 AI 翻译的 API Key，请和邮箱密码一样妥善保管
 - AI Key：同一 service，每个供应商一个 account：`translate:ai:deepseek`、`translate:ai:minimax`、
   `translate:ai:custom`；删除：`security delete-generic-password -s com.bunmail.desktop -a translate:ai:deepseek`。
   升级前只有一个 `translate:ai`，首次读取设置时自动迁到它对应的供应商槽位
@@ -349,7 +349,7 @@ security delete-generic-password -s com.bunmail.desktop -a you@gmail.com
 8. 正文：打开邮件时拉取完整 MIME，解析 HTML/文本/附件，写入 `message_body` 与 `attachment`；
 9. 线程：`References` / `In-Reply-To` + `message_ref` 映射聚合；
 10. 搜索：正文或预览写入后更新 FTS5 索引。
-11. **新邮件通知**：INBOX 同步存进新邮件时（该文件夹的首次同步只是回填，不算新邮件），Bun sidecar 按通知设置在 stdout 写一行 `@@BUNMAIL-NOTIFY {json}`，Tauri 外壳读到后用 `UNUserNotificationCenter` 弹横幅（「消息通知」开关）并用 `afplay` 播放系统提示音 `Ping`（「声音提示」开关和声音时段）；窗口隐藏或 WebView 被回收时同样有效。
+11. **新邮件通知**：INBOX 同步存进新邮件时（该文件夹的首次同步只是回填，不算新邮件），Bun sidecar 按通知设置在 stdout 写一行 `@@BUNMAIL-NOTIFY {json}`，Tauri 外壳读到后用 `UNUserNotificationCenter` 弹横幅（「消息通知」开关），需要声音时把系统提示音 `Ping` 作为通知自带的声音交给 macOS 和横幅一起播放（「声音提示」开关和声音时段）；只开声音不开横幅时由外壳进程自己播放；窗口隐藏或 WebView 被回收时同样有效。
     **程序坞角标**：「未读数量角标」打开时，sidecar 在统一收件箱未读数变化后（任何同步或标志位事件都会触发，300 ms 合并）向 stdout 写一行 `@@BUNMAIL-BADGE {"count":n}`，外壳把它设成 Dock 图标的角标（`NSApp.dockTile.badgeLabel`）；关闭时写 `count: 0` 清空。角标只在通知权限获准时由系统绘制。
 12. **正文预取**：只拉正文文本部分（`BODY.PEEK[part]`，自行解码 base64 / quoted-printable 和字符集），写入 `message_body` 并按结构登记附件占位行（没有文件）。触发点：账号连接完成后的最新 30 封、新到的邮件、前端对当前列表页前 30 个会话的 `/api/prefetch`。每封邮件在同一个队列里占一轮，有用户操作在等时不再排下一封；草稿不预取（重开草稿需要完整邮件头和附件）。结构是头同步时一并存下的；更早同步进来的邮件没有结构，预取它之前先单独取一次 `BODYSTRUCTURE`。
 13. **附件按需下载**：`GET /api/attachments/:id` 发现本地没有文件时，只拉该附件对应的 MIME part，落盘后返回。阅读器把正文里的 `cid:` 图片指向 `GET /api/attachments/:id?inline=1`，所以内联图也是点开时才下载。
@@ -461,7 +461,7 @@ bun test
 
 ### 自动化测试
 
-- `bun test`：405 个测试通过（49 个文件、1568 个断言），覆盖线程聚合、FTS 搜索、未读筛选与统一收件箱未读计数、MIME 解析/生成、MIME 结构解析与传输解码、正文预取与附件按需下载、SMTP 会话与认证错误、XOAUTH2 编码、邮箱 UIDNEXT 缺失、首次同步取最新邮件窗口、同步游标与新邮件计数、同步后广播新邮件事件、列表预览提取、图片偏好、文件夹显示名/角色、账号单击展开与双击折叠、显示名称/发件人名称回退、provider 预设与自定义服务器校验、`.bmail` 加密往返/篡改检测/账号校验、Microsoft id_token 解析、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验、开机自启 LaunchAgent 的写入/校验/删除、正文除签名外的内容判定、声音时段校验与归属、通知设置存取、新邮件通知内容、程序坞角标请求行、Reply-To 解析与按需补读、`\Answered`、地址头里的编码字解码、标志位对账（CONDSTORE 增量、分批取标志位、删除与补漏、UIDVALIDITY 变化）、移动 / 归档 / 垃圾 / 恢复 / 清空垃圾箱、批量操作逐项结果、回复全部收件人规则、转发引用与附件取舍、`cid:` 图片映射、列表多选区间、批量栏与右键菜单动作、错误码与通知结构、界面语言下的文件夹名与日期分组
+- `bun test`：438 个测试通过（49 个文件、1691 个断言），覆盖线程聚合、FTS 搜索、未读筛选与统一收件箱未读计数、MIME 解析/生成、MIME 结构解析与传输解码、正文预取与附件按需下载、SMTP 会话与认证错误、XOAUTH2 编码、邮箱 UIDNEXT 缺失、首次同步取最新邮件窗口、同步游标与新邮件计数、同步后广播新邮件事件、列表预览提取、图片偏好、文件夹显示名/角色、账号单击展开与双击折叠、显示名称/发件人名称回退、provider 预设与自定义服务器校验、`.bmail` 加密往返/篡改检测/账号校验/AI 翻译段往返、AI 翻译配置备份导出与恢复、Microsoft id_token 解析、IDLE 参数、草稿 APPEND/替换/对账、红旗映射、LRU 缓存，以及语言判定、占位符重建、Google 响应解析与批处理、AI 端点与响应解析、更新 feed 与校验、开机自启 LaunchAgent 的写入/校验/删除、正文除签名外的内容判定、声音时段校验与归属、通知设置存取、新邮件通知内容、程序坞角标请求行、Reply-To 解析与按需补读、`\Answered`、地址头里的编码字解码、标志位对账（CONDSTORE 增量、分批取标志位、删除与补漏、UIDVALIDITY 变化）、移动 / 归档 / 垃圾 / 恢复 / 清空垃圾箱、批量操作逐项结果、回复全部收件人规则、转发引用与附件取舍、`cid:` 图片映射、列表多选区间、批量栏与右键菜单动作、错误码与通知结构、界面语言下的文件夹名与日期分组
 - `bunx tsc`（服务端 + 前端）：通过
 - `bun run check:i18n`：各语言字典键一致，web/src 里用到的每个键在每种语言里都存在
 - `bun run build`：前端 + 约 86 MB 的 Bun sidecar
@@ -484,7 +484,7 @@ bun test
   plist 与 launchd 任务都被移除，App 继续运行、默认保持关闭
 - 通知设置：开发服务器 + 演示数据实测「消息通知」「声音提示」开关、声音时段
   （20:00 → 03:00 保存为跨天；清空一个时间时出现红色提示，服务器保持原时段）和「发送测试通知」。
-  已安装的 App 用独立数据目录实测：sidecar 写出通知请求行，外壳用 `afplay` 播放 `Ping`，
+  已安装的 App 用独立数据目录实测：sidecar 写出通知请求行，外壳弹横幅并让 macOS 随横幅播放 `Ping`，
   系统通知中心记录到通知的标题和正文
 - 通用设置分组与程序坞角标：开发模式实测「基础 / 通知」两组、「未读数量角标」开关
   （打开后 sidecar 写出 `@@BUNMAIL-BADGE {"count":1}`）和筛选按钮「全部 ↔ 未读」两态；
@@ -558,8 +558,11 @@ bun run scripts/preview-smoke.ts
 
 - 系统通知需要用户授权：消息通知默认开启，所以首次启动（或第一次弹通知）时 macOS 会询问；
   拒绝后要去「系统设置 › 通知」里允许 Bun Mail，设置页「测试」一行会给出提示。
-- 提示音是系统自带的 `Ping`（`/System/Library/Sounds/Ping.aiff`），不随应用打包。横幅本身静音，
-  声音由 `afplay` 单独播放，所以「消息通知」和「声音提示」两个开关互不影响。
+- 提示音是系统自带的 `Ping`（`/System/Library/Sounds/Ping.aiff`），不随应用打包。有横幅时，
+  声音作为通知自带的声音由 macOS 和横幅一起播放，两者不会一前一后；只开「声音提示」而关掉
+  「消息通知」时，由应用进程自己播放。所以这两个开关互不影响。
+- 横幅的声音由系统播放：在「系统设置 › 通知 › Bun Mail」里关掉「播放通知声音」后，横幅不再出声
+  （只开「声音提示」、不开横幅时不受影响）。
 - 只有 INBOX 的新邮件会通知；没有通知分组，点击横幅只会激活应用。
 
 **写信与草稿**
@@ -591,7 +594,7 @@ bun run scripts/preview-smoke.ts
 - `tauri.conf.json` 中仍是 `csp: null`，尚未启用 CSP；正式包已签名并公证。
 - 凭据通过 `security -i` 的标准输入写入（`-X` 十六进制），不放在命令行参数里，`ps` 看不到；
   超过单行长度上限的密钥（例如 Microsoft 登录令牌）拆成 `<账号>#<n>` 分片存储，写入后会读回校验。
-- 账号迁移的 `.bmail` 备份是唯一会把账号凭据写入普通文件的流程；文件已用用户密码加密，仍应按敏感文件保管。
+- 账号迁移的 `.bmail` 备份是唯一会把账号凭据和 AI 翻译 API Key 写入普通文件的流程；文件已用用户密码加密，仍应按敏感文件保管。
 
 **翻译**
 

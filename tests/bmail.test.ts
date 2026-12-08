@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { BmailAccount } from "../shared/bmail.ts";
+import type { BmailAccount, BmailTranslate } from "../shared/bmail.ts";
 import {
   BmailError,
   bmailFileName,
@@ -54,6 +54,29 @@ const outlook: BmailAccount = {
   },
 };
 
+const translate: BmailTranslate = {
+  active: "deepseek",
+  providers: [
+    {
+      id: "deepseek",
+      protocol: "openai-chat",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-flash",
+      thinking: "off",
+      verified: true,
+      apiKey: "sk-deepseek",
+    },
+    {
+      id: "custom",
+      protocol: "anthropic",
+      baseUrl: "https://proxy.example.com",
+      model: "claude-sonnet",
+      thinking: "low",
+      verified: false,
+    },
+  ],
+};
+
 /** The `BmailError` a call throws; rethrows anything else. */
 function bmailError(run: () => unknown): BmailError {
   try {
@@ -99,6 +122,24 @@ describe("bmail backup format", () => {
       accessToken: "access-token",
       refreshToken: "refresh-token",
     });
+  });
+
+  test("carries the AI translation settings and keys inside the encrypted payload", () => {
+    const content = encryptBmail([gmail], password, new Date(), translate);
+    expect(content).not.toContain("sk-deepseek");
+    expect(content).not.toContain("api.deepseek.com");
+    expect(content).not.toContain("deepseek-flash");
+
+    const decrypted = decryptBmail(content, password);
+    expect(decrypted.accounts).toHaveLength(1);
+    expect(decrypted.translate).toEqual(translate);
+  });
+
+  test("leaves the section out of a backup without AI translation", () => {
+    expect(decryptBmail(encryptBmail([gmail], password), password).translate).toBeUndefined();
+    expect(
+      decryptBmail(encryptBmail([gmail], password, new Date(), null), password).translate,
+    ).toBeUndefined();
   });
 
   test("rejects a wrong password", () => {

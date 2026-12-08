@@ -1,4 +1,5 @@
-import type { ErrorParams } from "../../shared/errors.ts";
+import type { ErrorParams, Notice } from "../../shared/errors.ts";
+import type { BmailAiProvider, BmailTranslate } from "../../shared/bmail.ts";
 import {
   deletePassword,
   getPassword,
@@ -6,6 +7,7 @@ import {
 } from "../auth/keychain.ts";
 import { kvDelete, kvGet, kvSet } from "../db/repo.ts";
 import { AppError } from "../errors.ts";
+import { errorMessage, log } from "../util.ts";
 import {
   AI_PROVIDERS,
   isAiProtocol,
@@ -38,6 +40,8 @@ const MAX_LIST_MODELS = 500;
 const MAX_BATCH_SEGMENTS = 8;
 const MAX_BATCH_CHARS = 4_000;
 const MAX_TOKENS = 4_096;
+const MAX_MODEL_CHARS = 200;
+const MAX_API_KEY_CHARS = 1_000;
 // Batches run side by side so a long email does not wait for every earlier
 // batch in turn. The limit is process-wide: one thread translates several
 // messages at once, and they all share the provider's rate limit.
@@ -341,12 +345,12 @@ function validateInput(input: AiConfigInput): {
   const baseUrl = normalizeBaseUrl(input.baseUrl);
   const model = input.model.trim();
   if (!model) throw new AiConfigError("ai.model_required");
-  if (model.length > 200) throw new AiConfigError("ai.model_too_long");
+  if (model.length > MAX_MODEL_CHARS) throw new AiConfigError("ai.model_too_long");
   if (!isAiThinking(input.thinking)) {
     throw new AiConfigError("ai.thinking_invalid");
   }
   const apiKey = (input.apiKey ?? "").trim();
-  if (apiKey.length > 1000) throw new AiConfigError("ai.api_key_too_long");
+  if (apiKey.length > MAX_API_KEY_CHARS) throw new AiConfigError("ai.api_key_too_long");
   return {
     provider: input.provider,
     protocol: input.protocol,
@@ -865,7 +869,7 @@ export async function listAiModels(input: AiModelListInput): Promise<string[]> {
   }
   const baseUrl = normalizeBaseUrl(input.baseUrl);
   const typed = (input.apiKey ?? "").trim();
-  if (typed.length > 1000) throw new AiConfigError("ai.api_key_too_long");
+  if (typed.length > MAX_API_KEY_CHARS) throw new AiConfigError("ai.api_key_too_long");
   const apiKey = typed || (await readKey(keychainAccount(input.provider)));
   if (!apiKey) throw new AiConfigError("ai.api_key_required");
 
@@ -991,6 +995,177 @@ export async function markAiUnverified(): Promise<void> {
   store.active = null;
   writeStore(store);
   invalidateVerifiedCache();
+}
+
+// ------------------------------------------------------------ backup / restore
+
+/** What an encrypted account backup needs for the AI translation settings. */
+export interface AiBackup {
+  /** Null when nothing is configured, so the backup leaves the section out. */
+  translate: BmailTranslate | null;
+  warnings: Notice[];
+}
+
+/**
+ * Every configured provider with its key, for an encrypted account backup. A
+ * provider whose key is missing from the Keychain is still exported, with a
+ * warning: its configuration is worth keeping and the key can be typed in
+ * again after importing.
+ */
+export async function exportAiBackup(): Promise<AiBackup> {
+  await migrateLegacy();
+  const store = readStore();
+  const warnings: Notice[] = [];
+  const providers: BmailAiProvider[] = [];
+
+  for (const preset of AI_PROVIDERS) {
+    const stored = store.providers[preset.id];
+    if (!stored) continue;
+    const apiKey = await readKey(keychainAccount(preset.id));
+    if (!apiKey) {
+      warnings.push({
+        code: "bmail.export_translate_key_missing",
+        params: { provider: `@translate.providers.${preset.id}` },
+      });
+    }
+    providers.push({
+      id: preset.id,
+      protocol: stored.protocol,
+      baseUrl: stored.baseUrl,
+      model: stored.model,
+      thinking: stored.thinking,
+      verified: stored.verified,
+      ...(apiKey ? { apiKey } : {}),
+    });
+  }
+
+  if (!providers.length) return { translate: null, warnings };
+  return { translate: { active: store.active, providers }, warnings };
+}
+
+/** One provider read from a backup; anything unreadable is dropped. */
+function parseBackupProvider(
+  value: unknown,
+): { id: AiProviderId; provider: StoredAiProvider; apiKey: string | null } | null {
+  if (!isRecord(value)) return null;
+  const item = value as Partial<BmailAiProvider>;
+  if (
+    !isAiProviderId(item.id) ||
+    !isAiProtocol(item.protocol) ||
+    typeof item.baseUrl !== "string" ||
+    typeof item.model !== "string" ||
+    typeof item.verified !== "boolean" ||
+    !isAiThinking(item.thinking)
+  ) {
+    return null;
+  }
+  const model = item.model.trim();
+  if (!model || model.length > MAX_MODEL_CHARS) return null;
+
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeBaseUrl(item.baseUrl);
+  } catch {
+    return null;
+  }
+
+  const apiKey = typeof item.apiKey === "string" ? item.apiKey.trim() : "";
+  if (apiKey.length > MAX_API_KEY_CHARS) return null;
+
+  return {
+    id: item.id,
+    provider: {
+      protocol: item.protocol,
+      baseUrl,
+      model,
+      thinking: item.thinking,
+      verified: item.verified,
+    },
+    apiKey: apiKey || null,
+  };
+}
+
+/** What restoring a backup's AI translation settings did. */
+export interface AiRestoreResult {
+  /** Providers whose configuration and key were written. */
+  restored: AiProviderId[];
+  /** The provider translation uses afterwards; null while none is on. */
+  active: AiProviderId | null;
+  warnings: Notice[];
+}
+
+/**
+ * Write the AI translation settings of an encrypted backup back. Every
+ * provider the backup lists replaces the slot of the same id, and providers
+ * only this Mac has are left alone. A slot is marked verified only while its
+ * key is in the Keychain afterwards, so a restored provider works as it did
+ * on the source Mac without another test, and one whose key did not come
+ * across never looks switched on.
+ */
+export async function importAiBackup(input: unknown): Promise<AiRestoreResult> {
+  const restored: AiProviderId[] = [];
+  const warnings: Notice[] = [];
+  await migrateLegacy();
+
+  if (!isRecord(input) || !Array.isArray(input.providers)) {
+    return { restored, active: null, warnings: [{ code: "bmail.import_translate_invalid" }] };
+  }
+  const { providers, active } = input as { providers: unknown[]; active?: unknown };
+
+  const store = readStore();
+  let changed = false;
+
+  for (const [index, raw] of providers.entries()) {
+    const parsed = parseBackupProvider(raw);
+    if (!parsed) {
+      warnings.push({
+        code: "bmail.translate_provider_invalid",
+        params: { position: index + 1 },
+      });
+      continue;
+    }
+
+    const account = keychainAccount(parsed.id);
+    try {
+      if (parsed.apiKey) await storage.saveKey(account, parsed.apiKey);
+      // A backup made without the key keeps whatever key this Mac has.
+      const hasKey = Boolean(parsed.apiKey) || Boolean(await readKey(account));
+      store.providers[parsed.id] = {
+        ...parsed.provider,
+        verified: parsed.provider.verified && hasKey,
+      };
+      if (!restored.includes(parsed.id)) restored.push(parsed.id);
+      changed = true;
+    } catch (error) {
+      // The Keychain refused the key, so the slot keeps what it had rather
+      // than holding a configuration that looks verified without one.
+      log("translate", `import ${parsed.id} key failed: ${errorMessage(error)}`);
+      warnings.push({
+        code: "bmail.import_translate_key_failed",
+        params: { provider: `@translate.providers.${parsed.id}` },
+      });
+    }
+  }
+
+  // The backup's provider becomes the one in use only when it came across
+  // switched on; otherwise this Mac keeps using what it was using.
+  if (
+    isAiProviderId(active) &&
+    restored.includes(active) &&
+    store.providers[active]?.verified
+  ) {
+    store.active = active;
+  }
+
+  if (changed) {
+    writeStore(store);
+    invalidateVerifiedCache();
+  }
+  return { restored, active: (await getAiStatus()).active, warnings };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 let activeAiCalls = 0;

@@ -188,6 +188,12 @@
     "bmail.account_security_missing": "The server settings have no security mode.",
     "bmail.account_oauth_invalid": "The Microsoft sign-in data is malformed.",
     "bmail.account_oauth_incomplete": "The Microsoft sign-in data is incomplete.",
+    "bmail.export_translate_key_missing": "{{provider}}: there is no API key in the keychain, so you will need to enter it again after importing.",
+    "bmail.export_translate_failed": "The AI translation settings could not be read, so this backup does not include them.",
+    "bmail.import_translate_invalid": "The AI translation settings in the backup are malformed and were skipped.",
+    "bmail.translate_provider_invalid": "AI translation provider {{position}} in the backup is malformed and was skipped.",
+    "bmail.import_translate_key_failed": "The API key for {{provider}} could not be written to the keychain, so its settings were skipped.",
+    "bmail.import_translate_failed": "The AI translation settings in the backup could not be restored.",
 
     "keychain.password_missing": "No password for {{email}} was found in the keychain. Update the authorization code from the account menu first.",
     "keychain.password_write_failed": "Could not write the password to the keychain: {{detail}}",

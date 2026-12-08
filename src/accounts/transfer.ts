@@ -8,6 +8,7 @@ import type {
   AccountExportResult,
   AccountImportItem,
   AccountImportResult,
+  AccountImportTranslateResult,
   BmailAccount,
 } from "../../shared/bmail.ts";
 import type { ProviderId } from "../../shared/types.ts";
@@ -29,6 +30,7 @@ import {
 } from "../db/repo.ts";
 import { toNotice } from "../errors.ts";
 import { testImapConnection, type AccountManager } from "../imap/manager.ts";
+import { exportAiBackup, importAiBackup } from "../translate/ai.ts";
 import { avatarColor, errorMessage, log } from "../util.ts";
 import {
   BmailError,
@@ -39,10 +41,11 @@ import {
 } from "./bmail.ts";
 
 /**
- * Gather every account row plus its keychain credentials into one encrypted
- * `.bmail` document. Missing keychain entries do not abort the export: the
- * account metadata is still included and the response lists what will need a
- * fresh sign-in after import.
+ * Gather every account row plus its keychain credentials, and the AI
+ * translation providers with their keys, into one encrypted `.bmail`
+ * document. Missing keychain entries do not abort the export: the account
+ * metadata is still included and the response lists what will need a fresh
+ * sign-in after import.
  */
 export async function exportAccountBackup(
   rows: AccountRow[],
@@ -94,8 +97,17 @@ export async function exportAccountBackup(
     }
   }
 
+  // The AI translation settings are a bonus beside the accounts: a failure
+  // reading them costs a warning, never the account backup itself.
+  const ai = await exportAiBackup().catch((error: unknown) => {
+    log("accounts", `export translate failed: ${errorMessage(error)}`);
+    warnings.push({ code: "bmail.export_translate_failed" });
+    return null;
+  });
+  if (ai) warnings.push(...ai.warnings);
+
   const now = new Date();
-  const content = encryptBmail(accounts, password, now);
+  const content = encryptBmail(accounts, password, now, ai?.translate);
   return {
     fileName: bmailFileName(now),
     content,
@@ -246,11 +258,35 @@ export async function importAccountBackup(
     }
   }
 
+  // A backup made before the AI translation section existed has none.
+  const translate =
+    payload.translate === undefined ? undefined : await restoreTranslate(payload.translate);
+
   return {
     added,
     skipped,
     failed,
     results,
     exportedAt: payload.createdAt,
+    ...(translate ? { translate } : {}),
   };
+}
+
+/**
+ * Write the backup's AI translation settings back. They are independent of
+ * the accounts: a backup whose accounts all fail to connect still restores
+ * the translation providers, because the password did open the file.
+ */
+async function restoreTranslate(raw: unknown): Promise<AccountImportTranslateResult> {
+  try {
+    const result = await importAiBackup(raw);
+    return { restored: result.restored, active: result.active, warnings: result.warnings };
+  } catch (error) {
+    log("accounts", `import translate failed: ${errorMessage(error)}`);
+    return {
+      restored: [],
+      active: null,
+      warnings: [{ code: "bmail.import_translate_failed" }],
+    };
+  }
 }

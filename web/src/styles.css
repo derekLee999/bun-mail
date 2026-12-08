@@ -5142,6 +5142,13 @@ html[data-theme="dark"] .rename-mark {
   font-size: 10.5px;
 }
 
+.transfer-translate {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .transfer-results {
   display: flex;
   max-height: 280px;

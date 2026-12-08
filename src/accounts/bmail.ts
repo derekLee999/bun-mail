@@ -1,9 +1,10 @@
 // Encrypted ".bmail" account backup format.
 //
 // The outer JSON envelope only carries public KDF/cipher parameters. The
-// payload (account metadata plus credentials) is encrypted with AES-256-GCM
-// and an scrypt-derived key, so neither the file nor its header reveals
-// account addresses or keychain contents.
+// payload (account metadata plus credentials, and the AI translation
+// settings with their API keys) is encrypted with AES-256-GCM and an
+// scrypt-derived key, so neither the file nor its header reveals account
+// addresses or keychain contents.
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import type { ErrorParams } from "../../shared/errors.ts";
@@ -19,6 +20,7 @@ import {
   type BmailAccount,
   type BmailOAuthTokens,
   type BmailPayload,
+  type BmailTranslate,
 } from "../../shared/bmail.ts";
 import {
   PROVIDER_ORDER,
@@ -87,6 +89,12 @@ export interface DecryptedBmailPayload {
   createdAt: string | null;
   /** Raw account objects; import normalizes each one separately. */
   accounts: unknown[];
+  /**
+   * The raw AI translation section, or undefined for a backup without one.
+   * Import validates it, so a section this version cannot read never
+   * discards the accounts.
+   */
+  translate?: unknown;
 }
 
 /** A friendly default file name for the macOS save panel. */
@@ -97,11 +105,15 @@ export function bmailFileName(now = new Date()): string {
   return t("server.backup.fileName", { date, time });
 }
 
-/** Encrypt one account list into the `.bmail` JSON document. */
+/**
+ * Encrypt one account list, and optionally the AI translation settings, into
+ * the `.bmail` JSON document.
+ */
 export function encryptBmail(
   accounts: BmailAccount[],
   password: string,
   now = new Date(),
+  translate?: BmailTranslate | null,
 ): string {
   assertBackupPassword(password);
   if (accounts.length > BMAIL_MAX_ACCOUNTS) {
@@ -120,6 +132,7 @@ export function encryptBmail(
     version: BMAIL_VERSION,
     createdAt: now.toISOString(),
     accounts: normalized,
+    ...(translate ? { translate } : {}),
   };
 
   const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
@@ -235,6 +248,7 @@ export function decryptBmail(content: string, password: string): DecryptedBmailP
         ? payload.createdAt
         : envelope.createdAt,
     accounts: payload.accounts,
+    ...(payload.translate === undefined ? {} : { translate: payload.translate }),
   };
 }
 

@@ -2,11 +2,12 @@
 //
 // The file is a JSON envelope whose payload is encrypted with AES-256-GCM;
 // the key is derived from a user-entered password with scrypt. Account
-// credentials (IMAP passwords or Microsoft OAuth tokens) travel inside the
-// encrypted payload, so the envelope itself must never carry readable
-// account data.
+// credentials (IMAP passwords or Microsoft OAuth tokens) and the AI
+// translation API keys travel inside the encrypted payload, so the envelope
+// itself must never carry readable account data.
 
 import type { Notice } from "./errors.ts";
+import type { AiProtocol, AiProviderId, AiThinking } from "./translate.ts";
 import type { ProviderId, ServerSettings } from "./types.ts";
 
 export const BMAIL_FORMAT = "bmail";
@@ -48,11 +49,36 @@ export interface BmailAccount {
   oauth?: BmailOAuthTokens;
 }
 
+/** One AI translation provider inside the encrypted payload. */
+export interface BmailAiProvider {
+  id: AiProviderId;
+  protocol: AiProtocol;
+  baseUrl: string;
+  model: string;
+  thinking: AiThinking;
+  /** True while this provider was tested and switched on. */
+  verified: boolean;
+  /** Keychain key for this provider; absent when the source had none. */
+  apiKey?: string;
+}
+
+/**
+ * The AI translation settings a backup carries. Only present when at least
+ * one provider is configured, so backups made without AI translation (and
+ * backups made before this section existed) stay unchanged.
+ */
+export interface BmailTranslate {
+  /** The provider translation used; null while AI translation was off. */
+  active: AiProviderId | null;
+  providers: BmailAiProvider[];
+}
+
 export interface BmailPayload {
   format: typeof BMAIL_PAYLOAD_FORMAT;
   version: number;
   createdAt: string;
   accounts: BmailAccount[];
+  translate?: BmailTranslate;
 }
 
 /** API response for POST /api/accounts/export. */
@@ -68,6 +94,16 @@ export interface AccountExportResult {
 }
 
 export type AccountImportStatus = "added" | "skipped" | "failed";
+
+/** What an import did with the backup's AI translation settings. */
+export interface AccountImportTranslateResult {
+  /** Providers whose configuration and key were written. */
+  restored: AiProviderId[];
+  /** The provider translation uses after the import; null when none is on. */
+  active: AiProviderId | null;
+  /** Providers the backup listed that could not be restored. */
+  warnings: Notice[];
+}
 
 export interface AccountImportItem {
   email: string;
@@ -87,4 +123,6 @@ export interface AccountImportResult {
   results: AccountImportItem[];
   /** Creation time recorded in the encrypted payload, when present. */
   exportedAt: string | null;
+  /** Absent when the backup carried no AI translation settings. */
+  translate?: AccountImportTranslateResult;
 }

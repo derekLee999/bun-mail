@@ -44,7 +44,7 @@ Bun Mail 是 macOS 上的本地优先多账号 IMAP 邮件客户端（GPL-3.0-or
 注意事项：
 
 - `bun run dev` 和 `bun run tauri dev` 都占用 `127.0.0.1:43117`，不要同时启动。
-- 提交前至少跑通：`bun test`（当前 405 个用例 / 49 个文件）、`bunx tsc`、`bunx tsc -p web/tsconfig.json`、`bun run check:i18n`；改过 `src-tauri/` 再跑 `cargo test`。
+- 提交前至少跑通：`bun test`（当前 438 个用例 / 49 个文件）、`bunx tsc`、`bunx tsc -p web/tsconfig.json`、`bun run check:i18n`；改过 `src-tauri/` 再跑 `cargo test`。
 - 仓库没有 ESLint / Prettier / Biome / rustfmt / clippy 配置：沿用现有风格，不要新增格式化工具或配置文件。
 
 ## 4. 目录结构

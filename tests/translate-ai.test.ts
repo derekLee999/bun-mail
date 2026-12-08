@@ -3,8 +3,10 @@ import {
   aiEndpoint,
   clearAi,
   disableAi,
+  exportAiBackup,
   getAiStatus,
   getVerifiedAi,
+  importAiBackup,
   legacyAiProvider,
   listAiModels,
   markAiUnverified,
@@ -742,6 +744,196 @@ describe("provider configuration", () => {
     expect(provider(status, "deepseek")).toMatchObject({ verified: false, hasKey: true });
     expect(await getVerifiedAi()).toBeNull();
     expect(fake.keychain["translate:ai:deepseek"]).toBe("sk-deepseek");
+  });
+});
+
+// ------------------------------------------------------------ backup / restore
+
+describe("backup and restore", () => {
+  const deepseekBackup = {
+    id: "deepseek",
+    protocol: "openai-chat",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    thinking: "off",
+    verified: true,
+    apiKey: "sk-deepseek",
+  } as const;
+
+  test("exports every configured provider with its key", async () => {
+    await configureBoth();
+    const backup = await exportAiBackup();
+
+    expect(backup.translate).toEqual({
+      active: "minimax",
+      providers: [
+        deepseekBackup,
+        {
+          id: "minimax",
+          protocol: "anthropic",
+          baseUrl: "https://api.minimax.cn/anthropic",
+          model: "MiniMax-M3.1-Flash",
+          thinking: "low",
+          verified: true,
+          apiKey: "sk-minimax",
+        },
+      ],
+    });
+    expect(backup.warnings).toEqual([]);
+  });
+
+  test("exports nothing when no provider is configured", async () => {
+    setAiStorage(fakeStorage().storage);
+    expect(await exportAiBackup()).toEqual({ translate: null, warnings: [] });
+  });
+
+  test("warns about a provider whose key is missing from the Keychain", async () => {
+    const fake = fakeStorage({
+      [STORE_KEY]: JSON.stringify({
+        active: "deepseek",
+        providers: {
+          deepseek: {
+            protocol: "openai-chat",
+            baseUrl: "https://api.deepseek.com",
+            model: "deepseek-flash",
+            thinking: "off",
+            verified: true,
+          },
+        },
+      }),
+    });
+    setAiStorage(fake.storage);
+
+    const backup = await exportAiBackup();
+    expect(backup.translate?.providers).toEqual([{ ...deepseekBackup, apiKey: undefined }]);
+    expect(backup.warnings).toEqual([
+      {
+        code: "bmail.export_translate_key_missing",
+        params: { provider: "@translate.providers.deepseek" },
+      },
+    ]);
+  });
+
+  test("restores the providers, keys and the one in use on another Mac", async () => {
+    const source = await configureBoth();
+    const backup = await exportAiBackup();
+    const target = fakeStorage();
+    setAiStorage(target.storage);
+
+    const result = await importAiBackup(backup.translate);
+    expect(result).toEqual({ restored: ["deepseek", "minimax"], active: "minimax", warnings: [] });
+    expect(target.keychain).toEqual(source.keychain);
+    expect(parseAiStore(target.kv[STORE_KEY] ?? null)).toEqual(
+      parseAiStore(source.kv[STORE_KEY] ?? null),
+    );
+    // Ready to translate without another test.
+    expect(await getVerifiedAi()).toMatchObject({ provider: "minimax", apiKey: "sk-minimax" });
+  });
+
+  test("keeps the providers and the key this Mac already has", async () => {
+    const fake = fakeStorage(
+      {
+        [STORE_KEY]: JSON.stringify({
+          active: "custom",
+          providers: {
+            custom: {
+              protocol: "openai-chat",
+              baseUrl: "https://proxy.example.com",
+              model: "gpt-4o-mini",
+              thinking: "off",
+              verified: true,
+            },
+          },
+        }),
+      },
+      { "translate:ai:custom": "sk-local" },
+    );
+    setAiStorage(fake.storage);
+
+    // The backup's provider came without a key, so it cannot take over.
+    const result = await importAiBackup({
+      active: "deepseek",
+      providers: [{ ...deepseekBackup, apiKey: undefined }],
+    });
+    expect(result).toEqual({ restored: ["deepseek"], active: "custom", warnings: [] });
+
+    const status = await getAiStatus();
+    expect(provider(status, "deepseek")).toMatchObject({
+      configured: true,
+      verified: false,
+      hasKey: false,
+    });
+    expect(provider(status, "custom")).toMatchObject({ verified: true, hasKey: true });
+    expect(fake.keychain).toEqual({ "translate:ai:custom": "sk-local" });
+  });
+
+  test("skips unreadable entries and normalizes the rest", async () => {
+    const fake = fakeStorage();
+    setAiStorage(fake.storage);
+
+    const result = await importAiBackup({
+      active: "minimax",
+      providers: [
+        { ...deepseekBackup, id: "nope" },
+        { ...deepseekBackup, protocol: "anthropic", baseUrl: "ftp://api.example.com" },
+        {
+          ...deepseekBackup,
+          baseUrl: "https://api.deepseek.com/",
+          model: " deepseek-flash ",
+          apiKey: " sk-deepseek ",
+        },
+      ],
+    });
+    expect(result.restored).toEqual(["deepseek"]);
+    // The provider the backup used was not restored, so nothing is switched on.
+    expect(result.active).toBeNull();
+    expect(result.warnings).toEqual([
+      { code: "bmail.translate_provider_invalid", params: { position: 1 } },
+      { code: "bmail.translate_provider_invalid", params: { position: 2 } },
+    ]);
+    expect(fake.keychain).toEqual({ "translate:ai:deepseek": "sk-deepseek" });
+    expect(parseAiStore(fake.kv[STORE_KEY] ?? null).providers.deepseek).toEqual({
+      protocol: "openai-chat",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-flash",
+      thinking: "off",
+      verified: true,
+    });
+  });
+
+  test("keeps the slot when the Keychain refuses the key", async () => {
+    const fake = fakeStorage();
+    setAiStorage({
+      ...fake.storage,
+      saveKey: async () => {
+        throw new Error("keychain locked");
+      },
+    });
+
+    const result = await importAiBackup({ active: "deepseek", providers: [deepseekBackup] });
+    expect(result).toEqual({
+      restored: [],
+      active: null,
+      warnings: [
+        {
+          code: "bmail.import_translate_key_failed",
+          params: { provider: "@translate.providers.deepseek" },
+        },
+      ],
+    });
+    expect(fake.kv[STORE_KEY]).toBeUndefined();
+    expect(provider(await getAiStatus(), "deepseek").configured).toBe(false);
+  });
+
+  test("rejects a section that is not a provider list", async () => {
+    const expected = {
+      restored: [],
+      active: null,
+      warnings: [{ code: "bmail.import_translate_invalid" }],
+    };
+    setAiStorage(fakeStorage().storage);
+    expect(await importAiBackup("nope")).toEqual(expected);
+    expect(await importAiBackup({ providers: {} })).toEqual(expected);
   });
 });
 
