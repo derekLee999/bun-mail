@@ -58,9 +58,16 @@ button:disabled {
   opacity: 0.55;
 }
 
-input,
+/* Glisse's fields (Input, Select) put their glass on a wrapper and keep the
+   element inside it transparent, so the bare-element rules for inputs and
+   selects must not reach in there: `html[data-theme="dark"] input` is
+   specific enough to beat Glisse's own rule and paints a second surface
+   inside the glass. The exclusion sits in :where(), so these selectors weigh
+   what they did before. Name another Glisse field here (Slider, Checkbox,
+   RadioGroup) if one is used. */
+input:where(:not(.lg-input *)),
 textarea,
-select {
+select:where(:not(.lg-select *)) {
   font: inherit;
   color: inherit;
   background: var(--panel);
@@ -70,9 +77,9 @@ select {
   outline: none;
 }
 
-input:focus,
+input:where(:not(.lg-input *)):focus,
 textarea:focus,
-select:focus {
+select:where(:not(.lg-select *)):focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
@@ -3146,9 +3153,9 @@ html[data-theme="dark"] .mail-html pre {
   background: rgba(255, 255, 255, 0.3);
 }
 
-input,
+input:where(:not(.lg-input *)),
 textarea,
-select {
+select:where(:not(.lg-select *)) {
   background: rgba(255, 255, 255, 0.36);
   border-color: rgba(0, 0, 0, 0.075);
 }
@@ -3271,9 +3278,9 @@ html[data-theme="dark"] .provider-help {
   background: rgba(255, 255, 255, 0.06);
 }
 
-html[data-theme="dark"] input,
+html[data-theme="dark"] input:where(:not(.lg-input *)),
 html[data-theme="dark"] textarea,
-html[data-theme="dark"] select {
+html[data-theme="dark"] select:where(:not(.lg-select *)) {
   background: rgba(255, 255, 255, 0.07);
   border-color: rgba(255, 255, 255, 0.1);
 }
@@ -5418,47 +5425,65 @@ html[data-theme="dark"] .transfer-state-icon.done {
   font-size: 11.5px;
 }
 
-/* Settings sheet: an almost opaque warm-white surface over a heavily blurred
-   backdrop, so the content never fights with what is behind the window. */
-.modal.settings-modal {
-  width: 760px;
-  height: min(600px, calc(100vh - 88px));
+/* Settings window on Glisse's glass. The overlay's blur is a sibling of the
+   window rather than its parent: a backdrop-filter ancestor becomes the
+   backdrop root of everything inside it, and the window's glass would then
+   frost the overlay's flat tint instead of the app behind it. */
+.settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(14, 14, 18, 0.16);
+}
+
+.settings-overlay-blur {
+  position: absolute;
+  inset: 0;
+  -webkit-backdrop-filter: blur(4px) saturate(115%);
+  backdrop-filter: blur(4px) saturate(115%);
+}
+
+.settings-modal.lg-glass {
+  /* Glisse's accent colours, matched to the app's blue rather than to its
+     own green switches. */
+  --lg-on: #2f6ff0;
+  --lg-fill: #2f6ff0;
+  --lg-glass: rgb(250 250 252 / 0.56);
+  --lg-blur: 24px;
+  --settings-shadow: 0 42px 110px rgba(12, 12, 18, 0.28);
   display: flex;
   flex-direction: column;
+  width: 760px;
+  max-width: 100%;
+  height: min(600px, calc(100vh - 88px));
   padding: 0;
   overflow: hidden;
-  border-radius: 18px;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.97) 0%,
-    rgba(247, 247, 250, 0.955) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.8);
-  box-shadow:
-    0 42px 110px rgba(12, 12, 18, 0.3),
-    0 0 0 1px rgba(10, 10, 16, 0.04),
-    0 1px 0 rgba(255, 255, 255, 0.9) inset;
-  -webkit-backdrop-filter: blur(60px) saturate(150%);
-  backdrop-filter: blur(60px) saturate(150%);
 }
 
-html[data-theme="dark"] .modal.settings-modal {
-  background: linear-gradient(
-    180deg,
-    rgba(43, 43, 48, 0.97) 0%,
-    rgba(29, 29, 33, 0.96) 100%
-  );
-  border-color: rgba(255, 255, 255, 0.11);
-  box-shadow:
-    0 42px 110px rgba(0, 0, 0, 0.6),
-    0 0 0 1px rgba(255, 255, 255, 0.04),
-    0 1px 0 rgba(255, 255, 255, 0.07) inset;
+html[data-theme="dark"] .settings-modal.lg-glass {
+  --lg-on: #4da3ff;
+  --lg-fill: #4da3ff;
+  --lg-glass: rgb(38 38 43 / 0.55);
+  --settings-shadow: 0 42px 110px rgba(0, 0, 0, 0.6);
 }
 
-.settings-overlay {
-  background: rgba(14, 14, 18, 0.3);
-  -webkit-backdrop-filter: blur(18px) saturate(115%);
-  backdrop-filter: blur(18px) saturate(115%);
+/* Once Glisse has drawn the glass it paints the rim itself ([data-rim]), and
+   an inset edge would cover it. */
+.settings-modal.lg-glass:not([data-rim]) {
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 1px 3px var(--lg-drop),
+    var(--settings-shadow);
+}
+
+.settings-modal.lg-glass[data-rim] {
+  box-shadow:
+    0 1px 3px var(--lg-drop),
+    var(--settings-shadow);
 }
 
 .settings-header {
@@ -5793,6 +5818,152 @@ html[data-theme="dark"] .theme-slider-thumb {
   box-shadow:
     0 2px 8px rgba(0, 0, 0, 0.4),
     0 1px 0 rgba(255, 255, 255, 0.18) inset;
+}
+
+/* Settings rows on glass: one piece of glass per group with hairline
+   separators between its rows, in place of a flat card per row. */
+.settings-group-glass {
+  border-radius: 14px;
+  padding: 2px 14px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 11px 0;
+}
+
+.settings-row + .settings-row {
+  border-top: 1px solid var(--lg-separator);
+}
+
+.settings-row .settings-card-label {
+  white-space: normal;
+}
+
+/* A segmented control lays its labels out --lg-tab-width wide each and steps
+   its thumb by the root's width divided by the number of segments. Stretching
+   the root wider than its labels leaves the thumb ahead of the label it
+   belongs to, so widen the segments instead. */
+.settings-segmented {
+  --lg-tab-width: 110px;
+}
+
+.settings-segmented.narrow {
+  --lg-tab-width: 92px;
+}
+
+/* A pop-up button's select is only as wide as its text, which leaves the
+   right part of the glass with nothing to press. */
+.settings-modal .lg-select select {
+  width: 100%;
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-list,
+.settings-account,
+.settings-oauth,
+.settings-ai,
+.settings-editor {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-list {
+  padding: 4px 14px;
+}
+
+.settings-account {
+  padding: 10px 14px 4px;
+}
+
+.settings-oauth,
+.settings-ai,
+.settings-editor {
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.settings-field > .lg-input,
+.settings-field > .lg-select {
+  width: 100%;
+}
+
+.settings-target {
+  margin-top: 2px;
+}
+
+.settings-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--lg-separator);
+}
+
+.settings-new .lg-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-editor textarea {
+  min-height: 120px;
+  resize: vertical;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.settings-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-default {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  padding: 6px 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.settings-default + .settings-default {
+  border-top: 1px solid var(--lg-separator);
+}
+
+.settings-default .lg-select {
+  flex: none;
+  min-width: 168px;
+  max-width: 60%;
+}
+
+.settings-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 11px;
+}
+
+.settings-form-grid .ai-wide {
+  grid-column: 1 / -1;
 }
 
 .translate-target-field {

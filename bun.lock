@@ -6,6 +6,7 @@
       "name": "bun-mail",
       "dependencies": {
         "dompurify": "^3.5.0",
+        "glisse": "1.0.2",
         "i18next": "^27.2.11",
         "imapflow": "^2.12.2",
         "postal-mime": "^4.2.1",
@@ -178,6 +179,8 @@
     "fdir": ["fdir@6.5.0", "", { "peerDependencies": { "picomatch": "^3 || ^4" }, "optionalPeers": ["picomatch"] }, "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="],
 
     "fsevents": ["fsevents@2.3.3", "", { "os": "darwin", "hasInstallScript": true }, "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="],
+
+    "glisse": ["glisse@1.0.2", "", { "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "sha512-Z7/f1/CdeQqp2iL3ahbFg9dCAbKHiEpmCbIFrHPgYSMrhD1dbYRIElfABm2nG76yN6hGNqPPlrpWqsRqZrMZQA=="],
 
     "html-escaper": ["html-escaper@3.0.3", "", {}, "sha512-RuMffC89BOWQoY0WKGpIhn5gX3iI54O6nRA0yC124NYVtzjmFWBIiFd8M0x+ZdX0P9R4lADg1mgP8C7PxGOWuQ=="],
 

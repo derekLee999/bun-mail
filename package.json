@@ -1,6 +1,6 @@
 {
   "name": "bun-mail",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "description": "A local-first, multi-account IMAP mail client built with Bun + Tauri",
@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "dompurify": "^3.5.0",
+    "glisse": "1.0.2",
     "i18next": "^27.2.11",
     "imapflow": "^2.12.2",
     "postal-mime": "^4.2.1",

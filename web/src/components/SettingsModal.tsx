@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
+import { Button, Dialog, Glass, Input, SegmentedControl, Select, Switch } from "glisse";
 import type {
   Account,
   AutostartStatus,
@@ -159,6 +160,8 @@ export default function SettingsModal({
   const [signatureError, setSignatureError] = useState<string | null>(null);
   const [newSignatureName, setNewSignatureName] = useState("");
   const [signatureDraft, setSignatureDraft] = useState<SignatureDraft | null>(null);
+  /** The destructive action waiting for an answer in the confirmation on top. */
+  const [confirm, setConfirm] = useState<{ kind: "signature"; signature: Signature } | { kind: "ai" } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -309,8 +312,6 @@ export default function SettingsModal({
 
   const removeSignature = async (signature: Signature) => {
     if (signatureSaving) return;
-    if (!window.confirm(i18n.t("settings.signatures.deleteConfirm", { name: signature.name })))
-      return;
     const state = await runSignatureAction(() => api.deleteSignature(signature.id));
     if (state && signatureDraft?.id === signature.id) setSignatureDraft(null);
   };
@@ -505,7 +506,6 @@ export default function SettingsModal({
   };
 
   const clear = async () => {
-    if (!window.confirm(i18n.t("settings.ai.clearConfirm"))) return;
     setTesting(true);
     setAiError(null);
     setTested(null);
@@ -524,16 +524,20 @@ export default function SettingsModal({
     }
   };
 
+  /** Answers the confirmation on top: runs what it asked about, then closes it. */
+  const runConfirm = () => {
+    const pending = confirm;
+    setConfirm(null);
+    if (pending?.kind === "signature") void removeSignature(pending.signature);
+    if (pending?.kind === "ai") void clear();
+  };
+
   const statusLabel = ai?.verified
     ? t("settings.ai.statusEnabled")
     : ai?.hasKey
       ? t("settings.ai.statusKeySaved")
       : t("settings.ai.statusOff");
 
-  const themeIndex = Math.max(
-    0,
-    THEME_OPTIONS.findIndex((option) => option.value === themePreference),
-  );
   const windowShape = soundWindowShape(windowDraft);
   const windowReading = !windowShape
     ? ""
@@ -542,17 +546,65 @@ export default function SettingsModal({
       : windowShape.kind === "same-day"
         ? t("notify.soundWindow.sameDay", { start: windowShape.start, end: windowShape.end })
         : t("notify.soundWindow.crossDay", { start: windowShape.start, end: windowShape.end });
-  const localeIndex = Math.max(
-    0,
-    LOCALE_OPTIONS.findIndex((option) => option.value === localePreference),
+  /* Rows, groups and fields of the window, in Glisse's glass. Plain functions
+     rather than components, so a keystroke does not remount the field it was
+     typed in. */
+  const row = (label: string, hint: ReactNode, children: ReactNode) => (
+    <div className="settings-row">
+      <div className="settings-card-copy">
+        <span className="settings-card-label">{label}</span>
+        {hint ? <span className="settings-card-hint">{hint}</span> : null}
+      </div>
+      {children}
+    </div>
   );
+  const group = (title: string, id: string, children: ReactNode) => (
+    <div className="settings-group" role="group" aria-labelledby={id}>
+      <h3 className="settings-group-title" id={id}>
+        {title}
+      </h3>
+      <Glass className="settings-group-glass">{children}</Glass>
+    </div>
+  );
+  const field = (label: string, children: ReactNode, wide = false) => (
+    <label className={`settings-field ${wide ? "ai-wide" : ""}`}>
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+  const localeItems = LOCALE_OPTIONS.map((option) => ({
+    value: option.value,
+    label: option.labelKey ? t(option.labelKey) : (option.label ?? ""),
+  }));
+  const themeItems = THEME_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }));
+  const targetItems = TRANSLATE_TARGETS.map((item) => ({
+    value: item.code,
+    label: t("settings.translate.targetOption", { label: t(item.label), code: item.code }),
+  }));
+  const protocolItems = AI_PROTOCOLS.map((item) => ({ value: item.id, label: t(item.label) }));
+  const signatureItems = [
+    { value: "", label: t("common.none") },
+    ...(signatures?.signatures ?? []).map((signature) => ({ value: signature.id, label: signature.name })),
+  ];
+
   return (
-    <div className="modal-overlay settings-overlay" ref={overlayRef}>
-      <div
-        className="modal settings-modal"
+    <div
+      className="settings-overlay"
+      ref={overlayRef}
+      onKeyDownCapture={(event) => {
+        // The app closes the settings window on Escape (App.tsx). While a
+        // confirmation is on top, Escape belongs to it.
+        if (event.key === "Escape" && confirm) event.stopPropagation();
+      }}
+    >
+      <div className="settings-overlay-blur" />
+      <Glass
+        className="settings-modal"
+        variant="regular"
         role="dialog"
         aria-modal="true"
         aria-label={t("settings.title")}
+        style={{ borderRadius: 18 }}
       >
         <header className="modal-header settings-header">
           <div className="modal-title">
@@ -563,9 +615,12 @@ export default function SettingsModal({
               <h2>{t("settings.title")}</h2>
             </div>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} title={t("common.close")}>
-            <CloseIcon size={18} />
-          </button>
+          <Button
+            icon={<CloseIcon size={18} />}
+            aria-label={t("common.close")}
+            title={t("common.close")}
+            onClick={onClose}
+          />
         </header>
 
         <div className="settings-body">
@@ -591,239 +646,145 @@ export default function SettingsModal({
           <div className="settings-panel">
             {section === "appearance" ? (
               <section aria-label={t("settings.sections.general")}>
-                <div
-                  className="settings-group"
-                  role="group"
-                  aria-labelledby="settings-group-basic"
-                >
-                  <h3 className="settings-group-title" id="settings-group-basic">
-                    {t("settings.basic")}
-                  </h3>
-                  <div className="settings-card">
-                    <div className="settings-card-copy">
-                      <span className="settings-card-label">{t("settings.language.title")}</span>
-                      <span className="settings-card-hint">{t("settings.language.hint")}</span>
-                    </div>
-                    <div
-                      className="theme-slider language-slider"
-                      role="radiogroup"
-                      aria-label={t("settings.language.title")}
-                      style={{ "--theme-index": localeIndex } as CSSProperties}
-                    >
-                      <span className="theme-slider-thumb" aria-hidden="true" />
-                      {LOCALE_OPTIONS.map((option) => {
-                        const active = localePreference === option.value;
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            className={`theme-slider-option ${active ? "active" : ""}`}
-                            onClick={() => onLocaleChange(option.value)}
-                          >
-                            {option.labelKey ? t(option.labelKey) : option.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                {group(
+                  t("settings.basic"),
+                  "settings-group-basic",
+                  <>
+                    {row(
+                      t("settings.language.title"),
+                      t("settings.language.hint"),
+                      <SegmentedControl
+                        aria-label={t("settings.language.title")}
+                        className="settings-segmented narrow"
+                        items={localeItems}
+                        value={localePreference}
+                        onValueChange={(value) => onLocaleChange(value as LocalePreference)}
+                      />,
+                    )}
+                    {row(
+                      t("settings.appearance.title"),
+                      null,
+                      <SegmentedControl
+                        aria-label={t("settings.appearance.title")}
+                        className="settings-segmented"
+                        items={themeItems}
+                        value={themePreference}
+                        onValueChange={(value) => onThemeChange(value as ThemePreference)}
+                      />,
+                    )}
+                    {row(
+                      t("settings.autostart.title"),
+                      autostart && !autostart.supported
+                        ? (noticeText(autostart.reason) ?? t("settings.autostart.unsupported"))
+                        : t("settings.autostart.hint"),
+                      <Switch
+                        aria-label={t("settings.autostart.title")}
+                        checked={autostart?.enabled ?? false}
+                        disabled={
+                          autostartSaving ||
+                          !autostart ||
+                          (!autostart.supported && !autostart.enabled)
+                        }
+                        onCheckedChange={() => void toggleAutostart()}
+                      />,
+                    )}
+                    {autostartError ? <div className="form-error">{autostartError}</div> : null}
+                  </>,
+                )}
 
-                  <div className="settings-card">
-                    <span className="settings-card-label">{t("settings.appearance.title")}</span>
-                    <div
-                      className="theme-slider"
-                      role="radiogroup"
-                      aria-label={t("settings.appearance.title")}
-                      style={{ "--theme-index": themeIndex } as CSSProperties}
-                    >
-                      <span className="theme-slider-thumb" aria-hidden="true" />
-                      {THEME_OPTIONS.map((option) => {
-                        const active = themePreference === option.value;
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            className={`theme-slider-option ${active ? "active" : ""}`}
-                            onClick={() => onThemeChange(option.value)}
-                          >
-                            {t(option.labelKey)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="settings-card autostart-setting">
-                    <div className="settings-card-copy">
-                      <span className="settings-card-label">{t("settings.autostart.title")}</span>
-                      <span className="settings-card-hint">
-                        {autostart && !autostart.supported
-                          ? (noticeText(autostart.reason) ?? t("settings.autostart.unsupported"))
-                          : t("settings.autostart.hint")}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={autostart?.enabled ?? false}
-                      aria-label={t("settings.autostart.title")}
-                      className="settings-switch"
-                      disabled={
-                        autostartSaving ||
-                        !autostart ||
-                        (!autostart.supported && !autostart.enabled)
-                      }
-                      onClick={() => void toggleAutostart()}
-                    >
-                      <span className="settings-switch-thumb" aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  {autostartError ? (
-                    <div className="form-error">{autostartError}</div>
-                  ) : null}
-                </div>
-
-                <div
-                  className="settings-group"
-                  role="group"
-                  aria-labelledby="settings-group-notify"
-                >
-                  <h3 className="settings-group-title" id="settings-group-notify">
-                    {t("settings.notify.title")}
-                  </h3>
-                  <div className="settings-card">
-                    <div className="settings-card-copy">
-                      <span className="settings-card-label">{t("settings.notify.banner")}</span>
-                      <span className="settings-card-hint">
+                {group(
+                  t("settings.notify.title"),
+                  "settings-group-notify",
+                  <>
+                    {row(
+                      t("settings.notify.banner"),
+                      <>
                         {t("settings.notify.bannerHint")}
                         {permission === "denied"
                           ? t("settings.notify.denied")
                           : permission === "not-determined"
                             ? t("settings.notify.notDetermined")
                             : ""}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={notifications?.notify ?? false}
-                      aria-label={t("settings.notify.banner")}
-                      className="settings-switch"
-                      disabled={!notifications || notificationsSaving}
-                      onClick={toggleNotify}
-                    >
-                      <span className="settings-switch-thumb" aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-copy">
-                      <span className="settings-card-label">{t("settings.notify.sound")}</span>
-                      <span className="settings-card-hint">{t("settings.notify.soundHint")}</span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={notifications?.sound ?? false}
-                      aria-label={t("settings.notify.sound")}
-                      className="settings-switch"
-                      disabled={!notifications || notificationsSaving}
-                      onClick={toggleSound}
-                    >
-                      <span className="settings-switch-thumb" aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  {notifications?.sound ? (
-                    <div className="settings-card">
-                      <div className="settings-card-copy">
-                        <span className="settings-card-label">{t("settings.notify.window")}</span>
-                        <span className="settings-card-hint">
-                          {t("settings.notify.windowHint")}
-                          {windowReading ? (
-                            <>
-                              {" · "}
-                              <span className="text-nowrap">{windowReading}</span>
-                            </>
-                          ) : null}
-                        </span>
-                      </div>
-                      <div className="notification-window-times">
-                        <label>
-                          {t("settings.notify.start")}
-                          <input
-                            type="time"
-                            value={windowDraft.start}
-                            onChange={(event) => editWindow({ start: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          {t("settings.notify.end")}
-                          <input
-                            type="time"
-                            value={windowDraft.end}
-                            onChange={(event) => editWindow({ end: event.target.value })}
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {soundDraftError ? (
-                    <div className="form-error">{soundDraftError}</div>
-                  ) : null}
-
-                  <div className="settings-card">
-                    <div className="settings-card-copy">
-                      <span className="settings-card-label">{t("settings.notify.badge")}</span>
-                      <span className="settings-card-hint">
+                      </>,
+                      <Switch
+                        aria-label={t("settings.notify.banner")}
+                        checked={notifications?.notify ?? false}
+                        disabled={!notifications || notificationsSaving}
+                        onCheckedChange={toggleNotify}
+                      />,
+                    )}
+                    {row(
+                      t("settings.notify.sound"),
+                      t("settings.notify.soundHint"),
+                      <Switch
+                        aria-label={t("settings.notify.sound")}
+                        checked={notifications?.sound ?? false}
+                        disabled={!notifications || notificationsSaving}
+                        onCheckedChange={toggleSound}
+                      />,
+                    )}
+                    {notifications?.sound
+                      ? row(
+                          t("settings.notify.window"),
+                          <>
+                            {t("settings.notify.windowHint")}
+                            {windowReading ? (
+                              <>
+                                {" · "}
+                                <span className="text-nowrap">{windowReading}</span>
+                              </>
+                            ) : null}
+                          </>,
+                          <div className="notification-window-times">
+                            <label>
+                              {t("settings.notify.start")}
+                              <input
+                                type="time"
+                                value={windowDraft.start}
+                                onChange={(event) => editWindow({ start: event.target.value })}
+                              />
+                            </label>
+                            <label>
+                              {t("settings.notify.end")}
+                              <input
+                                type="time"
+                                value={windowDraft.end}
+                                onChange={(event) => editWindow({ end: event.target.value })}
+                              />
+                            </label>
+                          </div>,
+                        )
+                      : null}
+                    {soundDraftError ? <div className="form-error">{soundDraftError}</div> : null}
+                    {row(
+                      t("settings.notify.badge"),
+                      <>
                         {t("settings.notify.badgeHint")}
                         {notifications?.dockBadge ? dockBadgeHint(permission, badgeState) : ""}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={notifications?.dockBadge ?? false}
-                      aria-label={t("settings.notify.badge")}
-                      className="settings-switch"
-                      disabled={!notifications || notificationsSaving}
-                      onClick={toggleDockBadge}
-                    >
-                      <span className="settings-switch-thumb" aria-hidden="true" />
-                    </button>
-                  </div>
+                      </>,
+                      <Switch
+                        aria-label={t("settings.notify.badge")}
+                        checked={notifications?.dockBadge ?? false}
+                        disabled={!notifications || notificationsSaving}
+                        onCheckedChange={toggleDockBadge}
+                      />,
+                    )}
 
-                  {/* Only a development build shows the test button. */}
-                  {import.meta.env.DEV ? (
-                    <div className="settings-card">
-                      <div className="settings-card-copy">
-                        <span className="settings-card-label">{t("settings.notify.test")}</span>
-                        <span className="settings-card-hint">
-                          {permission === "denied"
+                    {/* Only a development build shows the test button. */}
+                    {import.meta.env.DEV
+                      ? row(
+                          t("settings.notify.test"),
+                          permission === "denied"
                             ? t("settings.notify.testDenied")
-                            : t("settings.notify.testHint")}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={testSent}
-                        onClick={() => void sendTest()}
-                      >
-                        {t(testSent ? "settings.notify.sent" : "settings.notify.sendTest")}
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {notificationsError ? (
-                    <div className="form-error">{notificationsError}</div>
-                  ) : null}
-                </div>
+                            : t("settings.notify.testHint"),
+                          <Button size="sm" disabled={testSent} onClick={() => void sendTest()}>
+                            {t(testSent ? "settings.notify.sent" : "settings.notify.sendTest")}
+                          </Button>,
+                        )
+                      : null}
+                    {notificationsError ? <div className="form-error">{notificationsError}</div> : null}
+                  </>,
+                )}
               </section>
             ) : section === "signatures" ? (
               <section aria-label={t("settings.signatures.title")}>
@@ -832,197 +793,154 @@ export default function SettingsModal({
 
                 {signatureError ? <div className="form-error">{signatureError}</div> : null}
 
-                <div className="settings-card signature-list">
-                  {signatureLoading && !signatures ? (
-                    <div className="signature-row">
-                      <span className="signature-row-name">{t("settings.signatures.loading")}</span>
-                    </div>
-                  ) : null}
-                  {(signatures?.signatures ?? []).map((signature) => (
-                    <div className="signature-row" key={signature.id}>
-                      <span className="signature-row-name">{signature.name}</span>
-                      <div className="signature-row-actions">
-                        <button
-                          type="button"
-                          className="signature-button"
-                          onClick={() =>
-                            setSignatureDraft({
-                              id: signature.id,
-                              name: signature.name,
-                              text: htmlToText(signature.html),
-                            })
-                          }
-                        >
-                          {t("settings.signatures.edit")}
-                        </button>
-                        <button
-                          type="button"
-                          className="signature-button"
-                          disabled={signatureSaving}
-                          onClick={() => void removeSignature(signature)}
-                        >
-                          {t("common.delete")}
-                        </button>
+                <div className="settings-stack">
+                  <Glass className="settings-group-glass settings-list">
+                    {signatureLoading && !signatures ? (
+                      <div className="signature-row">
+                        <span className="signature-row-name">{t("settings.signatures.loading")}</span>
                       </div>
-                    </div>
-                  ))}
-                  <div className="signature-row signature-row-new">
-                    <input
-                      value={newSignatureName}
-                      onChange={(event) => setNewSignatureName(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          void addSignature();
-                        }
-                      }}
-                      placeholder={t("settings.signatures.newPlaceholder")}
-                      aria-label={t("settings.signatures.newName")}
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      className="signature-button"
-                      disabled={signatureSaving}
-                      onClick={() => void addSignature()}
-                    >
-                      {t("settings.signatures.add")}
-                    </button>
-                  </div>
-                </div>
-
-                {signatureDraft ? (
-                  <div className="settings-card signature-editor">
-                    <label className="field">
-                      <span>{t("settings.signatures.name")}</span>
-                      <input
-                        value={signatureDraft.name}
-                        onChange={(event) =>
-                          setSignatureDraft({
-                            ...signatureDraft,
-                            name: event.target.value,
-                          })
-                        }
+                    ) : null}
+                    {(signatures?.signatures ?? []).map((signature) => (
+                      <div className="signature-row" key={signature.id}>
+                        <span className="signature-row-name">{signature.name}</span>
+                        <div className="signature-row-actions">
+                          <Button
+                            size="sm"
+                            onClick={() =>
+                              setSignatureDraft({
+                                id: signature.id,
+                                name: signature.name,
+                                text: htmlToText(signature.html),
+                              })
+                            }
+                          >
+                            {t("settings.signatures.edit")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={signatureSaving}
+                            onClick={() => setConfirm({ kind: "signature", signature })}
+                          >
+                            {t("common.delete")}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="settings-new">
+                      <Input
+                        value={newSignatureName}
+                        onValueChange={setNewSignatureName}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void addSignature();
+                          }
+                        }}
+                        placeholder={t("settings.signatures.newPlaceholder")}
+                        aria-label={t("settings.signatures.newName")}
                         spellCheck={false}
                         autoComplete="off"
                       />
-                    </label>
-                    <label className="field">
-                      <span>{t("settings.signatures.content")}</span>
-                      <textarea
-                        value={signatureDraft.text}
-                        onChange={(event) =>
-                          setSignatureDraft({
-                            ...signatureDraft,
-                            text: event.target.value,
-                          })
-                        }
-                        rows={6}
-                        placeholder={t("settings.signatures.contentPlaceholder")}
-                        spellCheck={false}
-                      />
-                    </label>
-                    <div className="signature-editor-actions">
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={signatureSaving}
-                        onClick={() => void saveSignatureDraft()}
-                      >
-                        {t(signatureSaving ? "common.saving" : "common.save")}
-                      </button>
-                      <button
-                        type="button"
-                        className="link"
-                        disabled={signatureSaving}
-                        onClick={() => setSignatureDraft(null)}
-                      >
-                        {t("common.cancel")}
-                      </button>
+                      <Button size="sm" disabled={signatureSaving} onClick={() => void addSignature()}>
+                        {t("settings.signatures.add")}
+                      </Button>
                     </div>
-                  </div>
-                ) : null}
+                  </Glass>
 
-                <div className="settings-card signature-quote-setting">
-                  <div className="settings-card-copy">
-                    <span className="settings-card-label">
-                      {t("settings.signatures.belowQuote")}
-                    </span>
-                    <span className="settings-card-hint">
-                      {t("settings.signatures.belowQuoteHint")}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={signatures?.belowQuote ?? false}
-                    aria-label={t("settings.signatures.belowQuote")}
-                    className="settings-switch"
-                    disabled={signatureSaving || !signatures}
-                    onClick={() => void toggleSignatureBelowQuote()}
-                  >
-                    <span className="settings-switch-thumb" aria-hidden="true" />
-                  </button>
+                  {signatureDraft ? (
+                    <Glass className="settings-group-glass settings-editor">
+                      <label className="settings-field">
+                        <span>{t("settings.signatures.name")}</span>
+                        <Input
+                          value={signatureDraft.name}
+                          onValueChange={(name) => setSignatureDraft({ ...signatureDraft, name })}
+                          spellCheck={false}
+                          autoComplete="off"
+                        />
+                      </label>
+                      <label className="settings-field">
+                        <span>{t("settings.signatures.content")}</span>
+                        <textarea
+                          value={signatureDraft.text}
+                          onChange={(event) =>
+                            setSignatureDraft({ ...signatureDraft, text: event.target.value })
+                          }
+                          rows={6}
+                          placeholder={t("settings.signatures.contentPlaceholder")}
+                          spellCheck={false}
+                        />
+                      </label>
+                      <div className="settings-editor-actions">
+                        <Button
+                          variant="filled"
+                          size="sm"
+                          loading={signatureSaving}
+                          onClick={() => void saveSignatureDraft()}
+                        >
+                          {t("common.save")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={signatureSaving}
+                          onClick={() => setSignatureDraft(null)}
+                        >
+                          {t("common.cancel")}
+                        </Button>
+                      </div>
+                    </Glass>
+                  ) : null}
+
+                  <Glass className="settings-group-glass">
+                    {row(
+                      t("settings.signatures.belowQuote"),
+                      t("settings.signatures.belowQuoteHint"),
+                      <Switch
+                        aria-label={t("settings.signatures.belowQuote")}
+                        checked={signatures?.belowQuote ?? false}
+                        disabled={signatureSaving || !signatures}
+                        onCheckedChange={() => void toggleSignatureBelowQuote()}
+                      />,
+                    )}
+                  </Glass>
+
+                  {signatureAccounts.map((account) => {
+                    const defaults = signatures?.defaults[account.id];
+                    return (
+                      <Glass className="settings-group-glass settings-account" key={account.id}>
+                        <span className="signature-account-email">{account.email}</span>
+                        <label className="settings-default">
+                          <span>{t("settings.signatures.forNew")}</span>
+                          <Select
+                            items={signatureItems}
+                            value={defaults?.new ?? ""}
+                            disabled={signatureSaving}
+                            onValueChange={(value) =>
+                              void changeSignatureDefault(account.id, "new", value)
+                            }
+                          />
+                        </label>
+                        <label className="settings-default">
+                          <span>{t("settings.signatures.forReply")}</span>
+                          <Select
+                            items={signatureItems}
+                            value={defaults?.reply ?? ""}
+                            disabled={signatureSaving}
+                            onValueChange={(value) =>
+                              void changeSignatureDefault(account.id, "reply", value)
+                            }
+                          />
+                        </label>
+                      </Glass>
+                    );
+                  })}
                 </div>
-
-                {signatureAccounts.map((account) => {
-                  const defaults = signatures?.defaults[account.id];
-                  return (
-                    <div className="settings-card signature-account" key={account.id}>
-                      <span className="signature-account-email">{account.email}</span>
-                      <label className="signature-default">
-                        <span>{t("settings.signatures.forNew")}</span>
-                        <select
-                          value={defaults?.new ?? ""}
-                          disabled={signatureSaving}
-                          onChange={(event) =>
-                            void changeSignatureDefault(
-                              account.id,
-                              "new",
-                              event.target.value,
-                            )
-                          }
-                        >
-                          <option value="">{t("common.none")}</option>
-                          {(signatures?.signatures ?? []).map((signature) => (
-                            <option key={signature.id} value={signature.id}>
-                              {signature.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="signature-default">
-                        <span>{t("settings.signatures.forReply")}</span>
-                        <select
-                          value={defaults?.reply ?? ""}
-                          disabled={signatureSaving}
-                          onChange={(event) =>
-                            void changeSignatureDefault(
-                              account.id,
-                              "reply",
-                              event.target.value,
-                            )
-                          }
-                        >
-                          <option value="">{t("common.none")}</option>
-                          {(signatures?.signatures ?? []).map((signature) => (
-                            <option key={signature.id} value={signature.id}>
-                              {signature.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                  );
-                })}
               </section>
             ) : section === "accounts" ? (
               <section aria-label={t("settings.accounts.title")}>
                 <h3 className="settings-panel-title">{t("settings.accounts.panelTitle")}</h3>
                 <p className="settings-panel-hint">{t("settings.accounts.hint")}</p>
 
-                <div className="settings-card oauth-setting">
+                <Glass className="settings-group-glass settings-oauth">
                   <div className="oauth-setting-head">
                     <span className="settings-card-label">{t("settings.accounts.microsoft")}</span>
                     <span className={`ai-status ${oauth?.configured ? "on" : ""}`}>
@@ -1031,12 +949,12 @@ export default function SettingsModal({
                     </span>
                   </div>
 
-                  <label className="field">
+                  <label className="settings-field">
                     <span>{t("settings.accounts.clientId")}</span>
-                    <input
+                    <Input
                       value={oauthClientId}
-                      onChange={(event) => {
-                        setOauthClientId(event.target.value);
+                      onValueChange={(value) => {
+                        setOauthClientId(value);
                         setOauthSaved(false);
                       }}
                       placeholder="00000000-0000-0000-0000-000000000000"
@@ -1046,17 +964,17 @@ export default function SettingsModal({
                   </label>
 
                   <div className="ai-actions">
-                    <button
-                      type="button"
-                      className="primary"
+                    <Button
+                      variant="filled"
+                      size="sm"
+                      loading={oauthSaving}
                       onClick={() => void saveMicrosoftConfig()}
-                      disabled={oauthSaving}
                     >
-                      {t(oauthSaving ? "common.saving" : "common.save")}
-                    </button>
-                    <button
-                      type="button"
-                      className="link"
+                      {t("common.save")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      icon={<ArrowUpRightIcon size={12} />}
                       onClick={() =>
                         void api.openExternal(
                           "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
@@ -1064,8 +982,7 @@ export default function SettingsModal({
                       }
                     >
                       {t("settings.accounts.openAzure")}
-                      <ArrowUpRightIcon size={12} />
-                    </button>
+                    </Button>
                     {oauthSaved ? <span className="ai-dirty">{t("common.saved")}</span> : null}
                   </div>
 
@@ -1074,34 +991,26 @@ export default function SettingsModal({
                   <p className="field-hint">
                     <Trans i18nKey="settings.accounts.guide" components={{ code: <code /> }} />
                   </p>
-                </div>
+                </Glass>
               </section>
             ) : (
               <section aria-label={t("settings.sections.translate")}>
                 <h3 className="settings-panel-title">{t("settings.sections.translate")}</h3>
                 <p className="settings-panel-hint">{t("settings.translate.hint")}</p>
 
-                <label className="field translate-target-field">
+                <label className="settings-field settings-target">
                   <span>{t("settings.translate.target")}</span>
-                  <select
+                  <Select
+                    items={targetItems}
                     value={target}
-                    onChange={(event) => onChange(event.target.value as TranslateTarget)}
-                  >
-                    {TRANSLATE_TARGETS.map((item) => (
-                      <option key={item.code} value={item.code}>
-                        {t("settings.translate.targetOption", {
-                          label: t(item.label),
-                          code: item.code,
-                        })}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(value) => onChange(value as TranslateTarget)}
+                  />
                 </label>
                 <p className="field-hint">{t("settings.translate.targetHint")}</p>
 
                 <div className="translate-divider" />
 
-                <section className="ai-settings" aria-label={t("settings.ai.title")}>
+                <Glass className="settings-group-glass settings-ai">
                   <div className="ai-settings-head">
                     <div>
                       <h3>{t("settings.ai.title")}</h3>
@@ -1113,48 +1022,42 @@ export default function SettingsModal({
                     </span>
                   </div>
 
-                  <div className="ai-form-grid">
-                    <label className="field ai-protocol-field">
-                      <span>{t("settings.ai.protocol")}</span>
-                      <select
+                  <div className="settings-form-grid">
+                    {field(
+                      t("settings.ai.protocol"),
+                      <Select
+                        items={protocolItems}
                         value={protocol}
-                        onChange={(event) =>
-                          setProtocol(event.target.value as AiProtocol)
-                        }
-                      >
-                        {AI_PROTOCOLS.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {t(item.label)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>{t("settings.ai.model")}</span>
-                      <input
+                        onValueChange={(value) => setProtocol(value as AiProtocol)}
+                      />,
+                    )}
+                    {field(
+                      t("settings.ai.model"),
+                      <Input
                         value={model}
-                        onChange={(event) => setModel(event.target.value)}
+                        onValueChange={setModel}
                         placeholder={t("settings.ai.modelPlaceholder")}
                         spellCheck={false}
                         autoComplete="off"
-                      />
-                    </label>
-                    <label className="field ai-wide">
-                      <span>Base URL</span>
-                      <input
+                      />,
+                    )}
+                    {field(
+                      "Base URL",
+                      <Input
                         value={baseUrl}
-                        onChange={(event) => setBaseUrl(event.target.value)}
+                        onValueChange={setBaseUrl}
                         placeholder="https://api.example.com/v1"
                         spellCheck={false}
                         autoComplete="off"
-                      />
-                    </label>
-                    <label className="field ai-wide">
-                      <span>API Key</span>
-                      <input
+                      />,
+                      true,
+                    )}
+                    {field(
+                      "API Key",
+                      <Input
                         type="password"
                         value={apiKey}
-                        onChange={(event) => setApiKey(event.target.value)}
+                        onValueChange={setApiKey}
                         placeholder={
                           ai?.hasKey
                             ? t("settings.ai.keySaved", { hint: ai.keyHint ?? t("settings.ai.key") })
@@ -1162,36 +1065,30 @@ export default function SettingsModal({
                         }
                         spellCheck={false}
                         autoComplete="new-password"
-                      />
-                    </label>
+                      />,
+                      true,
+                    )}
                   </div>
 
                   <div className="ai-actions">
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() => void test()}
+                    <Button
+                      variant="filled"
+                      size="sm"
+                      loading={testing}
                       disabled={!canTest}
+                      onClick={() => void test()}
                     >
-                      {t(testing ? "settings.ai.testing" : "settings.ai.testAndEnable")}
-                    </button>
+                      {t("settings.ai.testAndEnable")}
+                    </Button>
                     {ai?.verified ? (
-                      <button
-                        type="button"
-                        className="link"
-                        onClick={() => void disable()}
-                      >
+                      <Button size="sm" onClick={() => void disable()}>
                         {t("settings.ai.disable")}
-                      </button>
+                      </Button>
                     ) : null}
                     {ai?.hasKey || ai?.baseUrl ? (
-                      <button
-                        type="button"
-                        className="link ai-clear"
-                        onClick={() => void clear()}
-                      >
+                      <Button size="sm" onClick={() => setConfirm({ kind: "ai" })}>
                         {t("settings.ai.clear")}
-                      </button>
+                      </Button>
                     ) : null}
                     {dirty && ai?.verified ? (
                       <span className="ai-dirty">{t("settings.ai.dirty")}</span>
@@ -1212,12 +1109,34 @@ export default function SettingsModal({
                   <p className="field-hint">
                     <Trans i18nKey="settings.ai.guide" components={{ code: <code /> }} />
                   </p>
-                </section>
+                </Glass>
               </section>
             )}
           </div>
         </div>
-      </div>
+      </Glass>
+
+      <Dialog
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title={
+          confirm?.kind === "signature"
+            ? t("settings.signatures.deleteConfirm", { name: confirm.signature.name })
+            : t("settings.ai.clearConfirm")
+        }
+        actions={
+          <>
+            <Button size="sm" onClick={() => setConfirm(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button size="sm" destructive onClick={runConfirm}>
+              {confirm?.kind === "signature" ? t("common.delete") : t("settings.ai.clear")}
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }
