@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import type {
   Account,
   CreateAccountInput,
@@ -14,7 +15,9 @@ import {
   detectProvider,
 } from "@shared/providers";
 import { api } from "../api.ts";
+import { i18n } from "../i18n.ts";
 import { copyText } from "../lib/clipboard.ts";
+import { describeError } from "../lib/errors.ts";
 import { fileToAvatarDataUrl } from "../lib/avatar.ts";
 import { useModalFocus } from "../lib/modal-focus.ts";
 import { pickImageFile } from "../lib/picker.ts";
@@ -48,19 +51,20 @@ const EMAIL_PLACEHOLDERS: Record<ProviderId, string> = {
   imap: "you@example.com",
 };
 
+/** i18n keys of the password field's hints; Outlook has none. */
 const PASSWORD_PLACEHOLDERS: Record<ProviderId, string> = {
-  gmail: "16 位应用专用密码",
+  gmail: "accounts.add.password.gmail",
   outlook: "",
   icloud: "xxxx-xxxx-xxxx-xxxx",
-  qq: "邮箱授权码",
-  "163": "邮箱授权码",
-  imap: "邮箱密码或授权码",
+  qq: "accounts.add.password.qq",
+  "163": "accounts.add.password.163",
+  imap: "accounts.add.password.imap",
 };
 
-const SECURITY_OPTIONS: Array<{ value: ServerSecurity; label: string }> = [
+const SECURITY_OPTIONS: Array<{ value: ServerSecurity; label?: string; labelKey?: string }> = [
   { value: "tls", label: "TLS" },
   { value: "starttls", label: "STARTTLS" },
-  { value: "none", label: "不加密" },
+  { value: "none", labelKey: "accounts.add.security.none" },
 ];
 
 interface OAuthFlowState {
@@ -75,6 +79,7 @@ export default function AddAccountModal({
   onAdded,
   onOpenSettings,
 }: AddAccountModalProps) {
+  const { t } = useTranslation();
   const [provider, setProvider] = useState<ProviderId>("gmail");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -181,7 +186,7 @@ export default function AddAccountModal({
       const file = await pickImageFile();
       if (file) setAvatar(await fileToAvatarDataUrl(file));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     } finally {
       setAvatarBusy(false);
     }
@@ -189,7 +194,7 @@ export default function AddAccountModal({
 
   const openGuide = (url: string) => {
     void api.openExternal(url).catch((err) => {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     });
   };
 
@@ -236,7 +241,7 @@ export default function AddAccountModal({
                 stopPolling();
                 setOauthFlow(null);
                 setOauthBusy(false);
-                setError(err instanceof Error ? err.message : String(err));
+                setError(describeError(err));
               });
           },
           Math.max(2, seconds) * 1_000,
@@ -251,7 +256,7 @@ export default function AddAccountModal({
 
   const startMicrosoftLogin = async () => {
     if (!oauthConfigured) {
-      setError("尚未配置 Microsoft 登录，请先在 设置 → 账户登录 中填写 client ID");
+      setError(i18n.t("accounts.add.microsoft.notConfigured"));
       return;
     }
     setOauthBusy(true);
@@ -278,7 +283,7 @@ export default function AddAccountModal({
       beginPolling(flow.flowId, flow.interval);
     } catch (err) {
       setOauthBusy(false);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     }
   };
 
@@ -296,7 +301,7 @@ export default function AddAccountModal({
       return;
     }
     if (!email.trim() || !password) {
-      setError("请填写邮箱和密码/授权码");
+      setError(i18n.t("accounts.add.missingCredentials"));
       return;
     }
     const input: CreateAccountInput = {
@@ -308,33 +313,33 @@ export default function AddAccountModal({
       avatar: avatar || undefined,
     };
     if (isCustom) {
-      const parsePort = (value: string, label: string): number => {
+      const parsePort = (value: string, fieldKey: string): number => {
         const port = Number(value.trim());
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          throw new Error(`${label}请填 1–65535 之间的数字`);
+          throw new Error(i18n.t("accounts.add.portInvalid", { field: i18n.t(fieldKey) }));
         }
         return port;
       };
       if (!imapHost.trim()) {
-        setError("请填写收信服务器");
+        setError(i18n.t("accounts.add.imapHostMissing"));
         return;
       }
       if (!smtpHost.trim()) {
-        setError("请填写发信服务器");
+        setError(i18n.t("accounts.add.smtpHostMissing"));
         return;
       }
       try {
         input.servers = {
           imapHost: imapHost.trim(),
-          imapPort: parsePort(imapPort, "收信端口"),
+          imapPort: parsePort(imapPort, "providers.fields.imapPort"),
           imapSecurity,
           smtpHost: smtpHost.trim(),
-          smtpPort: parsePort(smtpPort, "发信端口"),
+          smtpPort: parsePort(smtpPort, "providers.fields.smtpPort"),
           smtpSecurity,
           username: customUser.trim() || undefined,
         };
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(describeError(err));
         return;
       }
     }
@@ -350,7 +355,7 @@ export default function AddAccountModal({
       setAvatar("");
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -381,15 +386,15 @@ export default function AddAccountModal({
   };
 
   const guideHeading = isOauth
-    ? "使用 Microsoft 账号登录"
+    ? t("accounts.add.guide.oauthTitle")
     : isCustom
-      ? "填写服务器设置"
-      : `如何获取「${preset.authLabel}」？`;
+      ? t("accounts.add.guide.customTitle")
+      : t("accounts.add.guide.howTo", { label: t(preset.authLabel) });
   const guideIntro = isOauth
-    ? "点击右下角「使用 Microsoft 登录」，浏览器会打开登录页；把弹窗里生成的一次性代码粘进去即可。"
+    ? t("accounts.add.guide.oauthIntro")
     : isCustom
-      ? "参数由邮箱服务商提供，填写后会自动测试连接。"
-      : "在浏览器中完成下面的步骤，再回来粘贴。";
+      ? t("accounts.add.guide.customIntro")
+      : t("accounts.add.guide.presetIntro");
 
   return (
     <div
@@ -403,7 +408,7 @@ export default function AddAccountModal({
         className="modal add-account"
         role="dialog"
         aria-modal="true"
-        aria-label="添加邮箱账号"
+        aria-label={t("accounts.add.title")}
       >
         <header className="add-account-header">
           <div className="modal-title">
@@ -411,16 +416,16 @@ export default function AddAccountModal({
               <img src={appIcon} alt="" draggable={false} />
             </span>
             <div className="modal-title-text">
-              <h2>添加邮箱账号</h2>
-              <p>选择服务商，安全连接你的邮箱</p>
+              <h2>{t("accounts.add.title")}</h2>
+              <p>{t("accounts.add.subtitle")}</p>
             </div>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} title="关闭">
+          <button type="button" className="icon-button" onClick={onClose} title={t("common.close")}>
             <CloseIcon size={18} />
           </button>
         </header>
 
-        <div className="provider-picker" role="group" aria-label="邮箱服务商">
+        <div className="provider-picker" role="group" aria-label={t("accounts.add.providers")}>
           {PROVIDER_ORDER.map((id) => {
             const item = PROVIDERS[id];
             return (
@@ -429,14 +434,14 @@ export default function AddAccountModal({
                 key={id}
                 className={`provider-tile ${provider === id ? "active" : ""}`}
                 aria-pressed={provider === id}
-                aria-label={item.name}
-                title={item.name}
+                aria-label={t(item.name)}
+                title={t(item.name)}
                 onClick={() => setProvider(id)}
               >
                 <span className="provider-tile-icon">
                   <ProviderIcon provider={id} size={id === "qq" ? 27 : 29} />
                 </span>
-                <span className="provider-tile-name">{item.name}</span>
+                <span className="provider-tile-name">{t(item.name)}</span>
               </button>
             );
           })}
@@ -460,33 +465,36 @@ export default function AddAccountModal({
             {oauthFlow ? (
               <div className="oauth-wait" role="status">
                 <div className="oauth-wait-title">
-                  <span className="spinner" /> 等待 Microsoft 授权…
+                  <span className="spinner" /> {t("accounts.add.oauth.waiting")}
                 </div>
                 <p>
-                  在浏览器中打开{" "}
-                  <button
-                    type="button"
-                    className="guide-link inline"
-                    onClick={() => openGuide(oauthFlow.verificationUri)}
-                  >
-                    Microsoft 登录页
-                    <ArrowUpRightIcon size={12} />
-                  </button>
-                  ，粘贴或输入下面的一次性代码，再点「允许访问」：
+                  <Trans
+                    i18nKey="accounts.add.oauth.instructions"
+                    components={{
+                      link: (
+                        <button
+                          type="button"
+                          className="guide-link inline"
+                          onClick={() => openGuide(oauthFlow.verificationUri)}
+                        />
+                      ),
+                      icon: <ArrowUpRightIcon size={12} />,
+                    }}
+                  />
                 </p>
                 {copied ? (
-                  <p className="oauth-copied-hint">代码已复制，可以直接粘贴。</p>
+                  <p className="oauth-copied-hint">{t("accounts.add.oauth.copied")}</p>
                 ) : null}
                 <div className="oauth-code">
                   <code>{oauthFlow.userCode}</code>
                   <button type="button" className="oauth-copy" onClick={() => void copyUserCode()}>
-                    {copied ? "已复制" : "复制"}
+                    {t(copied ? "common.copied" : "common.copy")}
                   </button>
                 </div>
                 <div className="oauth-wait-foot">
-                  <span>授权完成后会自动继续，无需回来点按钮。</span>
+                  <span>{t("accounts.add.oauth.autoContinue")}</span>
                   <button type="button" className="guide-link" onClick={cancelOauth}>
-                    取消登录
+                    {t("accounts.add.oauth.cancel")}
                   </button>
                 </div>
               </div>
@@ -499,20 +507,14 @@ export default function AddAccountModal({
                         <LockIcon size={17} />
                       </span>
                       <div>
-                        <strong>通过 Microsoft 登录</strong>
-                        <p>
-                          支持 Outlook、Hotmail 和 Microsoft 365 邮箱。点击后会生成一次性代码并打开
-                          Microsoft 登录页，授权完成后这里会自动完成添加，不需要输入密码。
-                        </p>
+                        <strong>{t("accounts.add.microsoft.title")}</strong>
+                        <p>{t("accounts.add.microsoft.desc")}</p>
                       </div>
                     </div>
                   ) : (
                     <div className="oauth-setup" role="note">
-                      <strong>还需要配置 Microsoft 登录</strong>
-                      <p>
-                        Outlook 使用 Microsoft OAuth。请先在 Azure 门户注册一个「公共客户端」
-                        应用，然后把应用程序(客户端) ID 填到设置里。
-                      </p>
+                      <strong>{t("accounts.add.microsoft.setupTitle")}</strong>
+                      <p>{t("accounts.add.microsoft.setupDesc")}</p>
                       {onOpenSettings && (
                         <button
                           type="button"
@@ -522,7 +524,7 @@ export default function AddAccountModal({
                             onOpenSettings();
                           }}
                         >
-                          打开设置
+                          {t("accounts.add.microsoft.openSettings")}
                           <ArrowUpRightIcon size={12} />
                         </button>
                       )}
@@ -531,7 +533,7 @@ export default function AddAccountModal({
                 ) : (
                   <>
                     <label className="field">
-                      <span>邮箱地址</span>
+                      <span>{t("accounts.add.email")}</span>
                       <input
                         type="email"
                         autoFocus
@@ -544,12 +546,16 @@ export default function AddAccountModal({
                     </label>
 
                     <div className="field">
-                      <label htmlFor="add-account-password">{preset.authLabel}</label>
+                      <label htmlFor="add-account-password">{t(preset.authLabel)}</label>
                       <span className="password-input">
                         <input
                           id="add-account-password"
                           type={showPassword ? "text" : "password"}
-                          placeholder={PASSWORD_PLACEHOLDERS[provider]}
+                          placeholder={
+                            PASSWORD_PLACEHOLDERS[provider]
+                              ? t(PASSWORD_PLACEHOLDERS[provider])
+                              : ""
+                          }
                           value={password}
                           onChange={(event) => setPassword(event.target.value)}
                           autoComplete="current-password"
@@ -558,7 +564,9 @@ export default function AddAccountModal({
                         <button
                           type="button"
                           className="field-eye"
-                          aria-label={showPassword ? "隐藏授权码" : "显示授权码"}
+                          aria-label={t(
+                            showPassword ? "accounts.add.hideSecret" : "accounts.add.showSecret",
+                          )}
                           aria-pressed={showPassword}
                           onClick={() => setShowPassword((value) => !value)}
                         >
@@ -571,11 +579,11 @@ export default function AddAccountModal({
                       <div className="server-fields">
                         <div className="server-group">
                           <span className="server-group-title">
-                            收信服务器 <em className="field-optional">IMAP</em>
+                            {t("accounts.add.imapGroup")} <em className="field-optional">IMAP</em>
                           </span>
                           <div className="server-row">
                             <label className="field server-host">
-                              <span>服务器</span>
+                              <span>{t("accounts.add.server")}</span>
                               <input
                                 type="text"
                                 placeholder="imap.example.com"
@@ -587,7 +595,7 @@ export default function AddAccountModal({
                               />
                             </label>
                             <label className="field server-port">
-                              <span>端口</span>
+                              <span>{t("accounts.add.port")}</span>
                               <input
                                 type="text"
                                 inputMode="numeric"
@@ -597,7 +605,7 @@ export default function AddAccountModal({
                               />
                             </label>
                             <label className="field server-security">
-                              <span>加密</span>
+                              <span>{t("accounts.add.securityLabel")}</span>
                               <select
                                 value={imapSecurity}
                                 onChange={(event) =>
@@ -606,7 +614,7 @@ export default function AddAccountModal({
                               >
                                 {SECURITY_OPTIONS.map((option) => (
                                   <option key={option.value} value={option.value}>
-                                    {option.label}
+                                    {option.labelKey ? t(option.labelKey) : option.label}
                                   </option>
                                 ))}
                               </select>
@@ -616,11 +624,11 @@ export default function AddAccountModal({
 
                         <div className="server-group">
                           <span className="server-group-title">
-                            发信服务器 <em className="field-optional">SMTP</em>
+                            {t("accounts.add.smtpGroup")} <em className="field-optional">SMTP</em>
                           </span>
                           <div className="server-row">
                             <label className="field server-host">
-                              <span>服务器</span>
+                              <span>{t("accounts.add.server")}</span>
                               <input
                                 type="text"
                                 placeholder="smtp.example.com"
@@ -631,7 +639,7 @@ export default function AddAccountModal({
                               />
                             </label>
                             <label className="field server-port">
-                              <span>端口</span>
+                              <span>{t("accounts.add.port")}</span>
                               <input
                                 type="text"
                                 inputMode="numeric"
@@ -641,7 +649,7 @@ export default function AddAccountModal({
                               />
                             </label>
                             <label className="field server-security">
-                              <span>加密</span>
+                              <span>{t("accounts.add.securityLabel")}</span>
                               <select
                                 value={smtpSecurity}
                                 onChange={(event) =>
@@ -650,7 +658,7 @@ export default function AddAccountModal({
                               >
                                 {SECURITY_OPTIONS.map((option) => (
                                   <option key={option.value} value={option.value}>
-                                    {option.label}
+                                    {option.labelKey ? t(option.labelKey) : option.label}
                                   </option>
                                 ))}
                               </select>
@@ -660,7 +668,8 @@ export default function AddAccountModal({
 
                         <label className="field">
                           <span>
-                            用户名 <em className="field-optional">可选，默认使用邮箱地址</em>
+                            {t("accounts.add.username")}{" "}
+                            <em className="field-optional">{t("accounts.add.usernameHint")}</em>
                           </span>
                           <input
                             type="text"
@@ -680,12 +689,13 @@ export default function AddAccountModal({
                   <div className="field-row">
                     <label className="field">
                       <span>
-                        显示名称 <em className="field-optional">可选</em>
+                        {t("accounts.add.displayName")}{" "}
+                        <em className="field-optional">{t("accounts.add.optional")}</em>
                       </span>
                       <input
                         type="text"
                         maxLength={60}
-                        placeholder="例如：工作邮箱"
+                        placeholder={t("accounts.add.displayNamePlaceholder")}
                         value={displayName}
                         onChange={(event) => setDisplayName(event.target.value)}
                       />
@@ -693,32 +703,34 @@ export default function AddAccountModal({
 
                     <label className="field">
                       <span>
-                        发件人名称 <em className="field-optional">可选</em>
+                        {t("accounts.add.senderName")}{" "}
+                        <em className="field-optional">{t("accounts.add.optional")}</em>
                       </span>
                       <input
                         type="text"
                         maxLength={60}
-                        placeholder="默认同显示名称"
+                        placeholder={t("accounts.add.senderNamePlaceholder")}
                         value={senderName}
                         onChange={(event) => setSenderName(event.target.value)}
                       />
                     </label>
                   </div>
-                  <p className="field-hint">
-                    发件人名称只在写邮件时显示给收件人；留空则使用显示名称。
-                  </p>
+                  <p className="field-hint">{t("accounts.add.senderNameHint")}</p>
                 </div>
 
                 <div className="avatar-field">
                   <span className="field-label">
-                    头像 <em className="field-optional">可选</em>
+                    {t("accounts.add.avatar")}{" "}
+                    <em className="field-optional">{t("accounts.add.optional")}</em>
                   </span>
                   <div className="avatar-picker">
                     <button
                       type="button"
                       className="avatar-picker-button"
                       onClick={() => void chooseAvatar()}
-                      aria-label={avatar ? "更换头像" : "选择头像"}
+                      aria-label={t(
+                        avatar ? "accounts.add.changeAvatar" : "accounts.add.chooseAvatar",
+                      )}
                       disabled={avatarBusy}
                     >
                       {avatar ? (
@@ -745,7 +757,7 @@ export default function AddAccountModal({
                           onClick={() => void chooseAvatar()}
                           disabled={avatarBusy}
                         >
-                          {avatar ? "更换图片" : "选择图片"}
+                          {t(avatar ? "accounts.add.changeImage" : "accounts.add.chooseImage")}
                         </button>
                         {avatar && (
                           <button
@@ -754,13 +766,11 @@ export default function AddAccountModal({
                             onClick={() => setAvatar("")}
                             disabled={avatarBusy}
                           >
-                            移除
+                            {t("common.remove")}
                           </button>
                         )}
                       </div>
-                      <span className="avatar-picker-hint">
-                        支持 PNG、JPEG、GIF、WebP，方形照片效果最好
-                      </span>
+                      <span className="avatar-picker-hint">{t("accounts.add.avatarHint")}</span>
                     </div>
                   </div>
                 </div>
@@ -770,12 +780,10 @@ export default function AddAccountModal({
             </div>
 
             <footer className="modal-footer">
-              <span className="privacy-note">
-                凭据只保存在 macOS 钥匙串，不写入数据库。
-              </span>
+              <span className="privacy-note">{t("accounts.add.privacy")}</span>
               <div className="modal-buttons">
                 <button type="button" className="secondary" onClick={onClose} disabled={busy}>
-                  取消
+                  {t("common.cancel")}
                 </button>
                 <button
                   type="submit"
@@ -785,24 +793,27 @@ export default function AddAccountModal({
                   {busy || oauthBusy ? <span className="spinner" /> : null}
                   {isOauth
                     ? oauthBusy
-                      ? "正在连接…"
-                      : "使用 Microsoft 登录"
+                      ? t("common.connecting")
+                      : t("accounts.add.microsoft.signIn")
                     : busy
-                      ? "正在连接…"
-                      : "测试并添加"}
+                      ? t("common.connecting")
+                      : t("accounts.add.testAndAdd")}
                 </button>
               </div>
             </footer>
           </form>
 
-          <aside className="add-account-guide" aria-label={`${preset.name} 连接指引`}>
+          <aside
+            className="add-account-guide"
+            aria-label={t("accounts.add.guide.label", { provider: t(preset.name) })}
+          >
             <div className="guide-provider">
               <span className="guide-provider-icon">
                 <ProviderIcon provider={provider} size={30} />
               </span>
               <div className="guide-provider-text">
-                <strong>{preset.name}</strong>
-                <span>{preset.authHint}</span>
+                <strong>{t(preset.name)}</strong>
+                <span>{t(preset.authHint)}</span>
               </div>
             </div>
 
@@ -816,19 +827,19 @@ export default function AddAccountModal({
                 <li>
                   <span className="guide-step-index">1</span>
                   <div className="guide-step-body">
-                    <p>点击右下角「使用 Microsoft 登录」</p>
+                    <p>{t("accounts.add.guide.oauthStep1")}</p>
                   </div>
                 </li>
                 <li>
                   <span className="guide-step-index">2</span>
                   <div className="guide-step-body">
-                    <p>在浏览器页面粘贴弹窗里显示的一次性代码</p>
+                    <p>{t("accounts.add.guide.oauthStep2")}</p>
                   </div>
                 </li>
                 <li>
                   <span className="guide-step-index">3</span>
                   <div className="guide-step-body">
-                    <p>登录并点「允许访问」</p>
+                    <p>{t("accounts.add.guide.oauthStep3")}</p>
                   </div>
                 </li>
               </ol>
@@ -838,13 +849,13 @@ export default function AddAccountModal({
                   <li key={step.url}>
                     <span className="guide-step-index">{index + 1}</span>
                     <div className="guide-step-body">
-                      <p>{step.text}</p>
+                      <p>{t(step.text)}</p>
                       <button
                         type="button"
                         className="guide-link"
                         onClick={() => openGuide(step.url)}
                       >
-                        {step.action}
+                        {t(step.action)}
                         <ArrowUpRightIcon size={13} />
                       </button>
                     </div>
@@ -856,16 +867,16 @@ export default function AddAccountModal({
             {isCustom && (
               <ul className="guide-server-tips">
                 <li>
-                  <strong>IMAP</strong> 993（TLS）或 143（STARTTLS）
+                  <Trans i18nKey="accounts.add.guide.imapTip" components={{ strong: <strong /> }} />
                 </li>
                 <li>
-                  <strong>SMTP</strong> 465（TLS）或 587（STARTTLS）
+                  <Trans i18nKey="accounts.add.guide.smtpTip" components={{ strong: <strong /> }} />
                 </li>
-                <li>用户名通常是完整邮箱地址</li>
+                <li>{t("accounts.add.guide.usernameTip")}</li>
               </ul>
             )}
 
-            <p className="guide-note">{preset.help}</p>
+            <p className="guide-note">{t(preset.help)}</p>
 
             <div className="guide-tip">
               <span className="guide-tip-icon">
@@ -874,18 +885,18 @@ export default function AddAccountModal({
               <div className="guide-tip-copy">
                 {isOauth ? (
                   <>
-                    <strong>随时可以撤销</strong>
-                    <span>登录令牌可在 Microsoft 账号的「应用和网站」中单独移除。</span>
+                    <strong>{t("accounts.add.tip.title")}</strong>
+                    <span>{t("accounts.add.tip.oauth")}</span>
                   </>
                 ) : (
                   <>
-                    <strong>随时可以撤销</strong>
+                    <strong>{t("accounts.add.tip.title")}</strong>
                     <span>
                       {isCustom
-                        ? "密码或授权码只用于连接这台服务器，可随时在服务商处修改。"
+                        ? t("accounts.add.tip.custom")
                         : provider === "icloud"
-                          ? "App 专用密码可在 Apple 账号页面单独撤销，不影响 Apple 账号密码。"
-                          : "授权码不是登录密码，可在邮箱网页端单独停用，泄漏风险更小。"}
+                          ? t("accounts.add.tip.icloud")
+                          : t("accounts.add.tip.code")}
                     </span>
                   </>
                 )}
@@ -894,7 +905,13 @@ export default function AddAccountModal({
 
             <div className="guide-security">
               <LockIcon size={13} />
-              <span>{isOauth ? "登录令牌只保存在 macOS 钥匙串" : "凭据只保存在 macOS 钥匙串"}</span>
+              <span>
+                {t(
+                  isOauth
+                    ? "accounts.add.tokenKeychain"
+                    : "accounts.add.credentialsKeychain",
+                )}
+              </span>
             </div>
           </aside>
         </div>

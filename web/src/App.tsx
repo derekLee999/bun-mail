@@ -54,7 +54,11 @@ import {
   loadListWidth,
   saveListWidth,
 } from "./lib/list-layout.ts";
-import { fullDate, mailboxDisplayName, personLabel } from "./lib/format.ts";
+import { fullDate, joinNames, mailboxDisplayName, personLabel } from "./lib/format.ts";
+import { describeError, noticeText } from "./lib/errors.ts";
+import { currentLocale } from "./lib/locale.ts";
+import { i18n } from "./i18n.ts";
+import { useCurrentLocale, useLocalePreference } from "./lib/useLocale.ts";
 import { copyText } from "./lib/clipboard.ts";
 import { useModalFocus } from "./lib/modal-focus.ts";
 import { fileToAvatarDataUrl } from "./lib/avatar.ts";
@@ -101,6 +105,9 @@ import {
 } from "./lib/session.ts";
 import type { TranslateTarget } from "@shared/translate";
 import type { AccountImportResult } from "@shared/bmail";
+import type { Locale } from "@shared/i18n/index.ts";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 
 const PAGE_SIZE = 50;
 /** How many threads of the visible page ask for their body text ahead of time. */
@@ -117,9 +124,10 @@ const NEXT_LIST_FILTER: Record<ListFilter, ListFilter> = {
   unread: "all",
 };
 
+/** i18n keys; the toolbar phrases them. */
 const LIST_FILTER_LABEL: Record<ListFilter, string> = {
-  all: "全部",
-  unread: "未读",
+  all: "app.filter.all",
+  unread: "app.filter.unread",
 };
 
 /**
@@ -154,27 +162,32 @@ function selectionTitle(
   accounts: Account[],
   mailboxes: Mailbox[],
   query: string,
+  t: TFunction,
+  locale: Locale,
 ): string {
-  if (query.trim()) return `搜索：${query.trim()}`;
-  if (selection.kind === "unified") return "统一收件箱";
-  if (selection.kind === "sent") return "已发送";
-  if (selection.kind === "flagged") return "红旗邮件";
+  if (query.trim()) return t("app.title.search", { query: query.trim() });
+  if (selection.kind === "unified") return t("app.title.unified");
+  if (selection.kind === "sent") return t("app.title.sent");
+  if (selection.kind === "flagged") return t("app.title.flagged");
   if (selection.kind === "account") {
     // An account selection is its inbox; the title shows the account's
     // display name rather than the raw address.
-    return accounts.find((account) => account.id === selection.accountId)?.displayName ?? "收件箱";
+    return (
+      accounts.find((account) => account.id === selection.accountId)?.displayName ??
+      t("app.title.inbox")
+    );
   }
   const mailbox = mailboxes.find(
     (box) => box.accountId === selection.accountId && box.path === selection.path,
   );
-  if (!mailbox) return "文件夹";
+  if (!mailbox) return t("app.title.folder");
   if (mailbox.role === "inbox") {
     return (
       accounts.find((account) => account.id === selection.accountId)?.displayName ??
-      mailboxDisplayName(mailbox)
+      mailboxDisplayName(mailbox, locale)
     );
   }
-  return mailboxDisplayName(mailbox);
+  return mailboxDisplayName(mailbox, locale);
 }
 
 function selectionAccountId(selection: Selection): string | null {
@@ -195,6 +208,9 @@ function quotedText(body: MessageBody | undefined): string {
 }
 
 export default function App() {
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
+  const { localePreference, changeLocalePreference } = useLocalePreference();
   const { themePreference, changeThemePreference } = useThemePreference();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
@@ -232,7 +248,7 @@ export default function App() {
   /** Rows picked for a batch action, and the row a Shift+click range starts from. */
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [anchorId, setAnchorId] = useState<number | null>(null);
-  /** Folder list opened by "移动到…" in the batch bar or a row menu. */
+  /** Folder list opened by "Move to…" in the batch bar or a row menu. */
   const [moveMenu, setMoveMenu] = useState<{
     threadIds: number[];
     x: number;
@@ -250,7 +266,7 @@ export default function App() {
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const listPaneRef = useRef<HTMLElement | null>(null);
-  /** "移动到…" button of the batch bar, to place the folder list under it. */
+  /** "Move to…" button of the batch bar, to place the folder list under it. */
   const batchMoveRef = useRef<HTMLButtonElement | null>(null);
   const selectionRef = useRef(selection);
   const queryRef = useRef(query);
@@ -321,7 +337,7 @@ export default function App() {
     );
   }, []);
 
-  /** "全选本页": every row the list has loaded so far. */
+  /** "Select this page": every row the list has loaded so far. */
   const selectAllVisible = useCallback(() => {
     const order = threadsRef.current.map((thread) => thread.id);
     setSelectedIds(new Set(order));
@@ -350,8 +366,8 @@ export default function App() {
   const trashMode = selection.kind === "mailbox" && selection.role === "trash";
   // In the Spam folder the junk action turns into "not junk".
   const spamMode = selection.kind === "mailbox" && selection.role === "spam";
-  // "恢复到收件箱" belongs to Trash; the Spam view already offers
-  // "这不是垃圾", which does the same thing.
+  // "Move to Inbox" belongs to Trash; the Spam view already offers
+  // "Not junk", which does the same thing.
   const showRestore = trashMode;
   const searchActive = query.trim().length > 0;
 
@@ -417,7 +433,7 @@ export default function App() {
       setBackendError(null);
       return true;
     } catch (error) {
-      setBackendError(error instanceof Error ? error.message : String(error));
+      setBackendError(describeError(error));
       return false;
     }
   }, []);
@@ -512,7 +528,7 @@ export default function App() {
         }
       } catch (error) {
         if (requestId === threadsReq.current) {
-          showToast(error instanceof Error ? error.message : String(error));
+          showToast(describeError(error));
         }
       } finally {
         if (requestId === threadsReq.current) setThreadsLoading(false);
@@ -570,7 +586,7 @@ export default function App() {
         if (options?.markRead !== false) markThreadRead(result);
       } catch (error) {
         if (requestId === detailReq.current && !options?.silent) {
-          showToast(error instanceof Error ? error.message : String(error));
+          showToast(describeError(error));
         }
       } finally {
         if (requestId === detailReq.current) setDetailLoading(false);
@@ -596,7 +612,7 @@ export default function App() {
           return next;
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = describeError(error);
         setBodyErrors((previous) => ({ ...previous, [messageId]: message }));
       } finally {
         setBodyLoading((previous) => {
@@ -644,7 +660,7 @@ export default function App() {
         scheduleRefresh();
       } catch (error) {
         updateMessage(message.id, { isStarred: message.isStarred });
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [scheduleRefresh, showToast, updateMessage],
@@ -659,7 +675,7 @@ export default function App() {
         scheduleRefresh();
       } catch (error) {
         updateMessage(message.id, { isUnread: message.isUnread });
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [scheduleRefresh, showToast, updateMessage],
@@ -687,7 +703,7 @@ export default function App() {
       });
       try {
         await api.threadFlags(thread.id, { isUnread: unread });
-        showToast(unread ? "已标记为未读" : "已标记为已读");
+        showToast(i18n.t(unread ? "app.toast.markedUnread" : "app.toast.markedRead"));
         scheduleRefresh();
       } catch (error) {
         setThreads((previous) =>
@@ -696,7 +712,7 @@ export default function App() {
           ),
         );
         if (previousDetail) setDetail(previousDetail);
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [detail, scheduleRefresh, showToast],
@@ -752,15 +768,23 @@ export default function App() {
               accounts.find((account) => account.id === failure.accountId)?.email ??
               failure.path,
           )
-          .join("、");
-        showToast(`部分账号未能标为已读：${failed}（${result.failures[0].error}）`);
+          .join(i18n.t("common.listSeparator"));
+        showToast(
+          i18n.t("app.toast.markAllPartial", {
+            count: result.failures.length,
+            failed,
+            error: noticeText(result.failures[0].error) ?? "",
+          }),
+        );
       } else {
         showToast(
-          result.updated > 0 ? `已将 ${result.updated} 封邮件标为已读` : "没有未读邮件",
+          result.updated > 0
+            ? i18n.t("app.toast.markedAllRead", { count: result.updated })
+            : i18n.t("app.toast.noUnread"),
         );
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      showToast(describeError(error));
     } finally {
       setMarkingAllRead(false);
       // The server already holds the new state; reload the list, the sidebar
@@ -781,7 +805,11 @@ export default function App() {
   ]);
 
   const confirmAction = useCallback(
-    (title: string, message: string, confirmLabel = "删除"): Promise<boolean> => {
+    (
+      title: string,
+      message: string,
+      confirmLabel = i18n.t("app.confirm.delete"),
+    ): Promise<boolean> => {
       confirmRef.current?.resolve(false);
       return new Promise((resolve) => {
         const request: ConfirmRequest = { title, message, confirmLabel, resolve };
@@ -847,7 +875,11 @@ export default function App() {
       const permanent = trashMode;
       if (
         permanent &&
-        !(await confirmAction("彻底删除邮件", "彻底删除后无法恢复。", "彻底删除"))
+        !(await confirmAction(
+          i18n.t("app.confirm.permanentDeleteTitle"),
+          i18n.t("app.confirm.permanentDeleteMessage"),
+          i18n.t("app.confirm.permanentDeleteConfirm"),
+        ))
       ) {
         return;
       }
@@ -865,15 +897,17 @@ export default function App() {
         const result = await api.deleteThread(thread.id, { permanent });
         showToast(
           permanent
-            ? "邮件已彻底删除"
+            ? i18n.t("app.toast.permanentlyDeleted")
             : result.trashed
-              ? "邮件已移到「已删除」"
-              : "邮件已删除",
+              ? i18n.t("app.toast.movedToTrash", {
+                  folder: i18n.t("common.mailbox.role.trash"),
+                })
+              : i18n.t("app.toast.deleted"),
         );
         if (!permanent && result.trashed) resyncTrash([thread.accountId]);
         scheduleRefresh();
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
         void refreshThreads(false);
         void refreshMailboxes();
       }
@@ -892,27 +926,40 @@ export default function App() {
   const deleteMessage = useCallback(
     async (message: MessageDetail) => {
       if (message.isDraft) {
-        if (!(await confirmAction("删除草稿", "删除后无法恢复。", "删除草稿"))) return;
+        if (
+          !(await confirmAction(
+            i18n.t("app.confirm.deleteDraftTitle"),
+            i18n.t("app.confirm.deleteDraftMessage"),
+            i18n.t("app.confirm.deleteDraftConfirm"),
+          ))
+        )
+          return;
         try {
           await api.discardDraft(message.id);
-          showToast("草稿已删除");
+          showToast(i18n.t("app.toast.draftDeleted"));
           setSelectedThreadId(null);
           setDetail(null);
           scheduleRefresh();
         } catch (error) {
-          showToast(error instanceof Error ? error.message : String(error));
+          showToast(describeError(error));
         }
         return;
       }
-      if (!(await confirmAction("删除邮件", "邮件会移动到垃圾箱。", "删除"))) return;
+      if (
+        !(await confirmAction(
+          i18n.t("app.confirm.deleteMessageTitle"),
+          i18n.t("app.confirm.deleteMessageMessage"),
+        ))
+      )
+        return;
       try {
         await api.deleteMessage(message.id);
-        showToast("邮件已删除");
+        showToast(i18n.t("app.toast.deleted"));
         setSelectedThreadId(null);
         setDetail(null);
         scheduleRefresh();
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [confirmAction, scheduleRefresh, showToast],
@@ -922,7 +969,7 @@ export default function App() {
     (message: MessageDetail) => {
       updateMessage(message.id, { showImages: true });
       void api.setShowImages(message.id, true).catch((error) => {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       });
     },
     [showToast, updateMessage],
@@ -947,7 +994,7 @@ export default function App() {
             body = await api.body(message.id);
           } catch (error) {
             // The composer still opens; the quote says the body is missing.
-            showToast(error instanceof Error ? error.message : String(error));
+            showToast(describeError(error));
           }
         }
         const quoted = quotedText(body);
@@ -978,7 +1025,7 @@ export default function App() {
         let quoteHeaderText: string;
         let quotedHtml: string;
         if (mode === "forward") {
-          const lines = forwardQuoteLines(message);
+          const lines = forwardQuoteLines(message, currentLocale());
           quoteHeaderHtml = lines.map(escapeHtml).join("<br>");
           quoteHeaderText = lines.join("\n");
           // A forward that could not load the original says so; one whose
@@ -987,16 +1034,17 @@ export default function App() {
             ? escapeHtml(quoted).replace(/\n/g, "<br>")
             : body
               ? ""
-              : "（原邮件正文未加载）";
+              : i18n.t("mail.bodyNotLoaded");
         } else {
-          const quoteHeader = `${fullDate(
-            message.dateSent || message.dateReceived,
-          )}，${personLabel(message.from)} 写道：`;
+          const quoteHeader = i18n.t("mail.reply.attribution", {
+            date: fullDate(message.dateSent || message.dateReceived, currentLocale()),
+            name: personLabel(message.from),
+          });
           quoteHeaderHtml = escapeHtml(quoteHeader);
           quoteHeaderText = quoteHeader;
           quotedHtml = quoted
             ? escapeHtml(quoted).replace(/\n/g, "<br>")
-            : "（原邮件正文未加载）";
+            : i18n.t("mail.bodyNotLoaded");
         }
 
         let attachments: OutgoingAttachment[] | undefined;
@@ -1029,9 +1077,9 @@ export default function App() {
           }
           attachments = loaded;
           if (skipped > 0) {
-            showToast(`部分附件超过大小限制，已跳过 ${skipped} 个`);
+            showToast(i18n.t("app.toast.attachmentsSkipped", { count: skipped }));
           }
-          if (failed > 0) showToast("部分附件未能加载");
+          if (failed > 0) showToast(i18n.t("app.toast.attachmentsFailed"));
         }
 
         setComposer({
@@ -1084,7 +1132,7 @@ export default function App() {
         }
       } catch (error) {
         // Nothing changed on screen: the conversation stays where it was.
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [detail, loadThread, scheduleRefresh, showToast],
@@ -1095,7 +1143,12 @@ export default function App() {
       const folder = mailboxes.find(
         (box) => box.accountId === detail?.thread.accountId && box.path === path,
       );
-      void moveOpenThread(path, `已移动到「${folder ? mailboxDisplayName(folder) : path}」`);
+      void moveOpenThread(
+        path,
+        i18n.t("app.toast.movedTo", {
+          folder: folder ? mailboxDisplayName(folder, currentLocale()) : path,
+        }),
+      );
     },
     [detail, mailboxes, moveOpenThread],
   );
@@ -1113,9 +1166,9 @@ export default function App() {
       if (
         request.action === "delete" &&
         !(await confirmAction(
-          "彻底删除邮件",
-          `彻底删除选中的 ${ids.length} 个会话？删除后无法恢复。`,
-          "彻底删除",
+          i18n.t("app.confirm.permanentDeleteTitle"),
+          i18n.t("app.confirm.permanentDeleteThreads", { count: ids.length }),
+          i18n.t("app.confirm.permanentDeleteConfirm"),
         ))
       ) {
         return;
@@ -1151,7 +1204,7 @@ export default function App() {
           }
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [confirmAction, loadThread, resyncTrash, scheduleRefresh, showToast, trashMode],
@@ -1161,7 +1214,7 @@ export default function App() {
     setMoveMenu({ threadIds, x, y });
   }, []);
 
-  // Folders "移动到…" offers for the rows it was opened for, grouped by
+  // Folders "Move to…" offers for the rows it was opened for, grouped by
   // account: a folder path only means something inside its own account.
   const moveMenuGroups = useMemo<MoveFolderGroup[]>(() => {
     if (!moveMenu) return [];
@@ -1202,22 +1255,22 @@ export default function App() {
     if (selection.kind !== "mailbox" || selection.role !== "trash" || emptyingTrash) return;
     const { accountId, path } = selection;
     const confirmed = await confirmAction(
-      "清空垃圾箱",
-      "垃圾箱里的邮件会被永久删除，无法恢复。",
-      "清空",
+      i18n.t("app.confirm.emptyTrashTitle"),
+      i18n.t("app.confirm.emptyTrashMessage"),
+      i18n.t("app.confirm.emptyTrashConfirm"),
     );
     if (!confirmed) return;
     setEmptyingTrash(true);
     try {
       const result = await api.emptyMailbox({ accountId, path });
-      showToast(`已清空 ${result.deleted} 封邮件`);
+      showToast(i18n.t("app.toast.emptied", { count: result.deleted }));
       clearSelection();
       // Everything the reader showed came from this folder.
       setSelectedThreadId(null);
       setDetail(null);
       scheduleRefresh();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      showToast(describeError(error));
     } finally {
       setEmptyingTrash(false);
     }
@@ -1244,7 +1297,7 @@ export default function App() {
           draftMessageId: message.id,
         });
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       } finally {
         setOpeningDraft(false);
       }
@@ -1252,7 +1305,7 @@ export default function App() {
     [openingDraft, showToast],
   );
 
-  // The list's "写邮件" action must open the draft exactly like the reader
+  // The list's "Compose" action must open the draft exactly like the reader
   // header: load the conversation, pick the same draft message, then reuse
   // writeDraft so the composer seed stays identical.
   const writeDraftFromList = useCallback(
@@ -1264,12 +1317,12 @@ export default function App() {
           [...detail.messages].reverse().find((message) => message.isDraft) ??
           detail.messages[detail.messages.length - 1];
         if (!draftMessage) {
-          showToast("找不到草稿");
+          showToast(i18n.t("app.toast.draftNotFound"));
           return;
         }
         await writeDraft(draftMessage);
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [openingDraft, showToast, writeDraft],
@@ -1279,7 +1332,7 @@ export default function App() {
 
   const openExportAccounts = useCallback(() => {
     if (!accounts.length) {
-      showToast("还没有可导出的账号");
+      showToast(i18n.t("app.toast.nothingToExport"));
       return;
     }
     setExportOpen(true);
@@ -1290,14 +1343,14 @@ export default function App() {
       const file = await pickAccountsFile();
       if (file) setImportFile(file);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      showToast(describeError(error));
     }
   }, [showToast]);
 
   const handleAccountsImported = useCallback(
     (result: AccountImportResult) => {
       if (result.added > 0) {
-        showToast(`已导入 ${result.added} 个账号`);
+        showToast(i18n.t("app.toast.imported", { count: result.added }));
       }
       void refreshAccounts();
       void refreshMailboxes();
@@ -1338,7 +1391,7 @@ export default function App() {
           ? { kind: "mailbox", accountId: account.id, path: inbox.path, role: "inbox" }
           : { kind: "account", accountId: account.id },
       );
-      showToast(`已添加 ${account.email}`);
+      showToast(i18n.t("app.toast.accountAdded", { email: account.email }));
     },
     [refreshAccounts, refreshMailboxes, showToast],
   );
@@ -1347,10 +1400,10 @@ export default function App() {
     async (account: Account) => {
       try {
         await api.reconnect(account.id);
-        showToast(`正在重新连接 ${account.email}`);
+        showToast(i18n.t("app.toast.reconnecting", { email: account.email }));
         setTimeout(() => void refreshAccounts(), 800);
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [refreshAccounts, showToast],
@@ -1359,7 +1412,11 @@ export default function App() {
   const copyAccountAddress = useCallback(
     async (account: Account) => {
       const copied = await copyText(account.email);
-      showToast(copied ? `已复制 ${account.email}` : "复制失败，请手动选择账号地址");
+      showToast(
+        copied
+          ? i18n.t("app.toast.copied", { email: account.email })
+          : i18n.t("app.toast.copyFailed"),
+      );
     },
     [showToast],
   );
@@ -1372,9 +1429,9 @@ export default function App() {
         const avatar = await fileToAvatarDataUrl(file);
         await api.setAccountAvatar(account.id, avatar);
         await refreshAccounts();
-        showToast(`已更新 ${account.email} 的头像`);
+        showToast(i18n.t("app.toast.avatarUpdated", { email: account.email }));
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [refreshAccounts, showToast],
@@ -1384,9 +1441,9 @@ export default function App() {
     async (account: Account) => {
       if (
         !(await confirmAction(
-          "移除账号",
-          `移除 ${account.email}？本地缓存的邮件也会删除。`,
-          "移除",
+          i18n.t("app.confirm.removeAccountTitle"),
+          i18n.t("app.confirm.removeAccountMessage", { email: account.email }),
+          i18n.t("app.confirm.removeAccountConfirm"),
         ))
       ) {
         return;
@@ -1398,9 +1455,9 @@ export default function App() {
         setSelection({ kind: "unified" });
         setSelectedThreadId(null);
         setDetail(null);
-        showToast(`已移除 ${account.email}`);
+        showToast(i18n.t("app.toast.accountRemoved", { email: account.email }));
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       }
     },
     [confirmAction, refreshAccounts, refreshMailboxes, showToast],
@@ -1510,7 +1567,7 @@ export default function App() {
   // initial load
   // The debug shell starts the Bun sidecar next to the webview, so the first
   // API calls can race the backend. Retry until it is reachable instead of
-  // leaving the empty "无法连接本地服务" state on screen.
+  // leaving the empty "Cannot reach the local service" state on screen.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -1553,7 +1610,7 @@ export default function App() {
       })
       .catch((error) => {
         syncedMailboxes.current.delete(key);
-        showToast(error instanceof Error ? error.message : String(error));
+        showToast(describeError(error));
       });
   }, [ready, selection, refreshMailboxes, refreshThreads, showToast]);
 
@@ -1612,7 +1669,7 @@ export default function App() {
         // composer or after a deletion.
         if (event.type === "thread" && event.threadId === selectedRef.current) {
           // The thread may have just been deleted or moved; a background
-          // reload should not surface "会话不存在" over the action's toast.
+          // reload should not surface "conversation not found" over the action's toast.
           // Flag changes keep their new unread state while reloading.
           void loadThread(event.threadId, {
             silent: true,
@@ -1736,7 +1793,7 @@ export default function App() {
     setReloadGuard(reloadGuarded);
   }, [reloadGuarded]);
 
-  // WKWebView's native context menu includes "重新加载" (Reload) on empty
+  // WKWebView's native context menu includes "Reload" on empty
   // areas, panels and modals. The app draws its own menus for mail, threads
   // and accounts, so suppress the native one everywhere except real text
   // controls where cut/copy/paste is expected.
@@ -1875,28 +1932,28 @@ export default function App() {
   }, []);
 
   const title = useMemo(
-    () => selectionTitle(selection, accounts, mailboxes, query),
-    [accounts, mailboxes, query, selection],
+    () => selectionTitle(selection, accounts, mailboxes, query, t, locale),
+    [accounts, mailboxes, query, selection, t, locale],
   );
 
   const emptyTitle = query.trim()
     ? listFilter === "unread"
-      ? "没有匹配的未读邮件"
-      : "没有匹配的邮件"
+      ? t("app.empty.noMatchUnread")
+      : t("app.empty.noMatch")
     : listFilter === "unread"
-      ? "没有未读邮件"
+      ? t("app.empty.noUnread")
       : selection.kind === "unified"
-        ? "收件箱是空的"
+        ? t("app.empty.inboxEmpty")
         : selection.kind === "flagged"
-          ? "没有红旗邮件"
-          : "这里还没有邮件";
+          ? t("app.empty.noFlagged")
+          : t("app.empty.empty");
   const emptyHint = query.trim()
-    ? "换个关键词试试。"
+    ? t("app.empty.hintSearch")
     : listFilter === "unread"
-      ? "再点一次筛选按钮可以查看全部邮件。"
+      ? t("app.empty.hintUnread")
       : selection.kind === "flagged"
-        ? "在邮件上点红旗，即可把收件箱里的邮件设为红旗。"
-        : "新邮件会在后台自动同步到这里。";
+        ? t("app.empty.hintFlagged")
+        : t("app.empty.hintDefault");
 
   const showAccount = selection.kind === "unified" || selection.kind === "sent";
 
@@ -1939,8 +1996,8 @@ export default function App() {
                 <button
                   type="button"
                   className="icon-button"
-                  title="全部标为已读"
-                  aria-label="全部标为已读"
+                  title={t("app.list.markAllRead")}
+                  aria-label={t("app.list.markAllRead")}
                   disabled={markingAllRead}
                   onClick={() => void markAllRead()}
                 >
@@ -1953,12 +2010,12 @@ export default function App() {
                 <button
                   type="button"
                   className="list-text-button"
-                  title="清空垃圾箱"
+                  title={t("app.list.emptyTrash")}
                   disabled={emptyingTrash}
                   onClick={() => void emptyTrash()}
                 >
                   <TrashIcon size={14} />
-                  清空垃圾箱
+                  {t("app.list.emptyTrash")}
                 </button>
               </div>
             )}
@@ -1971,11 +2028,11 @@ export default function App() {
                 ref={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索邮件（/ 聚焦）"
+                placeholder={t("app.list.searchPlaceholder")}
                 spellCheck={false}
               />
               {query && (
-                <button className="icon-button small" onClick={() => setQuery("")} title="清除">
+                <button className="icon-button small" onClick={() => setQuery("")} title={t("app.list.clear")}>
                   <CloseIcon size={14} />
                 </button>
               )}
@@ -1983,24 +2040,26 @@ export default function App() {
             <button
               type="button"
               className={`filter-button ${listFilter === "all" ? "" : "active"}`}
-              aria-label={`邮件筛选：${LIST_FILTER_LABEL[listFilter]}`}
-              title="点击切换：全部 ↔ 未读"
+              aria-label={t("app.list.filterAria", { label: t(LIST_FILTER_LABEL[listFilter]) })}
+              title={t("app.list.filterTitle")}
               onClick={() => setListFilter((current) => NEXT_LIST_FILTER[current])}
             >
               {listFilter === "unread" ? <MailIcon size={14} /> : <InboxIcon size={14} />}
-              <span>{LIST_FILTER_LABEL[listFilter]}</span>
+              <span>{t(LIST_FILTER_LABEL[listFilter])}</span>
             </button>
           </div>
 
           {selectedIds.size > 0 && (
-            <div className="batch-bar" role="toolbar" aria-label="批量操作">
+            <div className="batch-bar" role="toolbar" aria-label={t("app.batch.toolbar")}>
               <div className="batch-info">
-                <span className="batch-count">已选 {selectedIds.size} 项</span>
+                <span className="batch-count">
+                  {t("app.batch.selected", { count: selectedIds.size })}
+                </span>
                 <button type="button" className="link" onClick={selectAllVisible}>
-                  全选本页
+                  {t("app.batch.selectAll")}
                 </button>
                 <button type="button" className="link" onClick={clearSelection}>
-                  取消选择
+                  {t("app.batch.clear")}
                 </button>
               </div>
               {!draftMode && (
@@ -2008,8 +2067,8 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-button small"
-                    title="归档"
-                    aria-label="归档"
+                    title={t("app.batch.archive")}
+                    aria-label={t("app.batch.archive")}
                     onClick={() => void runListAction("archive", [...selectedIds])}
                   >
                     <ArchiveIcon size={15} />
@@ -2018,8 +2077,8 @@ export default function App() {
                     ref={batchMoveRef}
                     type="button"
                     className="icon-button small"
-                    title="移动到…"
-                    aria-label="移动到…"
+                    title={t("app.batch.moveTo")}
+                    aria-label={t("app.batch.moveTo")}
                     aria-haspopup="menu"
                     onClick={() => {
                       const rect = batchMoveRef.current?.getBoundingClientRect();
@@ -2035,8 +2094,8 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-button small"
-                    title={spamMode ? "这不是垃圾" : "标记为垃圾"}
-                    aria-label={spamMode ? "这不是垃圾" : "标记为垃圾"}
+                    title={t(spamMode ? "app.batch.notSpam" : "app.batch.spam")}
+                    aria-label={t(spamMode ? "app.batch.notSpam" : "app.batch.spam")}
                     onClick={() =>
                       void runListAction(spamMode ? "notspam" : "spam", [...selectedIds])
                     }
@@ -2047,8 +2106,8 @@ export default function App() {
                     <button
                       type="button"
                       className="icon-button small"
-                      title="恢复到收件箱"
-                      aria-label="恢复到收件箱"
+                      title={t("app.batch.restore")}
+                      aria-label={t("app.batch.restore")}
                       onClick={() => void runListAction("restore", [...selectedIds])}
                     >
                       <InboxIcon size={15} />
@@ -2057,8 +2116,8 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-button small"
-                    title="标为已读"
-                    aria-label="标为已读"
+                    title={t("app.batch.markRead")}
+                    aria-label={t("app.batch.markRead")}
                     onClick={() => void runListAction("read", [...selectedIds])}
                   >
                     <MailOpenIcon size={15} />
@@ -2066,8 +2125,8 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-button small"
-                    title="标为未读"
-                    aria-label="标为未读"
+                    title={t("app.batch.markUnread")}
+                    aria-label={t("app.batch.markUnread")}
                     onClick={() => void runListAction("unread", [...selectedIds])}
                   >
                     <MailIcon size={15} />
@@ -2075,8 +2134,8 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-button small"
-                    title="星标"
-                    aria-label="星标"
+                    title={t("app.batch.star")}
+                    aria-label={t("app.batch.star")}
                     onClick={() => void runListAction("star", [...selectedIds])}
                   >
                     <StarIcon size={15} />
@@ -2084,8 +2143,8 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-button small danger"
-                    title={trashMode ? "彻底删除" : "删除"}
-                    aria-label={trashMode ? "彻底删除" : "删除"}
+                    title={t(trashMode ? "app.batch.deletePermanent" : "app.batch.delete")}
+                    aria-label={t(trashMode ? "app.batch.deletePermanent" : "app.batch.delete")}
                     onClick={() => void runListAction("delete", [...selectedIds])}
                   >
                     <TrashIcon size={15} />
@@ -2097,9 +2156,9 @@ export default function App() {
 
           {backendError && (
             <div className="backend-error">
-              无法连接本地服务：{backendError}
+              {t("app.backendError", { error: backendError })}
               <button className="link" onClick={() => void refreshAccounts()}>
-                重试
+                {t("app.retry")}
               </button>
             </div>
           )}
@@ -2156,19 +2215,17 @@ export default function App() {
             <div className="welcome-mark app-mark">
               <img src={appIcon} alt="" draggable={false} />
             </div>
-            <h1>你的本地邮箱</h1>
-            <p>
-              多账号收信、离线可读、全文搜索，也可以直接写信、发信。
-            </p>
+            <h1>{t("app.welcome.title")}</h1>
+            <p>{t("app.welcome.subtitle")}</p>
             <div className="welcome-providers">
               <span>Gmail</span>
-              <span>QQ 邮箱</span>
-              <span>163 邮箱</span>
+              <span>{t("providers.qq.name")}</span>
+              <span>{t("providers.163.name")}</span>
             </div>
             <button className="primary large" onClick={addAccount}>
-              <PlusIcon size={17} /> 添加邮箱账号
+              <PlusIcon size={17} /> {t("app.welcome.addAccount")}
             </button>
-            <small>凭据保存在 macOS 钥匙串；邮件只缓存在本机。</small>
+            <small>{t("app.welcome.credentials")}</small>
           </div>
         </section>
       ) : (
@@ -2191,15 +2248,15 @@ export default function App() {
           draftMode={draftMode}
           spamMode={spamMode}
           showRestore={showRestore}
-          onArchive={() => void moveOpenThread("archive", "邮件已归档")}
+          onArchive={() => void moveOpenThread("archive", i18n.t("app.toast.archived"))}
           onMoveTo={moveOpenThreadToFolder}
           onSpam={() =>
             void moveOpenThread(
               spamMode ? "inbox" : "spam",
-              spamMode ? "这不是垃圾邮件，已移回收件箱" : "已标记为垃圾邮件",
+              spamMode ? i18n.t("app.toast.notSpamRestored") : i18n.t("app.toast.markedSpam"),
             )
           }
-          onRestoreInbox={() => void moveOpenThread("inbox", "已恢复到收件箱")}
+          onRestoreInbox={() => void moveOpenThread("inbox", i18n.t("app.toast.restoredInbox"))}
           mailboxes={mailboxes}
           onEnableImages={enableImages}
           translated={threadTranslated}
@@ -2213,6 +2270,8 @@ export default function App() {
 
       {settingsOpen ? (
         <SettingsModal
+          localePreference={localePreference}
+          onLocaleChange={changeLocalePreference}
           themePreference={themePreference}
           onThemeChange={changeThemePreference}
           target={translateTarget}
@@ -2265,15 +2324,18 @@ export default function App() {
             setSelectedThreadId(null);
             setDetail(null);
           }
-          if (info.warning) {
-            showToast(info.warning);
+          const warning = noticeText(info.warning);
+          if (warning) {
+            showToast(warning);
           } else if (info.accepted.length) {
-            const names = info.accepted.slice(0, 2).join("、");
-            showToast(
-              `邮件已发送给 ${names}${info.accepted.length > 2 ? ` 等 ${info.accepted.length} 人` : ""}`,
-            );
+            const names = joinNames(info.accepted.slice(0, 2), currentLocale());
+            const more =
+              info.accepted.length > 2
+                ? i18n.t("app.toast.sentToMore", { count: info.accepted.length })
+                : "";
+            showToast(i18n.t("app.toast.sentTo", { names }) + more);
           } else {
-            showToast("邮件已发送");
+            showToast(i18n.t("app.toast.sent"));
           }
           void refreshThreads(false);
           void refreshMailboxes();
@@ -2287,7 +2349,7 @@ export default function App() {
           onDone={() => {
             setRenameAccount(null);
             void refreshAccounts();
-            showToast("账号名称已更新");
+            showToast(i18n.t("app.toast.accountRenamed"));
           }}
         />
       )}
@@ -2300,7 +2362,7 @@ export default function App() {
             const email = reauthAccount.email;
             setReauthAccount(null);
             void refreshAccounts();
-            showToast(`已更新 ${email} 的登录授权，正在重新连接`);
+            showToast(i18n.t("app.toast.reauthUpdated", { email }));
           }}
         />
       )}
@@ -2333,7 +2395,7 @@ export default function App() {
                   className="secondary"
                   onClick={() => answerConfirm(false)}
                 >
-                  取消
+                  {t("common.cancel")}
                 </button>
                 <button
                   type="button"

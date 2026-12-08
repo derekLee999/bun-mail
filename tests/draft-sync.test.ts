@@ -127,7 +127,7 @@ describe("draft MIME", () => {
         subject: "x",
         text: "x",
       }),
-    ).toThrow("请至少填写一个收件人");
+    ).toThrow("send.recipient_required");
 
     const sent = buildMessage({
       from: { address: "me@example.com" },

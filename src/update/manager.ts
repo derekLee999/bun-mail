@@ -20,7 +20,9 @@ import {
   type DownloadProgress,
 } from "./installer.ts";
 import { errorMessage, log } from "../util.ts";
+import type { Notice } from "../../shared/errors.ts";
 import type { UpdatePhase, UpdateSnapshot } from "../../shared/update.ts";
+import { AppError, toNotice } from "../errors.ts";
 
 export type { UpdatePhase, UpdateSnapshot };
 
@@ -146,7 +148,7 @@ export class UpdateManager {
       }
     } catch (error) {
       const message = errorMessage(error);
-      this.set({ phase: "error", error: message, checkedAt: new Date().toISOString() });
+      this.set({ phase: "error", error: toNotice(error), checkedAt: new Date().toISOString() });
       log("update", `检查更新失败：${message}`);
     } finally {
       this.busy = null;
@@ -161,14 +163,14 @@ export class UpdateManager {
 
     const feed = this.feed;
     if (!feed || !this.state.latestVersion) {
-      return this.fail("请先检查更新");
+      return this.fail({ code: "update.check_required" });
     }
     if (this.state.installedVersion === feed.version) {
       return this.snapshot();
     }
     const appBundlePath = this.options.appBundlePath;
     if (!this.state.canInstall || !appBundlePath || !existsSync(appBundlePath)) {
-      return this.fail("当前运行方式不支持自动安装，请下载 DMG 手动安装");
+      return this.fail({ code: "update.install_unsupported" });
     }
 
     this.busy = "install";
@@ -205,10 +207,10 @@ export class UpdateManager {
       const result = await downloader(feed.download, destination, onProgress);
 
       if (feed.download.sha256 && result.sha256.toLowerCase() !== feed.download.sha256) {
-        throw new Error("安装包校验失败（SHA-256 不匹配）");
+        throw new AppError("update.checksum_mismatch");
       }
       if (feed.download.size && result.bytes !== feed.download.size) {
-        throw new Error("安装包大小与更新信息不一致");
+        throw new AppError("update.size_mismatch");
       }
 
       this.set({
@@ -243,7 +245,7 @@ export class UpdateManager {
       const message = errorMessage(error);
       this.set({
         phase: "error",
-        error: message,
+        error: toNotice(error),
         progress: null,
         receivedBytes: null,
         totalBytes: null,
@@ -263,9 +265,9 @@ export class UpdateManager {
     return this.snapshot();
   }
 
-  private fail(message: string): UpdateSnapshot {
-    this.set({ phase: "error", error: message, progress: null });
-    log("update", message);
+  private fail(notice: Notice): UpdateSnapshot {
+    this.set({ phase: "error", error: notice, progress: null });
+    log("update", notice.code);
     return this.snapshot();
   }
 

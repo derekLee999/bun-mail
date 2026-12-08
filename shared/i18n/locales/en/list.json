@@ -1,0 +1,37 @@
+{
+  "list": {
+    "group": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "thisWeek": "This week",
+      "earlier": "Earlier"
+    },
+    "batch": {
+      "failed_one": "{{count}} action failed: {{error}}",
+      "failed_other": "{{count}} actions failed: {{error}}",
+      "done_one": "Done: {{count}} action",
+      "done_other": "Done: {{count}} actions",
+      "unknownError": "Unknown error"
+    },
+    "moveMenu": {
+      "label": "Move to folder",
+      "empty": "No folders to move to"
+    },
+    "resizer": {
+      "label": "Resize the message list",
+      "title": "Drag to resize the message list, double-click to reset"
+    },
+    "row": {
+      "selectAria": "Select “{{subject}}”",
+      "flagAlt": "Flag"
+    },
+    "loadMore": "Load more ({{loaded}}/{{total}})",
+    "menu": {
+      "label": "Message actions",
+      "opening": "Opening…",
+      "compose": "Compose",
+      "markRead": "Mark as read",
+      "markUnread": "Mark as unread"
+    }
+  }
+}

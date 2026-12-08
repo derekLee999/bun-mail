@@ -1,0 +1,90 @@
+{
+  "composer": {
+    "readFileFailed": "读取文件失败",
+    "title": "写邮件",
+    "close": "关闭",
+    "field": {
+      "to": "收件人",
+      "cc": "抄送",
+      "bcc": "密送",
+      "from": "发件人",
+      "subject": "主题"
+    },
+    "recipient": {
+      "invalid": "{{field}}地址无效：{{sample}}",
+      "andMore": " 等",
+      "required": "请至少填写一个收件人",
+      "remove": "移除 {{address}}"
+    },
+    "link": {
+      "invalid": "请输入有效的 http/https 链接",
+      "apply": "应用",
+      "remove": "移除"
+    },
+    "attachment": {
+      "tooLarge": "附件「{{name}}」超过 20 MB",
+      "totalTooLarge": "附件总大小不能超过 25 MB",
+      "reading": " · 读取中",
+      "remove": "移除附件",
+      "removeNamed": "移除附件 {{name}}"
+    },
+    "image": {
+      "tooLarge": "单张图片不能超过 8 MB"
+    },
+    "send": {
+      "noAccount": "请先选择发件账号",
+      "sending": "正在发送…",
+      "title": "发送 (⌘↩)",
+      "label": "发送"
+    },
+    "from": {
+      "placeholder": "选择账号",
+      "noAccounts": "还没有可用的邮箱账号"
+    },
+    "status": {
+      "saving": "正在保存草稿…",
+      "saved": "草稿已保存{{time}}",
+      "local": "草稿已保存到本地",
+      "error": "草稿保存失败"
+    },
+    "attach": "添加附件",
+    "insertImage": "插入图片",
+    "format": {
+      "hide": "隐藏格式工具栏",
+      "show": "显示格式工具栏",
+      "label": "格式工具栏",
+      "bar": "正文格式",
+      "bold": "加粗",
+      "italic": "斜体",
+      "underline": "下划线",
+      "strike": "删除线",
+      "color": "文字颜色",
+      "ul": "无序列表",
+      "ol": "有序列表",
+      "quote": "引用",
+      "link": "插入链接",
+      "clear": "清除格式",
+      "clearBody": "清除正文格式"
+    },
+    "more": "更多",
+    "signature": {
+      "label": "签名",
+      "none": "无"
+    },
+    "discardConfirm": "丢弃这封草稿？",
+    "discard": "丢弃草稿",
+    "saveDraft": "保存草稿",
+    "saveDraftShort": "存草稿",
+    "placeholder": "撰写邮件…",
+    "body": "邮件正文",
+    "dropHint": "松开以添加图片或附件",
+    "hint_other": "⌘↩ 发送 · Esc 关闭 · {{count}} 位收件人",
+    "hintNoAccount": "请先在侧栏添加一个邮箱账号",
+    "closePrompt": {
+      "title": "关闭写邮件？",
+      "message": "正文还没有保存。关闭前要存为草稿吗？",
+      "discard": "丢弃",
+      "save": "存草稿"
+    }
+  }
+}

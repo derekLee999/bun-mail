@@ -1,3 +1,4 @@
+import { NO_SUBJECT_SENTINEL } from "../../shared/types.ts";
 import type { ImapFlow } from "imapflow";
 import type { ListResponse, MessageStructureObject } from "imapflow";
 import { mkdirSync } from "node:fs";
@@ -32,6 +33,7 @@ import {
 } from "../db/repo.ts";
 import { parseMessage } from "../mime/parse.ts";
 import { extractPreview } from "../mime/preview.ts";
+import { AppError } from "../errors.ts";
 import { attachmentParts, flattenStructure } from "./structure.ts";
 import {
   errorMessage,
@@ -222,7 +224,7 @@ export function ingestMessage(input: IngestInput): number {
   const inReplyTo = (envelope.inReplyTo ?? headers["in-reply-to"] ?? "").trim() || null;
   const refs = parseReferences(headers["references"], inReplyTo ?? undefined, messageId ?? undefined);
 
-  const subject = (envelope.subject ?? headers.subject ?? "").trim() || "(无主题)";
+  const subject = (envelope.subject ?? headers.subject ?? "").trim() || NO_SUBJECT_SENTINEL;
   const fromList = parseAddressList(envelope.from ?? headers.from);
   const from = fromList[0] ?? { address: "unknown", name: undefined };
   const to = parseAddressList(envelope.to ?? headers.to);
@@ -342,7 +344,7 @@ export async function syncMailbox(
   const lock = await client.getMailboxLock(path);
   try {
     const mailbox = client.mailbox;
-    if (!mailbox) throw new Error(`无法打开邮箱 ${path}`);
+    if (!mailbox) throw new AppError("imap.mailbox_open_failed", { path }, 500);
 
     const uidValidity = safeNonNegativeInt(mailbox.uidValidity);
     const serverUidNext = safeNonNegativeInt(mailbox.uidNext);
@@ -582,7 +584,7 @@ export async function fetchAndStoreBody(
 
   const message = await client.fetchOne(row.uid, { source: true }, { uid: true });
   if (!message || !message.source) {
-    throw new Error("服务器上找不到这封邮件");
+    throw new AppError("message.missing_on_server", undefined, 500);
   }
 
   const parsed = await parseMessage(message.source);

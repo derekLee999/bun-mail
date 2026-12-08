@@ -1,0 +1,18 @@
+{
+  "errors": {
+    "shell.image_picker_failed": "无法打开文件选择框：{{detail}}",
+    "shell.image_unsupported_type": "只支持 PNG、JPEG、GIF、WebP、BMP 或 TIFF 图片",
+    "shell.image_too_large": "图片不能超过 {{max}}",
+    "shell.image_read_failed": "无法读取这张图片：{{detail}}",
+    "shell.panel_unsupported": "当前平台暂不支持系统文件面板",
+    "shell.backup_panel_failed": "无法打开备份文件面板：{{detail}}",
+    "shell.backup_empty": "备份内容为空",
+    "shell.backup_too_large": "账号备份超过 {{max}}，无法处理",
+    "shell.backup_write_failed": "无法写入备份文件：{{detail}}",
+    "shell.backup_not_bmail": "请选择 .bmail 备份文件",
+    "shell.backup_read_failed": "无法读取备份文件：{{detail}}",
+    "shell.backup_not_utf8": "备份文件不是有效的 UTF-8 文本",
+    "shell.restart_not_bundle": "当前不是 .app 包，无法自动重启",
+    "shell.restart_failed": "启动新版本失败：{{detail}}"
+  }
+}

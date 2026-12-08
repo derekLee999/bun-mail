@@ -8,6 +8,7 @@ import {
   type OAuthTokenRecord,
   type SecurityRunner,
 } from "../src/auth/keychain.ts";
+import { AppError } from "../src/errors.ts";
 
 // These tests drive the real `security` tool, but only ever against a
 // throwaway keychain file, never the login keychain.
@@ -125,13 +126,17 @@ describeKeychain("keychain", () => {
   });
 
   test("reports a missing password", async () => {
-    await expect(store.getPassword("nobody@example.com")).rejects.toThrow(/钥匙串里找不到/);
+    await expect(store.getPassword("nobody@example.com")).rejects.toThrow(
+      "keychain.password_missing",
+    );
   });
 
   test("deletes a password", async () => {
     await store.savePassword("delete@example.com", "gone-soon");
     await store.deletePassword("delete@example.com");
-    await expect(store.getPassword("delete@example.com")).rejects.toThrow(/钥匙串里找不到/);
+    await expect(store.getPassword("delete@example.com")).rejects.toThrow(
+      "keychain.password_missing",
+    );
     expect(await itemExists("delete@example.com")).toBe(false);
   });
 
@@ -208,9 +213,11 @@ describeKeychain("keychain", () => {
       .savePassword("x@example.com", "secret")
       .then(() => null)
       .catch((cause: Error) => cause);
-    expect(error?.message).toMatch(/无法把密码写入钥匙串/);
-    expect(error?.message).toContain("[已隐去]");
-    expect(error?.message).not.toContain(Buffer.from("secret", "utf8").toString("hex"));
+    expect(error).toBeInstanceOf(AppError);
+    expect((error as AppError).code).toBe("keychain.password_write_failed");
+    const detail = String((error as AppError).params?.detail ?? "");
+    expect(detail).toContain("[redacted]");
+    expect(detail).not.toContain(Buffer.from("secret", "utf8").toString("hex"));
   });
 
   test("never puts a secret in a process's argv", async () => {

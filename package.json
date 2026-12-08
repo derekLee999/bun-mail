@@ -1,6 +1,6 @@
 {
   "name": "bun-mail",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "A local-first, multi-account IMAP mail client built with Bun + Tauri",
@@ -15,14 +15,17 @@
     "build": "bun run build:web && bun run build:sidecar",
     "build:production": "./scripts/build-production-app.sh",
     "tauri": "tauri",
-    "test": "bun test"
+    "test": "bun test",
+    "check:i18n": "bun run scripts/check-i18n.ts"
   },
   "dependencies": {
     "dompurify": "^3.5.0",
+    "i18next": "^27.2.11",
     "imapflow": "^2.12.2",
     "postal-mime": "^4.2.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",

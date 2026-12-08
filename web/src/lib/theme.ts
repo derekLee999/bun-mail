@@ -15,15 +15,31 @@ export type ResolvedTheme = "light" | "dark";
 
 export interface ThemeOption {
   value: ThemePreference;
-  label: string;
-  description: string;
+  /** i18n keys; the settings page phrases them. */
+  labelKey: string;
+  descriptionKey: string;
   icon: string;
 }
 
 export const THEME_OPTIONS: ThemeOption[] = [
-  { value: "light", label: "浅色", description: "始终使用浅色外观", icon: "sun" },
-  { value: "dark", label: "深色", description: "始终使用深色外观", icon: "moon" },
-  { value: "system", label: "跟随系统", description: "随 macOS 外观自动切换", icon: "monitor" },
+  {
+    value: "light",
+    labelKey: "settings.appearance.light",
+    descriptionKey: "settings.appearance.lightDesc",
+    icon: "sun",
+  },
+  {
+    value: "dark",
+    labelKey: "settings.appearance.dark",
+    descriptionKey: "settings.appearance.darkDesc",
+    icon: "moon",
+  },
+  {
+    value: "system",
+    labelKey: "settings.appearance.system",
+    descriptionKey: "settings.appearance.systemDesc",
+    icon: "monitor",
+  },
 ];
 
 const STORAGE_KEY = "bunmail.theme";

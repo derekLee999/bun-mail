@@ -1,0 +1,18 @@
+{
+  "errors": {
+    "shell.image_picker_failed": "Could not open the file picker: {{detail}}",
+    "shell.image_unsupported_type": "Only PNG, JPEG, GIF, WebP, BMP or TIFF images are supported.",
+    "shell.image_too_large": "The image must be {{max}} or smaller.",
+    "shell.image_read_failed": "Could not read this image: {{detail}}",
+    "shell.panel_unsupported": "The system file panel is not supported on this platform.",
+    "shell.backup_panel_failed": "Could not open the backup file panel: {{detail}}",
+    "shell.backup_empty": "The backup is empty.",
+    "shell.backup_too_large": "The account backup exceeds {{max}} and cannot be processed.",
+    "shell.backup_write_failed": "Could not write the backup file: {{detail}}",
+    "shell.backup_not_bmail": "Choose a .bmail backup file.",
+    "shell.backup_read_failed": "Could not read the backup file: {{detail}}",
+    "shell.backup_not_utf8": "The backup file is not valid UTF-8 text.",
+    "shell.restart_not_bundle": "Bun Mail is not running from an .app bundle, so it cannot restart automatically.",
+    "shell.restart_failed": "Could not start the new version: {{detail}}"
+  }
+}

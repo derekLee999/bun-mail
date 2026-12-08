@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
+#import <string.h>
 
 // New-mail banners go through UNUserNotificationCenter. The center only exists
 // for a bundled, signed app, so the Rust side never calls into this file when
@@ -124,5 +125,19 @@ int bunmail_notifications_badge_enabled(void) {
             return 0;
         default:
             return -1;
+    }
+}
+
+// Every entry of the user's preferred-language list (e.g. "zh-Hans-CN",
+// "en-US"), in order and joined by "\n". The Rust shell reads the list at
+// launch to choose the menu bar's language when none has been persisted yet,
+// so it resolves from the same list the web layer sees. The returned string
+// is a copy the caller releases with free(): "" when macOS reports no
+// preference, NULL only when the copy could not be allocated.
+char *bunmail_preferred_language(void) {
+    @autoreleasepool {
+        NSString *joined = [[NSLocale preferredLanguages] componentsJoinedByString:@"\n"];
+        const char *utf8 = joined.UTF8String;
+        return strdup(utf8 != NULL ? utf8 : "");
     }
 }

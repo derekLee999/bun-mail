@@ -6,6 +6,7 @@
 // account addresses or keychain contents.
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import type { ErrorParams } from "../../shared/errors.ts";
 import type { ProviderId, ServerSettings } from "../../shared/types.ts";
 import {
   BMAIL_FORMAT,
@@ -26,6 +27,8 @@ import {
   isOAuthProvider,
   normalizeCustomServers,
 } from "../../shared/providers.ts";
+import { AppError } from "../errors.ts";
+import { t } from "../i18n.ts";
 
 const SCRYPT_N = 32_768;
 const SCRYPT_R = 8;
@@ -43,14 +46,20 @@ const AVATAR_PATTERN = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0
 const MAX_AVATAR_CHARS = 400_000;
 const MAX_CREDENTIAL_CHARS = 16_384;
 const COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
+/** The file-size cap in MB, as the messages state it. */
+const MAX_FILE_MB = BMAIL_MAX_FILE_BYTES / 1024 / 1024;
 
-export class BmailError extends Error {
-  readonly code: "format" | "password" | "payload" | "too-large";
+/** What went wrong, for callers that branch on it; never shown to the user. */
+export type BmailErrorKind = "format" | "password" | "payload" | "too-large";
 
-  constructor(message: string, code: BmailError["code"] = "format") {
-    super(message);
+export class BmailError extends AppError {
+  constructor(
+    code: string,
+    params?: ErrorParams,
+    readonly kind: BmailErrorKind = "format",
+  ) {
+    super(code, params, 400);
     this.name = "BmailError";
-    this.code = code;
   }
 }
 
@@ -85,7 +94,7 @@ export function bmailFileName(now = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
-  return `Bun Mail 账号备份 ${date} ${time}.bmail`;
+  return t("server.backup.fileName", { date, time });
 }
 
 /** Encrypt one account list into the `.bmail` JSON document. */
@@ -96,11 +105,15 @@ export function encryptBmail(
 ): string {
   assertBackupPassword(password);
   if (accounts.length > BMAIL_MAX_ACCOUNTS) {
-    throw new BmailError(`一次最多导出 ${BMAIL_MAX_ACCOUNTS} 个账号`, "payload");
+    throw new BmailError(
+      "bmail.export_too_many_accounts",
+      { max: BMAIL_MAX_ACCOUNTS },
+      "payload",
+    );
   }
 
   const normalized = accounts.map((account, index) => normalizeBmailAccount(account, index));
-  if (!normalized.length) throw new BmailError("没有可导出的账号", "payload");
+  if (!normalized.length) throw new BmailError("bmail.no_accounts", undefined, "payload");
 
   const payload: BmailPayload = {
     format: BMAIL_PAYLOAD_FORMAT,
@@ -140,7 +153,7 @@ export function encryptBmail(
 
   const content = JSON.stringify(envelope, null, 2);
   if (Buffer.byteLength(content) > BMAIL_MAX_FILE_BYTES) {
-    throw new BmailError("账号备份超过 32 MB，请减少账号、头像后再导出", "too-large");
+    throw new BmailError("bmail.backup_too_large", { max: MAX_FILE_MB }, "too-large");
   }
   return content;
 }
@@ -152,35 +165,35 @@ export function encryptBmail(
  */
 export function decryptBmail(content: string, password: string): DecryptedBmailPayload {
   if (typeof content !== "string" || !content.trim()) {
-    throw new BmailError("备份文件内容为空");
+    throw new BmailError("bmail.file_empty");
   }
   const normalized = content.replace(/^\uFEFF/, "").trim();
   if (Buffer.byteLength(normalized) > BMAIL_MAX_FILE_BYTES) {
-    throw new BmailError("备份文件超过 32 MB，无法导入", "too-large");
+    throw new BmailError("bmail.file_too_large", { max: MAX_FILE_MB }, "too-large");
   }
   if (typeof password !== "string" || !password) {
-    throw new BmailError("请输入打开备份的密码", "password");
+    throw new BmailError("bmail.open_password_required", undefined, "password");
   }
   if (password.length > BMAIL_MAX_PASSWORD) {
-    throw new BmailError("备份密码过长", "password");
+    throw new BmailError("bmail.password_too_long", { max: BMAIL_MAX_PASSWORD }, "password");
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(normalized);
   } catch {
-    throw new BmailError("不是有效的 .bmail 备份文件");
+    throw new BmailError("bmail.file_invalid");
   }
   const envelope = normalizeEnvelope(parsed);
 
-  const salt = decodeBase64(envelope.kdf.salt, "加密盐值");
-  const iv = decodeBase64(envelope.cipher.iv, "加密 IV");
-  const tag = decodeBase64(envelope.cipher.tag, "加密校验值");
-  const ciphertext = decodeBase64(envelope.data, "加密数据");
+  const salt = decodeBase64(envelope.kdf.salt, "bmail.salt_invalid");
+  const iv = decodeBase64(envelope.cipher.iv, "bmail.iv_invalid");
+  const tag = decodeBase64(envelope.cipher.tag, "bmail.tag_invalid");
+  const ciphertext = decodeBase64(envelope.data, "bmail.data_invalid");
   if (salt.byteLength !== SALT_BYTES || iv.byteLength !== IV_BYTES || tag.byteLength !== TAG_BYTES) {
-    throw new BmailError("备份文件的加密参数异常");
+    throw new BmailError("bmail.crypto_params_malformed");
   }
-  if (!ciphertext.byteLength) throw new BmailError("备份文件里没有账号数据");
+  if (!ciphertext.byteLength) throw new BmailError("bmail.no_data");
 
   let plaintext: Buffer;
   try {
@@ -190,26 +203,30 @@ export function decryptBmail(content: string, password: string): DecryptedBmailP
     decipher.setAuthTag(tag);
     plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {
-    throw new BmailError("密码错误或备份文件已损坏", "password");
+    throw new BmailError("bmail.password_wrong", undefined, "password");
   }
 
   let payload: unknown;
   try {
     payload = JSON.parse(plaintext.toString("utf8"));
   } catch {
-    throw new BmailError("备份内容无法读取，请确认文件没有被修改");
+    throw new BmailError("bmail.payload_unreadable");
   }
   if (!isRecord(payload) || payload.format !== BMAIL_PAYLOAD_FORMAT) {
-    throw new BmailError("不是 Bun Mail 的账号备份内容");
+    throw new BmailError("bmail.payload_invalid");
   }
   if (payload.version !== BMAIL_VERSION) {
-    throw new BmailError("备份内容版本不受支持");
+    throw new BmailError("bmail.payload_version_unsupported");
   }
   if (!Array.isArray(payload.accounts)) {
-    throw new BmailError("备份内容里没有账号列表");
+    throw new BmailError("bmail.accounts_missing");
   }
   if (payload.accounts.length > BMAIL_MAX_ACCOUNTS) {
-    throw new BmailError(`备份里的账号超过 ${BMAIL_MAX_ACCOUNTS} 个`, "payload");
+    throw new BmailError(
+      "bmail.import_too_many_accounts",
+      { max: BMAIL_MAX_ACCOUNTS },
+      "payload",
+    );
   }
 
   return {
@@ -226,7 +243,7 @@ export function decryptBmail(content: string, password: string): DecryptedBmailP
  * this per account so a single damaged entry does not discard the rest.
  */
 export function normalizeBmailAccount(input: unknown, position?: number): BmailAccount {
-  if (!isRecord(input)) throw accountError(position, "账号数据格式无效");
+  if (!isRecord(input)) throw accountError(position, "bmail.account_invalid");
 
   const email = readEmail(input.email, position);
   const provider = readProvider(input.provider, position);
@@ -242,10 +259,10 @@ export function normalizeBmailAccount(input: unknown, position?: number): BmailA
   let password: string | undefined;
   if (!isOAuthProvider(provider) && input.password != null) {
     if (typeof input.password !== "string") {
-      throw accountError(position, "账号密码格式无效");
+      throw accountError(position, "bmail.account_password_invalid");
     }
     if (input.password.length > MAX_CREDENTIAL_CHARS) {
-      throw accountError(position, "账号密码过长");
+      throw accountError(position, "bmail.account_password_too_long");
     }
     if (input.password) password = input.password;
   }
@@ -262,7 +279,7 @@ export function normalizeBmailAccount(input: unknown, position?: number): BmailA
       input.avatar.length > MAX_AVATAR_CHARS ||
       !AVATAR_PATTERN.test(input.avatar)
     ) {
-      throw accountError(position, "账号头像数据无效");
+      throw accountError(position, "bmail.account_avatar_invalid");
     }
     avatar = input.avatar;
   }
@@ -287,15 +304,15 @@ export function normalizeBmailAccount(input: unknown, position?: number): BmailA
 
 function normalizeEnvelope(value: unknown): BmailEnvelope {
   if (!isRecord(value) || value.format !== BMAIL_FORMAT) {
-    throw new BmailError("不是有效的 .bmail 备份文件");
+    throw new BmailError("bmail.file_invalid");
   }
   if (value.version !== BMAIL_VERSION) {
-    throw new BmailError("这个 .bmail 备份文件的版本不受支持");
+    throw new BmailError("bmail.file_version_unsupported");
   }
   const kdf = value.kdf;
   const cipher = value.cipher;
   if (!isRecord(kdf) || !isRecord(cipher)) {
-    throw new BmailError("备份文件缺少加密信息");
+    throw new BmailError("bmail.crypto_info_missing");
   }
   if (
     kdf.algorithm !== "scrypt" ||
@@ -304,16 +321,16 @@ function normalizeEnvelope(value: unknown): BmailEnvelope {
     kdf.p !== SCRYPT_P ||
     kdf.keyLength !== SCRYPT_KEY_BYTES
   ) {
-    throw new BmailError("备份文件使用了不支持的加密参数");
+    throw new BmailError("bmail.kdf_unsupported");
   }
   if (cipher.algorithm !== "aes-256-gcm") {
-    throw new BmailError("备份文件使用了不支持的加密算法");
+    throw new BmailError("bmail.cipher_unsupported");
   }
   if (typeof value.data !== "string" || !BASE64_PATTERN.test(value.data)) {
-    throw new BmailError("备份文件的加密数据无效");
+    throw new BmailError("bmail.data_invalid");
   }
   if (typeof kdf.salt !== "string" || typeof cipher.iv !== "string" || typeof cipher.tag !== "string") {
-    throw new BmailError("备份文件的加密参数无效");
+    throw new BmailError("bmail.crypto_params_invalid");
   }
 
   return {
@@ -346,12 +363,12 @@ function normalizeImportedServers(
   position?: number,
 ): ServerSettings {
   if (!isRecord(input)) {
-    throw accountError(position, "自定义邮箱缺少服务器设置");
+    throw accountError(position, "bmail.account_servers_missing");
   }
 
   const readSecurity = (secure: unknown, starttls: unknown): "tls" | "starttls" | "none" => {
     if (typeof secure !== "boolean") {
-      throw accountError(position, "服务器设置缺少加密方式");
+      throw accountError(position, "bmail.account_security_missing");
     }
     if (secure) return "tls";
     if (starttls === true) return "starttls";
@@ -382,14 +399,16 @@ function normalizeImportedServers(
     };
   } catch (error) {
     if (error instanceof ServerSettingsError) {
-      throw accountError(position, `服务器设置无效：${error.message}`);
+      // The specific server problem keeps its own code and params; the account
+      // position travels with them for the caller.
+      throw accountError(position, error.code, error.params);
     }
     throw error;
   }
 }
 
 function normalizeOAuth(input: unknown, position?: number): BmailOAuthTokens {
-  if (!isRecord(input)) throw accountError(position, "Microsoft 登录信息格式无效");
+  if (!isRecord(input)) throw accountError(position, "bmail.account_oauth_invalid");
   const { accessToken, refreshToken, expiresAt } = input;
   if (
     typeof accessToken !== "string" ||
@@ -402,7 +421,7 @@ function normalizeOAuth(input: unknown, position?: number): BmailOAuthTokens {
     !Number.isFinite(expiresAt) ||
     expiresAt < 0
   ) {
-    throw accountError(position, "Microsoft 登录信息不完整");
+    throw accountError(position, "bmail.account_oauth_incomplete");
   }
   return {
     accessToken,
@@ -418,17 +437,17 @@ function normalizeOAuth(input: unknown, position?: number): BmailOAuthTokens {
 }
 
 function readEmail(value: unknown, position?: number): string {
-  if (typeof value !== "string") throw accountError(position, "缺少邮箱地址");
+  if (typeof value !== "string") throw accountError(position, "bmail.account_email_missing");
   const email = value.trim().toLowerCase();
   if (email.length < 3 || email.length > 320 || !email.includes("@") || /\s/.test(email)) {
-    throw accountError(position, "邮箱地址无效");
+    throw accountError(position, "bmail.account_email_invalid");
   }
   return email;
 }
 
 function readProvider(value: unknown, position?: number): ProviderId {
   if (typeof value !== "string" || !PROVIDER_ORDER.includes(value as ProviderId)) {
-    throw accountError(position, "不支持的邮箱服务商");
+    throw accountError(position, "bmail.account_provider_unsupported");
   }
   return value as ProviderId;
 }
@@ -438,12 +457,12 @@ function readName(value: unknown, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
 
-function decodeBase64(value: unknown, label: string): Buffer {
+function decodeBase64(value: unknown, code: string): Buffer {
   if (typeof value !== "string" || !value || !BASE64_PATTERN.test(value)) {
-    throw new BmailError(`备份文件的${label}无效`);
+    throw new BmailError(code);
   }
   const bytes = Buffer.from(value, "base64");
-  if (!bytes.byteLength) throw new BmailError(`备份文件的${label}无效`);
+  if (!bytes.byteLength) throw new BmailError(code);
   return bytes;
 }
 
@@ -458,19 +477,25 @@ function deriveKey(password: string, salt: Buffer): Buffer {
 
 function assertBackupPassword(password: string): void {
   if (typeof password !== "string" || !password) {
-    throw new BmailError("请设置备份密码", "password");
+    throw new BmailError("bmail.password_required", undefined, "password");
   }
   if (password.length < BMAIL_MIN_PASSWORD) {
-    throw new BmailError(`备份密码至少需要 ${BMAIL_MIN_PASSWORD} 个字符`, "password");
+    throw new BmailError("bmail.password_too_short", { min: BMAIL_MIN_PASSWORD }, "password");
   }
   if (password.length > BMAIL_MAX_PASSWORD) {
-    throw new BmailError(`备份密码不能超过 ${BMAIL_MAX_PASSWORD} 个字符`, "password");
+    throw new BmailError("bmail.password_too_long", { max: BMAIL_MAX_PASSWORD }, "password");
   }
 }
 
-function accountError(position: number | undefined, message: string): BmailError {
+/**
+ * One damaged account inside a backup. The 1-based `position` travels with the
+ * notice (the import result already lists the account's address, so the text
+ * itself does not repeat it).
+ */
+function accountError(position: number | undefined, code: string, params?: ErrorParams): BmailError {
   return new BmailError(
-    position == null ? message : `第 ${position + 1} 个账号：${message}`,
+    code,
+    { ...params, ...(position == null ? {} : { position: position + 1 }) },
     "payload",
   );
 }

@@ -1,3 +1,4 @@
+import type { ErrorParams } from "./errors.ts";
 import type {
   ProviderId,
   ProviderPreset,
@@ -14,7 +15,7 @@ const OUTLOOK_OAUTH_DOC =
 export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
   gmail: {
     id: "gmail",
-    name: "Gmail",
+    name: "providers.gmail.name",
     host: "imap.gmail.com",
     port: 993,
     secure: true,
@@ -22,19 +23,18 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     smtpPort: 465,
     smtpSecure: true,
     auth: "password",
-    authLabel: "应用专用密码",
-    authHint: "使用应用专用密码，而非 Google 账号密码",
-    help:
-      "Gmail 不接受普通密码。请先在 Google 账号 → 安全性 中开启两步验证，再生成「应用专用密码」，把 16 位密码填到这里。",
+    authLabel: "providers.gmail.authLabel",
+    authHint: "providers.gmail.authHint",
+    help: "providers.gmail.help",
     steps: [
       {
-        text: "在 Google 账号中开启两步验证",
-        action: "打开设置",
+        text: "providers.gmail.steps.0.text",
+        action: "providers.gmail.steps.0.action",
         url: "https://myaccount.google.com/security",
       },
       {
-        text: "生成 16 位应用专用密码",
-        action: "去生成",
+        text: "providers.gmail.steps.1.text",
+        action: "providers.gmail.steps.1.action",
         url: "https://myaccount.google.com/apppasswords",
       },
     ],
@@ -42,7 +42,7 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
   },
   outlook: {
     id: "outlook",
-    name: "Outlook",
+    name: "providers.outlook.name",
     host: "outlook.office365.com",
     port: 993,
     secure: true,
@@ -51,19 +51,18 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     smtpSecure: false,
     smtpStartTLS: true,
     auth: "oauth",
-    authLabel: "Microsoft 登录",
-    authHint: "使用 Microsoft 账号授权，不需要输入密码",
-    help:
-      "Outlook、Hotmail 和 Microsoft 365 邮箱统一通过 Microsoft 登录授权。个人账号与工作/学校账号使用同一个入口；如果管理员限制第三方邮件客户端，授权页会直接给出提示。",
+    authLabel: "providers.outlook.authLabel",
+    authHint: "providers.outlook.authHint",
+    help: "providers.outlook.help",
     steps: [
       {
-        text: "在弹出页面登录要添加的 Microsoft 账号",
-        action: "打开登录页",
+        text: "providers.outlook.steps.0.text",
+        action: "providers.outlook.steps.0.action",
         url: "https://www.microsoft.com/link",
       },
       {
-        text: "允许 Bun Mail 读取、整理和发送邮件",
-        action: "权限说明",
+        text: "providers.outlook.steps.1.text",
+        action: "providers.outlook.steps.1.action",
         url: OUTLOOK_OAUTH_DOC,
       },
     ],
@@ -71,7 +70,7 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
   },
   icloud: {
     id: "icloud",
-    name: "iCloud 邮箱",
+    name: "providers.icloud.name",
     host: "imap.mail.me.com",
     port: 993,
     secure: true,
@@ -80,19 +79,18 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     smtpSecure: false,
     smtpStartTLS: true,
     auth: "password",
-    authLabel: "App 专用密码",
-    authHint: "使用 Apple 账号的 App 专用密码，不是登录密码",
-    help:
-      "iCloud 邮箱需要先开启双重认证，再到 Apple 账号页面生成「App 专用密码」。如果邮箱里提示未启用邮件，请先在 iPhone/iPad 设置或 iCloud.com 中打开「iCloud 邮件」。",
+    authLabel: "providers.icloud.authLabel",
+    authHint: "providers.icloud.authHint",
+    help: "providers.icloud.help",
     steps: [
       {
-        text: "登录 Apple 账号，进入「登录与安全」",
-        action: "打开 Apple 账号",
+        text: "providers.icloud.steps.0.text",
+        action: "providers.icloud.steps.0.action",
         url: "https://account.apple.com/account/manage",
       },
       {
-        text: "生成 App 专用密码（形如 xxxx-xxxx-xxxx-xxxx）",
-        action: "去生成",
+        text: "providers.icloud.steps.1.text",
+        action: "providers.icloud.steps.1.action",
         url: "https://account.apple.com/account/manage/section/security",
       },
     ],
@@ -100,7 +98,7 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
   },
   qq: {
     id: "qq",
-    name: "QQ 邮箱",
+    name: "providers.qq.name",
     host: "imap.qq.com",
     port: 993,
     secure: true,
@@ -108,19 +106,18 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     smtpPort: 465,
     smtpSecure: true,
     auth: "password",
-    authLabel: "授权码",
-    authHint: "使用授权码，不是 QQ 登录密码",
-    help:
-      "QQ 邮箱 → 设置 → 账号与安全 → POP3/IMAP 服务，开启 IMAP 并生成「授权码」，用授权码代替登录密码。授权码由 16 位字母组成，忘记后可重新生成。",
+    authLabel: "providers.qq.authLabel",
+    authHint: "providers.qq.authHint",
+    help: "providers.qq.help",
     steps: [
       {
-        text: "在 QQ 邮箱设置中开启 IMAP/SMTP 服务",
-        action: "打开设置",
+        text: "providers.qq.steps.0.text",
+        action: "providers.qq.steps.0.action",
         url: "https://mail.qq.com/",
       },
       {
-        text: "按提示发送短信，生成 16 位授权码",
-        action: "去生成",
+        text: "providers.qq.steps.1.text",
+        action: "providers.qq.steps.1.action",
         url: "https://help.mail.qq.com/detail/108/1087/",
       },
     ],
@@ -128,7 +125,7 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
   },
   "163": {
     id: "163",
-    name: "163 邮箱",
+    name: "providers.163.name",
     host: "imap.163.com",
     port: 993,
     secure: true,
@@ -136,19 +133,18 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     smtpPort: 465,
     smtpSecure: true,
     auth: "password",
-    authLabel: "授权码",
-    authHint: "使用授权码，不是邮箱登录密码",
-    help:
-      "163 邮箱 → 设置 → POP3/SMTP/IMAP，开启 IMAP 服务并生成「授权码」。首次使用可能还需要在网页端确认 IMAP 登录，授权码只在生成时显示一次。",
+    authLabel: "providers.163.authLabel",
+    authHint: "providers.163.authHint",
+    help: "providers.163.help",
     steps: [
       {
-        text: "在 163 邮箱设置中开启 IMAP/SMTP 服务",
-        action: "打开设置",
+        text: "providers.163.steps.0.text",
+        action: "providers.163.steps.0.action",
         url: "https://mail.163.com/",
       },
       {
-        text: "扫码验证后生成客户端授权码",
-        action: "去生成",
+        text: "providers.163.steps.1.text",
+        action: "providers.163.steps.1.action",
         url: NETEASE_AUTH_GUIDE,
       },
     ],
@@ -156,19 +152,18 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
   },
   imap: {
     id: "imap",
-    name: "其他邮箱",
+    name: "providers.imap.name",
     host: "",
     port: 993,
     secure: true,
     smtpHost: "",
     smtpPort: 587,
-    smtpSecure: false,
+    smtpSecure: true,
     smtpStartTLS: true,
     auth: "custom",
-    authLabel: "密码或授权码",
-    authHint: "手动填写 IMAP / SMTP 服务器",
-    help:
-      "填写邮箱服务商提供的 IMAP 和 SMTP 参数。用户名通常是完整邮箱地址；如果服务商要求应用专用密码或授权码，请填在密码栏。不确定时，先在服务商帮助中心搜索「IMAP 设置」。",
+    authLabel: "providers.imap.authLabel",
+    authHint: "providers.imap.authHint",
+    help: "providers.imap.help",
     steps: [],
     color: "#8e8e93",
   },
@@ -236,57 +231,75 @@ export function defaultSmtpPort(security: ServerSecurity): number {
   return 25;
 }
 
+/** Form field a custom-server problem belongs to. */
+export type ServerField =
+  | "imapHost"
+  | "imapPort"
+  | "imapSecurity"
+  | "smtpHost"
+  | "smtpPort"
+  | "smtpSecurity";
+
+/** Carries a code the UI renders through `errors.<code>`. */
 export class ServerSettingsError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(
+    readonly code: string,
+    readonly params?: ErrorParams,
+  ) {
+    super(code);
     this.name = "ServerSettingsError";
   }
+}
+
+/** The field name itself is translated by the UI, hence the `@` key param. */
+function fieldParam(field: ServerField): ErrorParams {
+  return { field: `@providers.fields.${field}` };
 }
 
 const HOST_PATTERN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-function normalizeHost(value: unknown, label: string): string {
+function normalizeHost(value: unknown, field: ServerField): string {
   const host = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (!host) throw new ServerSettingsError(`请填写${label}`);
+  if (!host) throw new ServerSettingsError("server.host_missing", fieldParam(field));
   if (host.includes("://") || host.includes("/") || host.includes("@")) {
-    throw new ServerSettingsError(`${label}只填写主机名，不要带协议或路径`);
+    throw new ServerSettingsError("server.host_not_hostname", fieldParam(field));
   }
   if (!HOST_PATTERN.test(host) && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-    throw new ServerSettingsError(`${label}格式不正确`);
+    throw new ServerSettingsError("server.host_invalid", fieldParam(field));
   }
   return host;
 }
 
-function normalizePort(value: unknown, label: string): number {
+function normalizePort(value: unknown, field: ServerField): number {
   const port = typeof value === "string" ? Number(value.trim()) : value;
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new ServerSettingsError(`${label}请填 1–65535 之间的端口`);
+    throw new ServerSettingsError("server.port_invalid", fieldParam(field));
   }
   return port;
 }
 
-function normalizeSecurity(value: unknown, label: string): ServerSecurity {
+function normalizeSecurity(value: unknown, field: ServerField): ServerSecurity {
   if (value === "tls" || value === "starttls" || value === "none") return value;
-  throw new ServerSettingsError(`${label}的加密方式无效`);
+  throw new ServerSettingsError("server.security_invalid", fieldParam(field));
 }
 
 /**
- * Validate the raw custom-server form payload. Throws a user-facing Chinese
- * message so the same validation can back both the API and the form.
+ * Validate the raw custom-server form payload. Throws a `ServerSettingsError`
+ * carrying a code, so the same validation can back both the API and the form.
  */
 export function normalizeCustomServers(input: unknown, email: string): ServerSettings {
   const value = (input ?? {}) as Record<string, unknown>;
-  const imapHost = normalizeHost(value.imapHost, "收信服务器");
-  const imapPort = normalizePort(value.imapPort, "收信端口");
-  const imapSecurity = normalizeSecurity(value.imapSecurity, "收信服务器");
-  const smtpHost = normalizeHost(value.smtpHost, "发信服务器");
-  const smtpPort = normalizePort(value.smtpPort, "发信端口");
-  const smtpSecurity = normalizeSecurity(value.smtpSecurity, "发信服务器");
+  const imapHost = normalizeHost(value.imapHost, "imapHost");
+  const imapPort = normalizePort(value.imapPort, "imapPort");
+  const imapSecurity = normalizeSecurity(value.imapSecurity, "imapSecurity");
+  const smtpHost = normalizeHost(value.smtpHost, "smtpHost");
+  const smtpPort = normalizePort(value.smtpPort, "smtpPort");
+  const smtpSecurity = normalizeSecurity(value.smtpSecurity, "smtpSecurity");
   const username =
     typeof value.username === "string" ? value.username.trim() : "";
   if (username.length > 320) {
-    throw new ServerSettingsError("用户名过长");
+    throw new ServerSettingsError("server.username_too_long");
   }
   const user = username || email;
   return {
@@ -345,7 +358,7 @@ export function resolveServers(
   custom?: ServerSettings | null,
 ): ServerSettings {
   if (isCustomProvider(provider)) {
-    if (!custom) throw new ServerSettingsError("请填写收信和发信服务器");
+    if (!custom) throw new ServerSettingsError("server.settings_missing");
     return {
       ...custom,
       imapUser: custom.imapUser || email,

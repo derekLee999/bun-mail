@@ -11,6 +11,7 @@
  * be tested without touching a keychain.
  */
 import { createHash } from "node:crypto";
+import { AppError } from "../errors.ts";
 
 /**
  * Prefix of a main item whose secret lives in chunk items. It is not valid
@@ -94,13 +95,15 @@ export function planWrite(
   // account so no line can exceed the budget.
   const overhead = lineOverhead(service, chunkAccount(account, MAX_CHUNKS - 1), keychain);
   const size = Math.floor((LINE_BUDGET - overhead) / 8) * 3;
-  if (size < 3) throw new Error("钥匙串账号名过长，无法安全写入");
+  if (size < 3) throw new AppError("keychain.account_too_long", undefined, 500);
 
   const chunks: Buffer[] = [];
   for (let offset = 0; offset < data.length; offset += size) {
     chunks.push(Buffer.from(data.subarray(offset, offset + size).toString("base64"), "utf8"));
   }
-  if (chunks.length > MAX_CHUNKS) throw new Error("凭据过大，无法写入钥匙串");
+  if (chunks.length > MAX_CHUNKS) {
+    throw new AppError("keychain.credential_too_large", undefined, 500);
+  }
 
   const marker: ChunkMarker = { chunks: chunks.length, sha256: sha256Hex(data) };
   return { main: Buffer.from(`${CHUNK_MARKER}${JSON.stringify(marker)}`, "utf8"), chunks };

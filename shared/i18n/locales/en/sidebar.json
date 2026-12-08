@@ -1,0 +1,55 @@
+{
+  "sidebar": {
+    "status": {
+      "idle": "Synced",
+      "syncing": "Syncing",
+      "connecting": "Connecting",
+      "error": "Connection failed",
+      "auth": "Sign-in required",
+      "offline": "Offline"
+    },
+    "mode": {
+      "idle": "IMAP IDLE (live)",
+      "polling": "Polling"
+    },
+    "brand": {
+      "tagline": "Local-first mail"
+    },
+    "compose": "Compose (w)",
+    "unifiedInbox": "Unified inbox",
+    "empty": "No accounts yet. Use “Add a mail account” below to start.",
+    "account": {
+      "expandTitle": "Click to select and expand",
+      "collapseTitle": "Click to select and expand, double-click to collapse",
+      "refresh": "Refresh this account",
+      "connectFailed": "Connection failed",
+      "reauth": "Sign in again",
+      "updateCode": "Update authorization code",
+      "unread_one": "{{count}} unread",
+      "unread_other": "{{count}} unread"
+    },
+    "folders": {
+      "expand": "Expand folders",
+      "collapse": "Collapse folders",
+      "syncing": "Syncing folders…",
+      "none": "No folders yet",
+      "more_one": "{{count}} more folder",
+      "more_other": "{{count}} more folders"
+    },
+    "flagged": {
+      "title": "Flagged (FLAGGED)",
+      "name": "Flagged"
+    },
+    "addAccount": "Add a mail account",
+    "settings": "Settings",
+    "menu": {
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "refresh": "Refresh",
+      "copy": "Copy account",
+      "rename": "Rename",
+      "avatar": "Change avatar",
+      "remove": "Remove account"
+    }
+  }
+}

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import type { Account, MicrosoftOAuthConfig } from "@shared/types";
 import { PROVIDERS } from "@shared/providers";
 import { api } from "../api.ts";
+import { i18n } from "../i18n.ts";
 import { copyText } from "../lib/clipboard.ts";
+import { describeError } from "../lib/errors.ts";
 import { useModalFocus } from "../lib/modal-focus.ts";
 import ProviderIcon from "./ProviderIcon.tsx";
 import { ArrowUpRightIcon, CloseIcon, LockIcon, MailIcon } from "./Icons.tsx";
@@ -20,6 +23,7 @@ interface OAuthFlowState {
 }
 
 export default function ReauthModal({ account, onClose, onDone }: ReauthModalProps) {
+  const { t } = useTranslation();
   const preset = PROVIDERS[account.provider];
   const isOauth = preset.auth === "oauth";
 
@@ -72,7 +76,7 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
 
   const startLogin = async () => {
     if (!oauthConfig?.configured) {
-      setError("尚未配置 Microsoft 登录，请先在 设置 → 账户登录 中填写 client ID");
+      setError(i18n.t("accounts.add.microsoft.notConfigured"));
       return;
     }
     setOauthBusy(true);
@@ -92,7 +96,7 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
       beginPolling(flow.flowId, flow.interval);
     } catch (err) {
       setOauthBusy(false);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     }
   };
 
@@ -121,7 +125,7 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
               stopPolling();
               setOauthFlow(null);
               setOauthBusy(false);
-              setError(err instanceof Error ? err.message : String(err));
+              setError(describeError(err));
             });
         },
         Math.max(2, seconds) * 1_000,
@@ -139,7 +143,7 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
 
   const submitPassword = async () => {
     if (!password) {
-      setError("请输入新的授权码或应用专用密码");
+      setError(i18n.t("accounts.reauth.missingSecret"));
       return;
     }
     setBusy(true);
@@ -148,7 +152,7 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
       await api.setPassword(account.id, password);
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -179,9 +183,11 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
         <header className="modal-header">
           <div className="modal-title">
             <MailIcon size={18} />
-            <h2 id="reauth-modal-title">{isOauth ? "重新登录 Microsoft" : "更新授权码"}</h2>
+            <h2 id="reauth-modal-title">
+              {t(isOauth ? "accounts.reauth.oauthTitle" : "accounts.reauth.passwordTitle")}
+            </h2>
           </div>
-          <button className="icon-button" onClick={onClose} title="关闭">
+          <button className="icon-button" onClick={onClose} title={t("common.close")}>
             <CloseIcon size={18} />
           </button>
         </header>
@@ -206,34 +212,37 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
           oauthFlow ? (
             <div className="oauth-wait" role="status">
               <div className="oauth-wait-title">
-                <span className="spinner" /> 等待 Microsoft 授权…
+                <span className="spinner" /> {t("accounts.add.oauth.waiting")}
               </div>
               <p>
-                在浏览器中打开{" "}
-                <button
-                  type="button"
-                  className="guide-link inline"
-                  onClick={() => {
-                    if (oauthFlow.verificationUri) {
-                      void api.openExternal(oauthFlow.verificationUri).catch(() => {});
-                    }
+                <Trans
+                  i18nKey="accounts.reauth.oauth.instructions"
+                  components={{
+                    link: (
+                      <button
+                        type="button"
+                        className="guide-link inline"
+                        onClick={() => {
+                          if (oauthFlow.verificationUri) {
+                            void api.openExternal(oauthFlow.verificationUri).catch(() => {});
+                          }
+                        }}
+                      />
+                    ),
+                    icon: <ArrowUpRightIcon size={12} />,
                   }}
-                >
-                  Microsoft 登录页
-                  <ArrowUpRightIcon size={12} />
-                </button>
-                ，输入下面的一次性代码：
+                />
               </p>
               <div className="oauth-code">
                 <code>{oauthFlow.userCode}</code>
                 <button type="button" className="oauth-copy" onClick={() => void copyUserCode()}>
-                  {copied ? "已复制" : "复制"}
+                  {t(copied ? "common.copied" : "common.copy")}
                 </button>
               </div>
               <div className="oauth-wait-foot">
-                <span>授权完成后会自动重新连接。</span>
+                <span>{t("accounts.reauth.oauth.autoContinue")}</span>
                 <button type="button" className="guide-link" onClick={cancelLogin}>
-                  取消登录
+                  {t("accounts.add.oauth.cancel")}
                 </button>
               </div>
             </div>
@@ -243,28 +252,26 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
                 <LockIcon size={17} />
               </span>
               <div>
-                <strong>需要重新授权</strong>
-                <p>
-                  Microsoft 登录已过期或被撤销。重新登录后，本地缓存的邮件不会删除。
-                </p>
+                <strong>{t("accounts.reauth.oauth.expiredTitle")}</strong>
+                <p>{t("accounts.reauth.oauth.expiredDesc")}</p>
               </div>
             </div>
           )
         ) : (
           <>
             <label className="field">
-              <span>{preset.authLabel}</span>
+              <span>{t(preset.authLabel)}</span>
               <input
                 type="password"
                 autoFocus
                 placeholder={
                   account.provider === "gmail"
-                    ? "16 位应用专用密码"
+                    ? t("accounts.add.password.gmail")
                     : account.provider === "icloud"
                       ? "xxxx-xxxx-xxxx-xxxx"
                       : account.provider === "imap"
-                        ? "邮箱密码或授权码"
-                        : "新的邮箱授权码"
+                        ? t("accounts.add.password.imap")
+                        : t("accounts.reauth.newCode")
                 }
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
@@ -276,21 +283,21 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
 
             <div className="provider-help">
               <strong>
-                {preset.name} · {preset.authLabel}
+                {t(preset.name)} · {t(preset.authLabel)}
               </strong>
-              <p>{preset.help}</p>
-              <p>更新后会自动重新连接，本地缓存的邮件不会删除。</p>
+              <p>{t(preset.help)}</p>
+              <p>{t("accounts.reauth.reconnectNote")}</p>
             </div>
           </>
         )}
 
         <footer className="modal-footer">
           <span className="privacy-note">
-            {isOauth ? "登录令牌保存在 macOS 钥匙串。" : "凭据保存在 macOS 钥匙串。"}
+            {t(isOauth ? "accounts.reauth.tokenNote" : "accounts.reauth.credentialsNote")}
           </span>
           <div className="modal-buttons">
             <button className="secondary" onClick={onClose} disabled={busy || oauthBusy}>
-              取消
+              {t("common.cancel")}
             </button>
             {isOauth ? (
               <button
@@ -299,12 +306,12 @@ export default function ReauthModal({ account, onClose, onDone }: ReauthModalPro
                 disabled={oauthBusy || Boolean(oauthFlow) || oauthConfig?.configured === false}
               >
                 {oauthBusy ? <span className="spinner" /> : null}
-                {oauthBusy ? "正在连接…" : "重新登录 Microsoft"}
+                {t(oauthBusy ? "common.connecting" : "accounts.reauth.signIn")}
               </button>
             ) : (
               <button className="primary" onClick={() => void submitPassword()} disabled={busy}>
                 {busy ? <span className="spinner" /> : null}
-                {busy ? "正在验证…" : "保存并重连"}
+                {t(busy ? "accounts.reauth.verifying" : "accounts.reauth.saveAndReconnect")}
               </button>
             )}
           </div>

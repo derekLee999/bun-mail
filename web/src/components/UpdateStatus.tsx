@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { UpdateSnapshot } from "@shared/update";
 import { API_BASE } from "../api.ts";
+import { i18n } from "../i18n.ts";
+import { describeError, noticeText, toApiError } from "../lib/errors.ts";
 import { tauriInvoke } from "../lib/native.ts";
 import { CloseIcon } from "./Icons.tsx";
 
@@ -9,7 +12,7 @@ import { CloseIcon } from "./Icons.tsx";
  *  idle poll is only a safety net. */
 const BUSY_POLL_MS = 700;
 const IDLE_POLL_MS = 10_000;
-/** "已是最新版本" fades out by itself. */
+/** "Already up to date" fades out by itself. */
 const AUTO_HIDE_MS = 4500;
 
 function isBusy(snapshot: UpdateSnapshot | null): boolean {
@@ -26,6 +29,7 @@ function isBusy(snapshot: UpdateSnapshot | null): boolean {
  * install); this component only mirrors it and forwards user actions.
  */
 export default function UpdateStatus() {
+  const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<UpdateSnapshot | null>(null);
   const [hidden, setHidden] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -83,7 +87,7 @@ export default function UpdateStatus() {
     return () => window.removeEventListener("bunmail:update-state", onState);
   }, []);
 
-  // The native menu item ("检查更新…") dispatches this event through the shell.
+  // The native menu item ("Check for Updates…") dispatches this event through the shell.
   useEffect(() => {
     const onCheckFromMenu = () => {
       setLocalError(null);
@@ -116,27 +120,28 @@ export default function UpdateStatus() {
   const startDownload = useCallback(() => {
     setLocalError(null);
     void post("/api/update/download").catch((error: unknown) => {
-      setLocalError(error instanceof Error ? error.message : String(error));
+      setLocalError(describeError(error));
     });
   }, [post]);
 
   const restart = useCallback(async () => {
     const invoke = tauriInvoke();
     if (!invoke) {
-      setLocalError("当前不是桌面应用，无法自动重启");
+      setLocalError(i18n.t("update.notDesktop"));
       return;
     }
     try {
       await invoke("restart_to_update");
     } catch (error) {
-      setLocalError(typeof error === "string" ? error : String(error));
+      setLocalError(describeError(toApiError(error)));
     }
   }, []);
 
   if (!snapshot || hidden) return null;
 
   const phase = snapshot.phase;
-  const error = localError ?? (phase === "error" ? snapshot.error ?? "检查更新失败" : null);
+  const error =
+    localError ?? (phase === "error" ? (noticeText(snapshot.error) ?? t("update.checkFailed")) : null);
   if (phase === "idle" && !error) return null;
 
   const percent = snapshot.progress == null ? null : Math.round(snapshot.progress * 100);
@@ -144,17 +149,19 @@ export default function UpdateStatus() {
   const message = (() => {
     switch (phase) {
       case "checking":
-        return "正在检查更新…";
+        return t("update.checking");
       case "up-to-date":
-        return `已是最新版本 ${snapshot.currentVersion}`;
+        return t("update.upToDate", { version: snapshot.currentVersion });
       case "available":
-        return `发现新版本 ${snapshot.latestVersion ?? ""}`;
+        return t("update.available", { version: snapshot.latestVersion ?? "" });
       case "downloading":
-        return percent == null ? "正在下载更新…" : `正在下载更新 ${percent}%`;
+        return percent == null
+          ? t("update.downloading")
+          : t("update.downloadingPercent", { percent });
       case "installing":
-        return "正在安装更新…";
+        return t("update.installing");
       case "installed":
-        return `新版本 ${snapshot.installedVersion ?? ""} 已安装`;
+        return t("update.installed", { version: snapshot.installedVersion ?? "" });
       default:
         return "";
     }
@@ -166,9 +173,14 @@ export default function UpdateStatus() {
         {error ? (
           <>
             <span className="update-message" title={error}>
-              检查更新失败：{error}
+              {t("update.failedWith", { error })}
             </span>
-            <button type="button" className="update-dismiss" title="关闭" onClick={dismiss}>
+            <button
+              type="button"
+              className="update-dismiss"
+              title={t("common.close")}
+              onClick={dismiss}
+            >
               <CloseIcon size={11} />
             </button>
           </>
@@ -181,7 +193,10 @@ export default function UpdateStatus() {
               className="update-message"
               title={
                 phase === "available"
-                  ? snapshot.notes ?? `下载并安装 ${snapshot.latestVersion ?? "新版本"}`
+                  ? (snapshot.notes ??
+                    t("update.downloadAndInstall", {
+                      version: snapshot.latestVersion ?? t("update.newVersion"),
+                    }))
                   : undefined
               }
             >
@@ -194,12 +209,12 @@ export default function UpdateStatus() {
             )}
             {phase === "available" && (
               <button type="button" className="update-action" onClick={startDownload}>
-                更新
+                {t("update.update")}
               </button>
             )}
             {phase === "installed" && (
               <button type="button" className="update-action" onClick={() => void restart()}>
-                重启完成安装
+                {t("update.restart")}
               </button>
             )}
           </>

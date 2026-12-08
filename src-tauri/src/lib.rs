@@ -47,6 +47,10 @@ extern "C" {
     fn bunmail_notifications_authorization_status() -> std::ffi::c_int;
     fn bunmail_notifications_badge_enabled() -> std::ffi::c_int;
     fn bunmail_set_dock_badge(label: *const std::ffi::c_char);
+    /// `NULL`, or a malloc'd NUL-terminated string owned by the caller:
+    /// every preferred language joined by `\n`, empty when there is none.
+    fn bunmail_preferred_language() -> *mut std::ffi::c_char;
+    fn free(pointer: *mut std::ffi::c_void);
 }
 
 /// What the sidecar asks the shell to present. Title and body are only sent
@@ -116,6 +120,195 @@ fn set_dock_badge(count: u64) {
 
 #[cfg(not(target_os = "macos"))]
 fn set_dock_badge(_count: u64) {}
+
+// ------------------------------------------------------------------ language
+//
+// The shell draws a little native UI of its own (the menu bar and the file
+// panels). Its language is `zh-CN` or `en`, the same two values the web layer
+// resolves and the sidecar persists in `locale.json`. The menu bar is built
+// once at launch, so it keeps the startup language until the app restarts;
+// everything the commands draw follows the language the web layer last
+// reported through `set_app_locale`.
+
+/// The language used before anything else is known (an empty preference list).
+const LOCALE_ZH: &str = "zh-CN";
+const LOCALE_EN: &str = "en";
+
+/// `Some` for a language the shell ships text for, `None` for anything else.
+fn supported_locale(value: &str) -> Option<&'static str> {
+    match value {
+        LOCALE_ZH => Some(LOCALE_ZH),
+        LOCALE_EN => Some(LOCALE_EN),
+        _ => None,
+    }
+}
+
+/// `resolveLocale()` from `shared/i18n/index.ts`, applied to a list of
+/// preferred-language tags: the first tag that starts with `zh` gives
+/// Chinese and the first that starts with `en` gives English; a list without
+/// either falls back to English, and an empty list to the default.
+fn resolve_locale<S: AsRef<str>>(preferred: &[S]) -> &'static str {
+    let mut any = false;
+    for tag in preferred {
+        let tag = tag.as_ref().trim().to_lowercase();
+        if tag.is_empty() {
+            continue;
+        }
+        any = true;
+        if tag.starts_with("zh") {
+            return LOCALE_ZH;
+        }
+        if tag.starts_with("en") {
+            return LOCALE_EN;
+        }
+    }
+    if any {
+        LOCALE_EN
+    } else {
+        LOCALE_ZH
+    }
+}
+
+/// Every string the shell itself puts in front of the user: the four menu
+/// items, the file-panel titles and filters, and the default backup file
+/// name. Errors are not here: they are codes the web layer phrases.
+const SHELL_TEXT: &[(&str, &str, &str)] = &[
+    // key, zh-CN, en
+    ("menu.check_updates", "检查更新…", "Check for Updates…"),
+    ("menu.export_accounts", "加密导出账号", "Export Accounts (Encrypted)"),
+    ("menu.import_accounts", "导入账号", "Import Accounts"),
+    ("menu.restart", "重新启动", "Restart"),
+    ("panel.pick_image", "选择图片", "Choose an Image"),
+    ("filter.images", "常见图片格式", "Common image formats"),
+    ("panel.export_accounts", "导出 Bun Mail 账号", "Export Bun Mail Accounts"),
+    ("panel.import_accounts", "导入 Bun Mail 账号", "Import Bun Mail Accounts"),
+    ("filter.accounts_backup", "Bun Mail 账号备份", "Bun Mail accounts backup"),
+    ("file.accounts_backup", "Bun Mail 账号备份.bmail", "Bun Mail accounts backup.bmail"),
+];
+
+/// One string of `SHELL_TEXT` in `locale`; any other language gets zh-CN.
+fn tr(locale: &str, key: &str) -> &'static str {
+    match SHELL_TEXT.iter().find(|(name, _, _)| *name == key) {
+        Some((_, zh, en)) => {
+            if locale == LOCALE_EN {
+                en
+            } else {
+                zh
+            }
+        }
+        None => {
+            debug_assert!(false, "no shell text for {key}");
+            ""
+        }
+    }
+}
+
+/// The language the file panels are drawn in right now. Managed at startup
+/// with the value the menu was built in, then updated by `set_app_locale`.
+struct ShellLocale(Mutex<String>);
+
+/// Records the language the web layer resolved, at startup and on every
+/// change. The menu is deliberately left alone: it was built at launch and
+/// changes only after a restart. An unsupported value is ignored, so the
+/// previous language stays in effect.
+#[tauri::command]
+fn set_app_locale(state: tauri::State<'_, ShellLocale>, locale: String) {
+    let Some(locale) = supported_locale(&locale) else {
+        return;
+    };
+    if let Ok(mut current) = state.0.lock() {
+        *current = locale.to_string();
+    }
+}
+
+/// The current panel language, normalised to one of the two we ship.
+fn live_locale(state: &ShellLocale) -> &'static str {
+    let current = state.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    supported_locale(&current).unwrap_or(LOCALE_ZH)
+}
+
+/// Every entry of `NSLocale.preferredLanguages`, in order and joined by `\n`
+/// (`zh-Hans-CN\nen-US`). The shim answers with an empty string when macOS
+/// reports no preference, and with NULL only when it cannot allocate.
+#[cfg(target_os = "macos")]
+fn system_preferred_languages() -> String {
+    // SAFETY: the shim returns either NULL or a malloc'd NUL-terminated
+    // string; this function owns it and releases it with `free`.
+    unsafe {
+        let raw = bunmail_preferred_language();
+        if raw.is_null() {
+            return String::new();
+        }
+        let joined = std::ffi::CStr::from_ptr(raw).to_string_lossy().into_owned();
+        free(raw.cast());
+        joined
+    }
+}
+
+/// No language list to ask for, which the rule treats as an empty list.
+#[cfg(not(target_os = "macos"))]
+fn system_preferred_languages() -> String {
+    String::new()
+}
+
+/// The shim's joined list as the rule's input: one tag per entry, without
+/// the empty ones.
+fn preferred_language_tags(joined: &str) -> Vec<&str> {
+    joined.split('\n').filter(|tag| !tag.is_empty()).collect()
+}
+
+/// Where the sidecar keeps `locale.json`: `BUN_MAIL_DATA_DIR` when the
+/// shell's environment sets it, otherwise the app's Application Support
+/// folder (the default `src/config.ts` uses).
+fn bunmail_data_dir() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("BUN_MAIL_DATA_DIR") {
+        return Some(PathBuf::from(value));
+    }
+    let home = std::env::var_os("HOME")?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join("Library/Application Support/BunMail"))
+}
+
+#[derive(serde::Deserialize)]
+struct PersistedLocale {
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+/// The language the sidecar persisted, or `None` when `locale.json` is
+/// missing, unreadable or does not hold a supported language.
+fn persisted_locale() -> Option<&'static str> {
+    let path = bunmail_data_dir()?.join("locale.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let file: PersistedLocale = serde_json::from_str(&text).ok()?;
+    supported_locale(file.locale.as_deref()?)
+}
+
+/// The language the menu bar is built in, resolved once at launch: the one
+/// the sidecar persisted, or the system's when there is none yet. The system
+/// answer is the whole `NSLocale.preferredLanguages` list, so the menu lands
+/// on the same language as the web layer from the very first launch.
+fn startup_locale() -> &'static str {
+    if let Some(locale) = persisted_locale() {
+        return locale;
+    }
+    resolve_locale(&preferred_language_tags(&system_preferred_languages()))
+}
+
+/// A failure the web layer phrases itself through `errors.<code>` in the
+/// active language. `params.detail` carries text that is not ours to
+/// translate (an rfd or OS error); other params are values the message
+/// interpolates, such as a size limit.
+fn shell_error(code: &str, params: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "code": code, "params": params })
+}
+
+/// A size limit for an error message, e.g. `15 MB`.
+fn megabytes_text(megabytes: usize) -> String {
+    format!("{megabytes} MB")
+}
 
 fn play_notification_sound() {
     #[cfg(target_os = "macos")]
@@ -259,7 +452,9 @@ fn spawn_sidecar_reader(stdout: std::process::ChildStdout) {
 #[cfg(target_os = "macos")]
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
 #[cfg(target_os = "macos")]
-const MAX_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_IMAGE_MB: usize = 15;
+#[cfg(target_os = "macos")]
+const MAX_IMAGE_BYTES: u64 = MAX_IMAGE_MB as u64 * 1024 * 1024;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,19 +483,28 @@ fn mime_for_extension(extension: &str) -> Option<&'static str> {
 /// chosen file as a data URL, so the avatar pipeline never touches the
 /// filesystem directly.
 #[tauri::command]
-async fn pick_image() -> Result<Option<PickedImage>, String> {
+async fn pick_image(
+    locale: tauri::State<'_, ShellLocale>,
+) -> Result<Option<PickedImage>, serde_json::Value> {
+    let locale = live_locale(&locale);
+
     #[cfg(target_os = "macos")]
     {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-        let picked = tauri::async_runtime::spawn_blocking(|| {
+        let picked = tauri::async_runtime::spawn_blocking(move || {
             rfd::FileDialog::new()
-                .set_title("选择图片")
-                .add_filter("常见图片格式", IMAGE_EXTENSIONS)
+                .set_title(tr(locale, "panel.pick_image"))
+                .add_filter(tr(locale, "filter.images"), IMAGE_EXTENSIONS)
                 .pick_file()
         })
         .await
-        .map_err(|error| format!("无法打开文件选择框：{error}"))?;
+        .map_err(|error| {
+            shell_error(
+                "shell.image_picker_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
 
         let Some(path) = picked else {
             return Ok(None);
@@ -311,18 +515,34 @@ async fn pick_image() -> Result<Option<PickedImage>, String> {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let mime = mime_for_extension(&extension)
-            .ok_or_else(|| "只支持 PNG、JPEG、GIF、WebP、BMP 或 TIFF 图片".to_string())?;
+        let mime = mime_for_extension(&extension).ok_or_else(|| {
+            shell_error("shell.image_unsupported_type", serde_json::json!({}))
+        })?;
 
-        let metadata =
-            std::fs::metadata(&path).map_err(|error| format!("无法读取这张图片：{error}"))?;
+        let metadata = std::fs::metadata(&path).map_err(|error| {
+            shell_error(
+                "shell.image_read_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
         if metadata.len() > MAX_IMAGE_BYTES {
-            return Err("图片不能超过 15 MB".to_string());
+            return Err(shell_error(
+                "shell.image_too_large",
+                serde_json::json!({ "max": megabytes_text(MAX_IMAGE_MB) }),
+            ));
         }
 
-        let bytes = std::fs::read(&path).map_err(|error| format!("无法读取这张图片：{error}"))?;
+        let bytes = std::fs::read(&path).map_err(|error| {
+            shell_error(
+                "shell.image_read_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
-            return Err("图片不能超过 15 MB".to_string());
+            return Err(shell_error(
+                "shell.image_too_large",
+                serde_json::json!({ "max": megabytes_text(MAX_IMAGE_MB) }),
+            ));
         }
 
         let name = path
@@ -340,7 +560,11 @@ async fn pick_image() -> Result<Option<PickedImage>, String> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        Err("当前平台暂不支持系统文件选择框".to_string())
+        let _ = locale;
+        Err(shell_error(
+            "shell.panel_unsupported",
+            serde_json::json!({}),
+        ))
     }
 }
 
@@ -375,26 +599,31 @@ const RESTART_ACCELERATOR: &str = "Ctrl+Cmd+R";
 
 /// Upper bound for a `.bmail` document on its way through the Tauri IPC.
 /// The Bun server enforces the same limit when it encrypts/decrypts.
-const MAX_ACCOUNTS_FILE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ACCOUNTS_FILE_MB: usize = 32;
+const MAX_ACCOUNTS_FILE_BYTES: usize = MAX_ACCOUNTS_FILE_MB * 1024 * 1024;
 
-/// Default macOS menu with a small transfer section below "检查更新…":
+/// Default macOS menu with a small transfer section below "检查更新…"
+/// (shown here in Chinese; the titles are built in `locale`):
 ///
 ///   About · 检查更新… (⌃⌘C) | ─ | 加密导出账号 · 导入账号 | ─ | 重新启动 (⌃⌘R) · Services…
 ///
 /// Keeping `Menu::default` as the base preserves Services/Hide/Quit and the
 /// Edit menu (copy & paste shortcuts) exactly as macOS expects them.
-fn install_app_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+fn install_app_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<()> {
     let menu = Menu::default(app)?;
-    let check_updates = MenuItemBuilder::with_id(CHECK_UPDATES_MENU_ID, "检查更新…")
-        .accelerator(CHECK_UPDATES_ACCELERATOR)
-        .build(app)?;
+    let check_updates =
+        MenuItemBuilder::with_id(CHECK_UPDATES_MENU_ID, tr(locale, "menu.check_updates"))
+            .accelerator(CHECK_UPDATES_ACCELERATOR)
+            .build(app)?;
     let top_separator = PredefinedMenuItem::separator(app)?;
     let export_accounts =
-        MenuItemBuilder::with_id(EXPORT_ACCOUNTS_MENU_ID, "加密导出账号").build(app)?;
+        MenuItemBuilder::with_id(EXPORT_ACCOUNTS_MENU_ID, tr(locale, "menu.export_accounts"))
+            .build(app)?;
     let import_accounts =
-        MenuItemBuilder::with_id(IMPORT_ACCOUNTS_MENU_ID, "导入账号").build(app)?;
+        MenuItemBuilder::with_id(IMPORT_ACCOUNTS_MENU_ID, tr(locale, "menu.import_accounts"))
+            .build(app)?;
     let bottom_separator = PredefinedMenuItem::separator(app)?;
-    let restart = MenuItemBuilder::with_id(RESTART_MENU_ID, "重新启动")
+    let restart = MenuItemBuilder::with_id(RESTART_MENU_ID, tr(locale, "menu.restart"))
         .accelerator(RESTART_ACCELERATOR)
         .build(app)?;
     let items = menu.items()?;
@@ -428,7 +657,7 @@ fn dispatch_web_event(app: &tauri::AppHandle, event: &str) {
 /// Replace path separators in the suggested save name and always end it in
 /// `.bmail`; macOS appends the filter extension when the user omits it, but a
 /// name containing `:` or `/` would otherwise confuse the panel.
-fn suggested_accounts_file_name(value: &str) -> String {
+fn suggested_accounts_file_name(value: &str, locale: &str) -> String {
     let cleaned: String = value
         .chars()
         .map(|character| match character {
@@ -438,7 +667,7 @@ fn suggested_accounts_file_name(value: &str) -> String {
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
-        return "Bun Mail 账号备份.bmail".to_string();
+        return tr(locale, "file.accounts_backup").to_string();
     }
     if trimmed.to_ascii_lowercase().ends_with(".bmail") {
         trimmed.to_string()
@@ -467,28 +696,38 @@ struct PickedAccountsFile {
 /// the Bun server. `Ok(None)` means the user cancelled.
 #[tauri::command]
 async fn save_accounts_file(
+    locale: tauri::State<'_, ShellLocale>,
     default_name: String,
     content: String,
-) -> Result<Option<SavedAccountsFile>, String> {
+) -> Result<Option<SavedAccountsFile>, serde_json::Value> {
     if content.is_empty() {
-        return Err("备份内容为空".to_string());
+        return Err(shell_error("shell.backup_empty", serde_json::json!({})));
     }
     if content.len() > MAX_ACCOUNTS_FILE_BYTES {
-        return Err("账号备份超过 32 MB，无法保存".to_string());
+        return Err(shell_error(
+            "shell.backup_too_large",
+            serde_json::json!({ "max": megabytes_text(MAX_ACCOUNTS_FILE_MB) }),
+        ));
     }
+    let locale = live_locale(&locale);
 
     #[cfg(target_os = "macos")]
     {
-        let suggested = suggested_accounts_file_name(&default_name);
+        let suggested = suggested_accounts_file_name(&default_name, locale);
         let picked = tauri::async_runtime::spawn_blocking(move || {
             rfd::FileDialog::new()
-                .set_title("导出 Bun Mail 账号")
-                .add_filter("Bun Mail 账号备份", &["bmail"])
+                .set_title(tr(locale, "panel.export_accounts"))
+                .add_filter(tr(locale, "filter.accounts_backup"), &["bmail"])
                 .set_file_name(suggested)
                 .save_file()
         })
         .await
-        .map_err(|error| format!("无法打开保存面板：{error}"))?;
+        .map_err(|error| {
+            shell_error(
+                "shell.backup_panel_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
 
         let Some(path) = picked else {
             return Ok(None);
@@ -506,8 +745,12 @@ async fn save_accounts_file(
             PathBuf::from(path)
         };
 
-        std::fs::write(&path, content.as_bytes())
-            .map_err(|error| format!("无法写入备份文件：{error}"))?;
+        std::fs::write(&path, content.as_bytes()).map_err(|error| {
+            shell_error(
+                "shell.backup_write_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
         // The backup carries login credentials (encrypted, but still): keep it
         // readable only by the account that just chose the destination.
         let _ = std::fs::set_permissions(
@@ -517,7 +760,7 @@ async fn save_accounts_file(
         let name = path
             .file_name()
             .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_else(|| "账号备份.bmail".to_string());
+            .unwrap_or_else(|| tr(locale, "file.accounts_backup").to_string());
         return Ok(Some(SavedAccountsFile {
             name,
             path: path.to_string_lossy().to_string(),
@@ -527,46 +770,74 @@ async fn save_accounts_file(
 
     #[cfg(not(target_os = "macos"))]
     {
-        Err("当前平台暂不支持系统保存面板".to_string())
+        let _ = (locale, default_name);
+        Err(shell_error(
+            "shell.panel_unsupported",
+            serde_json::json!({}),
+        ))
     }
 }
 
 /// Show the macOS open panel restricted to `.bmail` files and return the
 /// document text. Size and encoding are checked before it reaches the webview.
 #[tauri::command]
-async fn pick_accounts_file() -> Result<Option<PickedAccountsFile>, String> {
+async fn pick_accounts_file(
+    locale: tauri::State<'_, ShellLocale>,
+) -> Result<Option<PickedAccountsFile>, serde_json::Value> {
+    let locale = live_locale(&locale);
+
     #[cfg(target_os = "macos")]
     {
-        let picked = tauri::async_runtime::spawn_blocking(|| {
+        let picked = tauri::async_runtime::spawn_blocking(move || {
             rfd::FileDialog::new()
-                .set_title("导入 Bun Mail 账号")
-                .add_filter("Bun Mail 账号备份", &["bmail"])
+                .set_title(tr(locale, "panel.import_accounts"))
+                .add_filter(tr(locale, "filter.accounts_backup"), &["bmail"])
                 .pick_file()
         })
         .await
-        .map_err(|error| format!("无法打开文件面板：{error}"))?;
+        .map_err(|error| {
+            shell_error(
+                "shell.backup_panel_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
 
         let Some(path) = picked else {
             return Ok(None);
         };
-        let metadata =
-            std::fs::metadata(&path).map_err(|error| format!("无法读取备份文件：{error}"))?;
+        let metadata = std::fs::metadata(&path).map_err(|error| {
+            shell_error(
+                "shell.backup_read_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
         if !metadata.is_file() {
-            return Err("请选择 .bmail 备份文件".to_string());
+            return Err(shell_error("shell.backup_not_bmail", serde_json::json!({})));
         }
         if metadata.len() > MAX_ACCOUNTS_FILE_BYTES as u64 {
-            return Err("备份文件超过 32 MB，无法导入".to_string());
+            return Err(shell_error(
+                "shell.backup_too_large",
+                serde_json::json!({ "max": megabytes_text(MAX_ACCOUNTS_FILE_MB) }),
+            ));
         }
-        let bytes = std::fs::read(&path).map_err(|error| format!("无法读取备份文件：{error}"))?;
+        let bytes = std::fs::read(&path).map_err(|error| {
+            shell_error(
+                "shell.backup_read_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
         if bytes.len() > MAX_ACCOUNTS_FILE_BYTES {
-            return Err("备份文件超过 32 MB，无法导入".to_string());
+            return Err(shell_error(
+                "shell.backup_too_large",
+                serde_json::json!({ "max": megabytes_text(MAX_ACCOUNTS_FILE_MB) }),
+            ));
         }
         let content = String::from_utf8(bytes)
-            .map_err(|_| "备份文件不是有效的 UTF-8 文本".to_string())?;
+            .map_err(|_| shell_error("shell.backup_not_utf8", serde_json::json!({})))?;
         let name = path
             .file_name()
             .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_else(|| "账号备份.bmail".to_string());
+            .unwrap_or_else(|| tr(locale, "file.accounts_backup").to_string());
         return Ok(Some(PickedAccountsFile {
             name,
             size: metadata.len(),
@@ -576,7 +847,11 @@ async fn pick_accounts_file() -> Result<Option<PickedAccountsFile>, String> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        Err("当前平台暂不支持系统文件面板".to_string())
+        let _ = locale;
+        Err(shell_error(
+            "shell.panel_unsupported",
+            serde_json::json!({}),
+        ))
     }
 }
 
@@ -795,19 +1070,76 @@ fn spawn_server(version: &str, bundle: Option<&Path>) -> std::io::Result<Child> 
     }
 }
 
+/// Program the detached relaunch helper runs. It waits for this process to
+/// exit, then opens the bundle as an ordinary launch.
+///
+/// `$1` is the pid to wait for, `$2` the bundle to open, and `$3` the
+/// executable name used to confirm that the new instance came up. `open` is
+/// retried a few times because LaunchServices can still consider the app
+/// running for a moment after its process is gone; `-n` is only the last
+/// resort, so a relaunch never leaves the user without the app.
+const RELAUNCH_SCRIPT: &str = r#"
+i=0
+while kill -0 "$1" 2>/dev/null && [ "$i" -lt 150 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+sleep 0.5
+n=0
+while [ "$n" -lt 3 ]; do
+    /usr/bin/open "$2"
+    sleep 1.5
+    if pgrep -x "$3" >/dev/null 2>&1; then
+        exit 0
+    fi
+    n=$((n + 1))
+done
+/usr/bin/open -n "$2"
+"#;
+
+/// Starts a detached helper that reopens `bundle` once this process is gone.
+/// The caller exits right after; the helper is not tied to this process.
+///
+/// Launching with `open -n` while the old instance is still registered forces
+/// a second application instance, and macOS gives that instance its own Dock
+/// tile next to the pinned one. Waiting for the exit and opening the bundle
+/// without `-n` makes LaunchServices treat it as the app's normal launch, so
+/// the Dock keeps a single tile.
+fn spawn_relaunch_helper(bundle: &Path) -> std::io::Result<()> {
+    let executable = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|name| name.to_os_string()))
+        .unwrap_or_else(|| "bun-mail".into());
+
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(RELAUNCH_SCRIPT)
+        .arg("bun-mail-relaunch")
+        .arg(std::process::id().to_string())
+        .arg(bundle)
+        .arg(executable)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
 /// Quits the current build and launches the freshly installed bundle. The
 /// sidecar is stopped first so the new instance can bind its port.
 #[tauri::command]
-fn restart_to_update(app: tauri::AppHandle) -> Result<(), String> {
-    let bundle = app_bundle_path().ok_or_else(|| "当前不是 .app 包，无法自动重启".to_string())?;
+fn restart_to_update(app: tauri::AppHandle) -> Result<(), serde_json::Value> {
+    let bundle = app_bundle_path()
+        .ok_or_else(|| shell_error("shell.restart_not_bundle", serde_json::json!({})))?;
 
     stop_sidecar(&app);
 
-    Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg(&bundle)
-        .spawn()
-        .map_err(|error| format!("启动新版本失败：{error}"))?;
+    spawn_relaunch_helper(&bundle).map_err(|error| {
+        shell_error(
+            "shell.restart_failed",
+            serde_json::json!({ "detail": error.to_string() }),
+        )
+    })?;
 
     app.exit(0);
     Ok(())
@@ -828,7 +1160,8 @@ fn set_app_theme(app: tauri::AppHandle, theme: Option<String>) {
 
 /// Full quit followed by a fresh launch. The sidecar is stopped first so the
 /// new instance can bind the port, then the bundle is reopened through
-/// LaunchServices without `-g`, which also brings the new window to the front.
+/// LaunchServices once this process is gone, which also brings the new window
+/// to the front.
 fn restart_app(app: &tauri::AppHandle) {
     stop_sidecar(app);
 
@@ -837,20 +1170,12 @@ fn restart_app(app: &tauri::AppHandle) {
         app.restart();
     };
 
-    match Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg(&bundle)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(_) => app.exit(0),
-        Err(error) => {
-            eprintln!("failed to relaunch Bun Mail: {error}");
-            app.restart();
-        }
+    if let Err(error) = spawn_relaunch_helper(&bundle) {
+        eprintln!("failed to relaunch Bun Mail: {error}");
+        app.restart();
     }
+
+    app.exit(0);
 }
 
 /// WKWebView keeps a disk network cache keyed by the app's custom scheme.
@@ -917,6 +1242,11 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // The menu bar keeps this language until the app restarts; the
+            // file panels follow whatever the web layer reports later.
+            let locale = startup_locale();
+            app.manage(ShellLocale(Mutex::new(locale.to_string())));
+
             let version = app.package_info().version.to_string();
             let bundle = app_bundle_path();
             match spawn_server(&version, bundle.as_deref()) {
@@ -932,7 +1262,7 @@ pub fn run() {
                 }
             }
 
-            install_app_menu(app.handle())?;
+            install_app_menu(app.handle(), locale)?;
 
             app.manage(ShellMemoryState::default());
             spawn_idle_reclaimer(app.handle().clone());
@@ -958,6 +1288,7 @@ pub fn run() {
             save_accounts_file,
             restart_to_update,
             set_app_theme,
+            set_app_locale,
             shell_visibility,
             set_reload_guard,
             request_notification_permission,
@@ -990,4 +1321,92 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_locale_matches_the_shared_rule() {
+        assert_eq!(resolve_locale::<&str>(&[]), LOCALE_ZH);
+        assert_eq!(resolve_locale(&["", "  "]), LOCALE_ZH);
+        assert_eq!(resolve_locale(&["zh-Hans-CN", "en-US"]), LOCALE_ZH);
+        assert_eq!(resolve_locale(&["en-US", "zh-CN"]), LOCALE_EN);
+        assert_eq!(resolve_locale(&["ja-JP", "zh-CN"]), LOCALE_ZH);
+        assert_eq!(resolve_locale(&["ja-JP", "fr-FR"]), LOCALE_EN);
+    }
+
+    /// The shim's `\n`-joined list is split into the same tags the web layer
+    /// feeds to `resolveLocale()`, so both pick the same language.
+    #[test]
+    fn the_whole_preferred_list_decides_the_language() {
+        assert_eq!(
+            preferred_language_tags("ja\nzh-Hans-CN"),
+            ["ja", "zh-Hans-CN"]
+        );
+        assert_eq!(
+            resolve_locale(&preferred_language_tags("ja\nzh-Hans-CN")),
+            LOCALE_ZH
+        );
+        assert_eq!(
+            resolve_locale(&preferred_language_tags("en-US\nzh-Hans-CN")),
+            LOCALE_EN
+        );
+        assert_eq!(
+            resolve_locale(&preferred_language_tags("ja-JP\nfr-FR")),
+            LOCALE_EN
+        );
+        assert_eq!(
+            resolve_locale(&preferred_language_tags("")),
+            LOCALE_ZH
+        );
+        assert_eq!(
+            resolve_locale(&preferred_language_tags("\n\n")),
+            LOCALE_ZH
+        );
+    }
+
+    #[test]
+    fn every_shell_string_has_both_languages() {
+        for (key, zh, en) in SHELL_TEXT {
+            assert!(!zh.is_empty() && !en.is_empty(), "{key}");
+            assert_eq!(tr(LOCALE_ZH, key), *zh);
+            assert_eq!(tr(LOCALE_EN, key), *en);
+        }
+    }
+
+    #[test]
+    fn only_the_two_shipped_locales_are_accepted() {
+        assert_eq!(supported_locale("zh-CN"), Some(LOCALE_ZH));
+        assert_eq!(supported_locale("en"), Some(LOCALE_EN));
+        assert_eq!(supported_locale("en-US"), None);
+        assert_eq!(supported_locale(""), None);
+    }
+
+    /// The sidecar's `locale.json` (see `src/i18n.ts`) decides the menu's
+    /// language; anything else in its place falls back to the system.
+    #[test]
+    fn persisted_locale_reads_the_sidecars_file() {
+        let dir = std::env::temp_dir().join(format!("bunmail-locale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("BUN_MAIL_DATA_DIR", &dir);
+        let file = dir.join("locale.json");
+
+        std::fs::write(&file, "{\"locale\":\"en\"}\n").unwrap();
+        assert_eq!(persisted_locale(), Some(LOCALE_EN));
+        std::fs::write(&file, "{\"locale\":\"zh-CN\"}\n").unwrap();
+        assert_eq!(persisted_locale(), Some(LOCALE_ZH));
+        std::fs::write(&file, "{\"locale\":\"fr\"}").unwrap();
+        assert_eq!(persisted_locale(), None);
+        std::fs::write(&file, "{\"locale\":7}").unwrap();
+        assert_eq!(persisted_locale(), None);
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(persisted_locale(), None);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(persisted_locale(), None);
+
+        std::env::remove_var("BUN_MAIL_DATA_DIR");
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

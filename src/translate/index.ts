@@ -171,7 +171,9 @@ export async function translateSegments(
     } catch (error) {
       if (
         error instanceof AiRequestError &&
-        (error.status === 401 || error.status === 403 || error.status === 404)
+        (error.upstreamStatus === 401 ||
+          error.upstreamStatus === 403 ||
+          error.upstreamStatus === 404)
       ) {
         await markAiUnverified();
       }

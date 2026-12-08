@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import i18next from "i18next";
 import type { Mailbox } from "../shared/types.ts";
+import { noticeText } from "../web/src/lib/errors.ts";
 import type { Selection } from "../web/src/types.ts";
 import {
   batchSummary,
@@ -141,26 +143,31 @@ describe("batch outcome", () => {
     expect(
       batchSummary([
         { threadId: 1, ok: true },
-        { threadId: 2, ok: false, error: "会话不存在" },
+        { threadId: 2, ok: false, error: { code: "thread.not_found" } },
         { threadId: 3, ok: true },
       ]),
-    ).toEqual({ ok: 2, failed: 1, firstError: "会话不存在" });
+    ).toEqual({
+      ok: 2,
+      failed: 1,
+      firstError: noticeText({ code: "thread.not_found" }) ?? undefined,
+    });
   });
 
-  test("a failure without a message still reports one", () => {
+  test("a failure without a notice still reports one", () => {
     const summary = batchSummary([{ threadId: 1, ok: false }]);
-    expect(summary.firstError).toBe("未知错误");
+    expect(summary.firstError).toBe(i18next.t("list.batch.unknownError"));
   });
 
   test("the toast names the first failure when there is one", () => {
+    const error = noticeText({ code: "mailbox.not_found" });
     expect(
       batchToast(
         batchSummary([
-          { threadId: 1, ok: false, error: "文件夹不存在" },
-          { threadId: 2, ok: false, error: "其他" },
+          { threadId: 1, ok: false, error: { code: "mailbox.not_found" } },
+          { threadId: 2, ok: false, error: { code: "internal", message: "其他" } },
         ]),
       ),
-    ).toBe("2 项操作失败：文件夹不存在");
+    ).toBe(i18next.t("list.batch.failed", { count: 2, error }));
   });
 
   test("the toast counts the conversations that changed", () => {

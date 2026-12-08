@@ -134,8 +134,12 @@ describe("write plan", () => {
   });
 
   test("refuses secrets that could never fit", () => {
-    expect(() => planWrite(SERVICE, "x".repeat(LINE_BUDGET), bytes(10))).toThrow(/账号名过长/);
-    expect(() => planWrite(SERVICE, ACCOUNT, Buffer.alloc(16 * 1024 * 1024))).toThrow(/凭据过大/);
+    expect(() => planWrite(SERVICE, "x".repeat(LINE_BUDGET), bytes(10))).toThrow(
+      "keychain.account_too_long",
+    );
+    expect(() => planWrite(SERVICE, ACCOUNT, Buffer.alloc(16 * 1024 * 1024))).toThrow(
+      "keychain.credential_too_large",
+    );
     expect(MAX_CHUNKS).toBeGreaterThan(0);
   });
 });

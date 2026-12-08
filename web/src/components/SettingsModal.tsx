@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import type {
   Account,
   AutostartStatus,
@@ -17,12 +18,15 @@ import {
 } from "@shared/translate";
 import {
   ALL_DAY_WINDOW,
-  describeSoundWindow,
+  soundWindowShape,
   validateSoundWindow,
   type NotificationSettings,
   type SoundWindow,
 } from "@shared/notify";
 import { api } from "../api.ts";
+import { i18n } from "../i18n.ts";
+import { describeError, noticeText } from "../lib/errors.ts";
+import { LOCALE_OPTIONS, type LocalePreference } from "../lib/locale.ts";
 import {
   notificationBadgeState,
   notificationPermissionState,
@@ -44,6 +48,8 @@ import { THEME_OPTIONS, type ThemePreference } from "../lib/theme.ts";
 type SettingsSection = "appearance" | "signatures" | "translate" | "accounts";
 
 interface SettingsModalProps {
+  localePreference: LocalePreference;
+  onLocaleChange: (preference: LocalePreference) => void;
   themePreference: ThemePreference;
   onThemeChange: (preference: ThemePreference) => void;
   target: TranslateTarget;
@@ -55,13 +61,14 @@ interface SettingsModalProps {
 
 const SECTIONS: Array<{
   id: SettingsSection;
-  label: string;
+  /** i18n key. */
+  labelKey: string;
   icon: typeof SlidersIcon | typeof TranslateIcon | typeof EditIcon;
 }> = [
-  { id: "appearance", label: "通用设置", icon: SlidersIcon },
-  { id: "signatures", label: "签名", icon: EditIcon },
-  { id: "translate", label: "翻译设置", icon: TranslateIcon },
-  { id: "accounts", label: "Outlook(未验证)", icon: UserIcon },
+  { id: "appearance", labelKey: "settings.sections.general", icon: SlidersIcon },
+  { id: "signatures", labelKey: "settings.sections.signatures", icon: EditIcon },
+  { id: "translate", labelKey: "settings.sections.translate", icon: TranslateIcon },
+  { id: "accounts", labelKey: "settings.sections.accounts", icon: UserIcon },
 ];
 
 /** The signature open in the editor: its name and the text shown there. */
@@ -71,11 +78,11 @@ interface SignatureDraft {
   text: string;
 }
 
-/** "签名 N" with the smallest free N, used when no name was typed. */
+/** "Signature N" with the smallest free N, used when no name was typed. */
 function nextSignatureName(existing: Signature[]): string {
   const taken = new Set(existing.map((signature) => signature.name));
   for (let index = 1; ; index += 1) {
-    const name = `签名 ${index}`;
+    const name = i18n.t("settings.signatures.defaultName", { index });
     if (!taken.has(name)) return name;
   }
 }
@@ -94,15 +101,17 @@ function nextSignatureName(existing: Signature[]): string {
  */
 function dockBadgeHint(permission: string | null, badgeState: string | null): string {
   if (permission === "denied" || permission === "not-determined") {
-    return " · 系统未允许通知，角标不会显示；请在「系统设置 › 通知」中允许 Bun Mail 并开启「标记应用图标」";
+    return i18n.t("settings.notify.badgeDenied");
   }
   if (permission === "granted" && badgeState === "disabled") {
-    return " · 系统未开启「标记应用图标」，角标不会显示；请在「系统设置 › 通知」中开启";
+    return i18n.t("settings.notify.badgeOff");
   }
   return "";
 }
 
 export default function SettingsModal({
+  localePreference,
+  onLocaleChange,
   themePreference,
   onThemeChange,
   target,
@@ -110,6 +119,7 @@ export default function SettingsModal({
   onClose,
   onAiChanged,
 }: SettingsModalProps) {
+  const { t } = useTranslation();
   const [section, setSection] = useState<SettingsSection>("appearance");
   const overlayRef = useRef<HTMLDivElement>(null);
   useModalFocus(overlayRef);
@@ -165,9 +175,7 @@ export default function SettingsModal({
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        setAiError(
-          `读取 AI 配置失败：${error instanceof Error ? error.message : String(error)}`,
-        );
+        setAiError(i18n.t("settings.ai.loadFailed", { error: describeError(error) }));
       })
       .finally(() => {
         if (!cancelled) setAiLoading(false);
@@ -183,7 +191,7 @@ export default function SettingsModal({
       .catch((error: unknown) => {
         if (cancelled) return;
         setOauthError(
-          `读取 Microsoft 登录配置失败：${error instanceof Error ? error.message : String(error)}`,
+          i18n.t("settings.accounts.loadFailed", { error: describeError(error) }),
         );
       });
 
@@ -196,7 +204,7 @@ export default function SettingsModal({
       .catch((error: unknown) => {
         if (cancelled) return;
         setAutostartError(
-          `读取开机自启状态失败：${error instanceof Error ? error.message : String(error)}`,
+          i18n.t("settings.autostart.loadFailed", { error: describeError(error) }),
         );
       });
 
@@ -211,7 +219,7 @@ export default function SettingsModal({
       .catch((error: unknown) => {
         if (cancelled) return;
         setSignatureError(
-          `读取签名失败：${error instanceof Error ? error.message : String(error)}`,
+          i18n.t("settings.signatures.loadFailed", { error: describeError(error) }),
         );
       })
       .finally(() => {
@@ -241,7 +249,7 @@ export default function SettingsModal({
       .catch((error: unknown) => {
         if (cancelled) return;
         setNotificationsError(
-          `读取通知设置失败：${error instanceof Error ? error.message : String(error)}`,
+          i18n.t("settings.notify.loadFailed", { error: describeError(error) }),
         );
       });
 
@@ -258,7 +266,7 @@ export default function SettingsModal({
       setSignatures(state);
       return state;
     } catch (error) {
-      setSignatureError(error instanceof Error ? error.message : String(error));
+      setSignatureError(describeError(error));
       return null;
     } finally {
       setSignatureSaving(false);
@@ -287,7 +295,7 @@ export default function SettingsModal({
     if (!signatureDraft || signatureSaving) return;
     const name = signatureDraft.name.trim();
     if (!name) {
-      setSignatureError("请填写签名名称");
+      setSignatureError(i18n.t("settings.signatures.nameRequired"));
       return;
     }
     const state = await runSignatureAction(() =>
@@ -301,7 +309,8 @@ export default function SettingsModal({
 
   const removeSignature = async (signature: Signature) => {
     if (signatureSaving) return;
-    if (!window.confirm(`删除签名「${signature.name}」？`)) return;
+    if (!window.confirm(i18n.t("settings.signatures.deleteConfirm", { name: signature.name })))
+      return;
     const state = await runSignatureAction(() => api.deleteSignature(signature.id));
     if (state && signatureDraft?.id === signature.id) setSignatureDraft(null);
   };
@@ -339,7 +348,7 @@ export default function SettingsModal({
       setOauthSaved(true);
       window.setTimeout(() => setOauthSaved(false), 2_400);
     } catch (error) {
-      setOauthError(error instanceof Error ? error.message : String(error));
+      setOauthError(describeError(error));
     } finally {
       setOauthSaving(false);
     }
@@ -352,7 +361,7 @@ export default function SettingsModal({
     try {
       setAutostart(await api.setAutostart(!autostart.enabled));
     } catch (error) {
-      setAutostartError(error instanceof Error ? error.message : String(error));
+      setAutostartError(describeError(error));
     } finally {
       setAutostartSaving(false);
     }
@@ -368,7 +377,7 @@ export default function SettingsModal({
   const saveNotifications = async (next: NotificationSettings) => {
     const check = validateSoundWindow(next.soundWindow);
     if (!check.ok) {
-      setSoundDraftError(check.error);
+      setSoundDraftError(noticeText({ code: check.code }) ?? "");
       return;
     }
     setSoundDraftError(null);
@@ -392,7 +401,7 @@ export default function SettingsModal({
           }
         } catch (error) {
           pendingNotificationsRef.current = null;
-          setNotificationsError(error instanceof Error ? error.message : String(error));
+          setNotificationsError(describeError(error));
         }
       }
     } finally {
@@ -427,7 +436,7 @@ export default function SettingsModal({
     if (!notifications) return;
     const check = validateSoundWindow(draft);
     if (!check.ok) {
-      setSoundDraftError(check.error);
+      setSoundDraftError(noticeText({ code: check.code }) ?? "");
       return;
     }
     void saveNotifications({ ...notifications, soundWindow: check.value });
@@ -441,7 +450,7 @@ export default function SettingsModal({
       window.setTimeout(() => setTestSent(false), 2400);
       setPermission(await notificationPermissionState());
     } catch (error) {
-      setNotificationsError(error instanceof Error ? error.message : String(error));
+      setNotificationsError(describeError(error));
     }
   };
 
@@ -475,7 +484,7 @@ export default function SettingsModal({
       setTested(result);
       onAiChanged?.();
     } catch (error) {
-      setAiError(error instanceof Error ? error.message : String(error));
+      setAiError(describeError(error));
     } finally {
       setTesting(false);
     }
@@ -489,14 +498,14 @@ export default function SettingsModal({
       setAi(await api.disableAi());
       onAiChanged?.();
     } catch (error) {
-      setAiError(error instanceof Error ? error.message : String(error));
+      setAiError(describeError(error));
     } finally {
       setTesting(false);
     }
   };
 
   const clear = async () => {
-    if (!window.confirm("确定清除 AI 配置和已保存的 API Key？")) return;
+    if (!window.confirm(i18n.t("settings.ai.clearConfirm"))) return;
     setTesting(true);
     setAiError(null);
     setTested(null);
@@ -509,31 +518,41 @@ export default function SettingsModal({
       setApiKey("");
       onAiChanged?.();
     } catch (error) {
-      setAiError(error instanceof Error ? error.message : String(error));
+      setAiError(describeError(error));
     } finally {
       setTesting(false);
     }
   };
 
   const statusLabel = ai?.verified
-    ? "AI 翻译已启用"
+    ? t("settings.ai.statusEnabled")
     : ai?.hasKey
-      ? "已保存密钥，尚未通过测试"
-      : "未启用，使用 Google 翻译";
+      ? t("settings.ai.statusKeySaved")
+      : t("settings.ai.statusOff");
 
   const themeIndex = Math.max(
     0,
     THEME_OPTIONS.findIndex((option) => option.value === themePreference),
   );
-  /** "全天播放" / "当天 06:00 – 18:00" / "跨天 20:00 – 次日 03:00". */
-  const windowReading = describeSoundWindow(windowDraft);
+  const windowShape = soundWindowShape(windowDraft);
+  const windowReading = !windowShape
+    ? ""
+    : windowShape.kind === "all-day"
+      ? t("notify.soundWindow.allDay")
+      : windowShape.kind === "same-day"
+        ? t("notify.soundWindow.sameDay", { start: windowShape.start, end: windowShape.end })
+        : t("notify.soundWindow.crossDay", { start: windowShape.start, end: windowShape.end });
+  const localeIndex = Math.max(
+    0,
+    LOCALE_OPTIONS.findIndex((option) => option.value === localePreference),
+  );
   return (
     <div className="modal-overlay settings-overlay" ref={overlayRef}>
       <div
         className="modal settings-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="设置"
+        aria-label={t("settings.title")}
       >
         <header className="modal-header settings-header">
           <div className="modal-title">
@@ -541,16 +560,16 @@ export default function SettingsModal({
               <SettingsIcon size={17} />
             </span>
             <div className="modal-title-text">
-              <h2>设置</h2>
+              <h2>{t("settings.title")}</h2>
             </div>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} title="关闭">
+          <button type="button" className="icon-button" onClick={onClose} title={t("common.close")}>
             <CloseIcon size={18} />
           </button>
         </header>
 
         <div className="settings-body">
-          <nav className="settings-nav" aria-label="设置分类">
+          <nav className="settings-nav" aria-label={t("settings.nav")}>
             {SECTIONS.map((item) => {
               const SectionIcon = item.icon;
               const active = section === item.id;
@@ -563,7 +582,7 @@ export default function SettingsModal({
                   onClick={() => setSection(item.id)}
                 >
                   <SectionIcon size={16} />
-                  <span>{item.label}</span>
+                  <span>{t(item.labelKey)}</span>
                 </button>
               );
             })}
@@ -571,21 +590,51 @@ export default function SettingsModal({
 
           <div className="settings-panel">
             {section === "appearance" ? (
-              <section aria-label="通用设置">
+              <section aria-label={t("settings.sections.general")}>
                 <div
                   className="settings-group"
                   role="group"
                   aria-labelledby="settings-group-basic"
                 >
                   <h3 className="settings-group-title" id="settings-group-basic">
-                    基础
+                    {t("settings.basic")}
                   </h3>
                   <div className="settings-card">
-                    <span className="settings-card-label">外观</span>
+                    <div className="settings-card-copy">
+                      <span className="settings-card-label">{t("settings.language.title")}</span>
+                      <span className="settings-card-hint">{t("settings.language.hint")}</span>
+                    </div>
+                    <div
+                      className="theme-slider language-slider"
+                      role="radiogroup"
+                      aria-label={t("settings.language.title")}
+                      style={{ "--theme-index": localeIndex } as CSSProperties}
+                    >
+                      <span className="theme-slider-thumb" aria-hidden="true" />
+                      {LOCALE_OPTIONS.map((option) => {
+                        const active = localePreference === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`theme-slider-option ${active ? "active" : ""}`}
+                            onClick={() => onLocaleChange(option.value)}
+                          >
+                            {option.labelKey ? t(option.labelKey) : option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="settings-card">
+                    <span className="settings-card-label">{t("settings.appearance.title")}</span>
                     <div
                       className="theme-slider"
                       role="radiogroup"
-                      aria-label="外观"
+                      aria-label={t("settings.appearance.title")}
                       style={{ "--theme-index": themeIndex } as CSSProperties}
                     >
                       <span className="theme-slider-thumb" aria-hidden="true" />
@@ -600,7 +649,7 @@ export default function SettingsModal({
                             className={`theme-slider-option ${active ? "active" : ""}`}
                             onClick={() => onThemeChange(option.value)}
                           >
-                            {option.label}
+                            {t(option.labelKey)}
                           </button>
                         );
                       })}
@@ -609,18 +658,18 @@ export default function SettingsModal({
 
                   <div className="settings-card autostart-setting">
                     <div className="settings-card-copy">
-                      <span className="settings-card-label">开机自启</span>
+                      <span className="settings-card-label">{t("settings.autostart.title")}</span>
                       <span className="settings-card-hint">
                         {autostart && !autostart.supported
-                          ? (autostart.reason ?? "当前环境不支持开机自启")
-                          : "登录 macOS 后自动打开 Bun Mail"}
+                          ? (noticeText(autostart.reason) ?? t("settings.autostart.unsupported"))
+                          : t("settings.autostart.hint")}
                       </span>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={autostart?.enabled ?? false}
-                      aria-label="开机自启"
+                      aria-label={t("settings.autostart.title")}
                       className="settings-switch"
                       disabled={
                         autostartSaving ||
@@ -644,17 +693,17 @@ export default function SettingsModal({
                   aria-labelledby="settings-group-notify"
                 >
                   <h3 className="settings-group-title" id="settings-group-notify">
-                    通知
+                    {t("settings.notify.title")}
                   </h3>
                   <div className="settings-card">
                     <div className="settings-card-copy">
-                      <span className="settings-card-label">消息通知</span>
+                      <span className="settings-card-label">{t("settings.notify.banner")}</span>
                       <span className="settings-card-hint">
-                        收到新邮件时显示系统通知，不受声音时段影响
+                        {t("settings.notify.bannerHint")}
                         {permission === "denied"
-                          ? " · 系统未允许，请在「系统设置 › 通知」中开启"
+                          ? t("settings.notify.denied")
                           : permission === "not-determined"
-                            ? " · 请在系统弹出的提示中点「允许」"
+                            ? t("settings.notify.notDetermined")
                             : ""}
                       </span>
                     </div>
@@ -662,7 +711,7 @@ export default function SettingsModal({
                       type="button"
                       role="switch"
                       aria-checked={notifications?.notify ?? false}
-                      aria-label="消息通知"
+                      aria-label={t("settings.notify.banner")}
                       className="settings-switch"
                       disabled={!notifications || notificationsSaving}
                       onClick={toggleNotify}
@@ -673,14 +722,14 @@ export default function SettingsModal({
 
                   <div className="settings-card">
                     <div className="settings-card-copy">
-                      <span className="settings-card-label">声音提示</span>
-                      <span className="settings-card-hint">收到新邮件时播放提示音</span>
+                      <span className="settings-card-label">{t("settings.notify.sound")}</span>
+                      <span className="settings-card-hint">{t("settings.notify.soundHint")}</span>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={notifications?.sound ?? false}
-                      aria-label="声音提示"
+                      aria-label={t("settings.notify.sound")}
                       className="settings-switch"
                       disabled={!notifications || notificationsSaving}
                       onClick={toggleSound}
@@ -692,15 +741,20 @@ export default function SettingsModal({
                   {notifications?.sound ? (
                     <div className="settings-card">
                       <div className="settings-card-copy">
-                        <span className="settings-card-label">声音时段</span>
+                        <span className="settings-card-label">{t("settings.notify.window")}</span>
                         <span className="settings-card-hint">
-                          只在时段内播放提示音
-                          {windowReading ? ` · ${windowReading}` : ""}
+                          {t("settings.notify.windowHint")}
+                          {windowReading ? (
+                            <>
+                              {" · "}
+                              <span className="text-nowrap">{windowReading}</span>
+                            </>
+                          ) : null}
                         </span>
                       </div>
                       <div className="notification-window-times">
                         <label>
-                          开始
+                          {t("settings.notify.start")}
                           <input
                             type="time"
                             value={windowDraft.start}
@@ -708,7 +762,7 @@ export default function SettingsModal({
                           />
                         </label>
                         <label>
-                          结束
+                          {t("settings.notify.end")}
                           <input
                             type="time"
                             value={windowDraft.end}
@@ -725,9 +779,9 @@ export default function SettingsModal({
 
                   <div className="settings-card">
                     <div className="settings-card-copy">
-                      <span className="settings-card-label">未读数量角标</span>
+                      <span className="settings-card-label">{t("settings.notify.badge")}</span>
                       <span className="settings-card-hint">
-                        在程序坞图标上显示统一收件箱的未读数
+                        {t("settings.notify.badgeHint")}
                         {notifications?.dockBadge ? dockBadgeHint(permission, badgeState) : ""}
                       </span>
                     </div>
@@ -735,7 +789,7 @@ export default function SettingsModal({
                       type="button"
                       role="switch"
                       aria-checked={notifications?.dockBadge ?? false}
-                      aria-label="未读数量角标"
+                      aria-label={t("settings.notify.badge")}
                       className="settings-switch"
                       disabled={!notifications || notificationsSaving}
                       onClick={toggleDockBadge}
@@ -748,11 +802,11 @@ export default function SettingsModal({
                   {import.meta.env.DEV ? (
                     <div className="settings-card">
                       <div className="settings-card-copy">
-                        <span className="settings-card-label">测试</span>
+                        <span className="settings-card-label">{t("settings.notify.test")}</span>
                         <span className="settings-card-hint">
                           {permission === "denied"
-                            ? "系统未允许 Bun Mail 发送通知，请在「系统设置 › 通知」中开启"
-                            : "发送一条系统通知并播放提示音"}
+                            ? t("settings.notify.testDenied")
+                            : t("settings.notify.testHint")}
                         </span>
                       </div>
                       <button
@@ -761,7 +815,7 @@ export default function SettingsModal({
                         disabled={testSent}
                         onClick={() => void sendTest()}
                       >
-                        {testSent ? "已发送" : "发送测试通知"}
+                        {t(testSent ? "settings.notify.sent" : "settings.notify.sendTest")}
                       </button>
                     </div>
                   ) : null}
@@ -772,18 +826,16 @@ export default function SettingsModal({
                 </div>
               </section>
             ) : section === "signatures" ? (
-              <section aria-label="签名">
-                <h3 className="settings-panel-title">签名</h3>
-                <p className="settings-panel-hint">
-                  签名会添加到新邮件和回复中。每个账号可以分别选择新邮件、回复和转发使用的签名。
-                </p>
+              <section aria-label={t("settings.signatures.title")}>
+                <h3 className="settings-panel-title">{t("settings.signatures.title")}</h3>
+                <p className="settings-panel-hint">{t("settings.signatures.hint")}</p>
 
                 {signatureError ? <div className="form-error">{signatureError}</div> : null}
 
                 <div className="settings-card signature-list">
                   {signatureLoading && !signatures ? (
                     <div className="signature-row">
-                      <span className="signature-row-name">正在读取签名…</span>
+                      <span className="signature-row-name">{t("settings.signatures.loading")}</span>
                     </div>
                   ) : null}
                   {(signatures?.signatures ?? []).map((signature) => (
@@ -801,7 +853,7 @@ export default function SettingsModal({
                             })
                           }
                         >
-                          编辑
+                          {t("settings.signatures.edit")}
                         </button>
                         <button
                           type="button"
@@ -809,7 +861,7 @@ export default function SettingsModal({
                           disabled={signatureSaving}
                           onClick={() => void removeSignature(signature)}
                         >
-                          删除
+                          {t("common.delete")}
                         </button>
                       </div>
                     </div>
@@ -824,8 +876,8 @@ export default function SettingsModal({
                           void addSignature();
                         }
                       }}
-                      placeholder="新签名"
-                      aria-label="新签名名称"
+                      placeholder={t("settings.signatures.newPlaceholder")}
+                      aria-label={t("settings.signatures.newName")}
                       spellCheck={false}
                       autoComplete="off"
                     />
@@ -835,7 +887,7 @@ export default function SettingsModal({
                       disabled={signatureSaving}
                       onClick={() => void addSignature()}
                     >
-                      添加
+                      {t("settings.signatures.add")}
                     </button>
                   </div>
                 </div>
@@ -843,7 +895,7 @@ export default function SettingsModal({
                 {signatureDraft ? (
                   <div className="settings-card signature-editor">
                     <label className="field">
-                      <span>名称</span>
+                      <span>{t("settings.signatures.name")}</span>
                       <input
                         value={signatureDraft.name}
                         onChange={(event) =>
@@ -857,7 +909,7 @@ export default function SettingsModal({
                       />
                     </label>
                     <label className="field">
-                      <span>内容</span>
+                      <span>{t("settings.signatures.content")}</span>
                       <textarea
                         value={signatureDraft.text}
                         onChange={(event) =>
@@ -867,7 +919,7 @@ export default function SettingsModal({
                           })
                         }
                         rows={6}
-                        placeholder={"例如：\n此致\n敬礼"}
+                        placeholder={t("settings.signatures.contentPlaceholder")}
                         spellCheck={false}
                       />
                     </label>
@@ -878,7 +930,7 @@ export default function SettingsModal({
                         disabled={signatureSaving}
                         onClick={() => void saveSignatureDraft()}
                       >
-                        {signatureSaving ? "正在保存…" : "保存"}
+                        {t(signatureSaving ? "common.saving" : "common.save")}
                       </button>
                       <button
                         type="button"
@@ -886,7 +938,7 @@ export default function SettingsModal({
                         disabled={signatureSaving}
                         onClick={() => setSignatureDraft(null)}
                       >
-                        取消
+                        {t("common.cancel")}
                       </button>
                     </div>
                   </div>
@@ -894,16 +946,18 @@ export default function SettingsModal({
 
                 <div className="settings-card signature-quote-setting">
                   <div className="settings-card-copy">
-                    <span className="settings-card-label">签名置于引用文本下方</span>
+                    <span className="settings-card-label">
+                      {t("settings.signatures.belowQuote")}
+                    </span>
                     <span className="settings-card-hint">
-                      回复和转发时，把签名放在引用原文的下面；关闭时放在上面
+                      {t("settings.signatures.belowQuoteHint")}
                     </span>
                   </div>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={signatures?.belowQuote ?? false}
-                    aria-label="签名置于引用文本下方"
+                    aria-label={t("settings.signatures.belowQuote")}
                     className="settings-switch"
                     disabled={signatureSaving || !signatures}
                     onClick={() => void toggleSignatureBelowQuote()}
@@ -918,7 +972,7 @@ export default function SettingsModal({
                     <div className="settings-card signature-account" key={account.id}>
                       <span className="signature-account-email">{account.email}</span>
                       <label className="signature-default">
-                        <span>新邮件</span>
+                        <span>{t("settings.signatures.forNew")}</span>
                         <select
                           value={defaults?.new ?? ""}
                           disabled={signatureSaving}
@@ -930,7 +984,7 @@ export default function SettingsModal({
                             )
                           }
                         >
-                          <option value="">无</option>
+                          <option value="">{t("common.none")}</option>
                           {(signatures?.signatures ?? []).map((signature) => (
                             <option key={signature.id} value={signature.id}>
                               {signature.name}
@@ -939,7 +993,7 @@ export default function SettingsModal({
                         </select>
                       </label>
                       <label className="signature-default">
-                        <span>回复和转发</span>
+                        <span>{t("settings.signatures.forReply")}</span>
                         <select
                           value={defaults?.reply ?? ""}
                           disabled={signatureSaving}
@@ -951,7 +1005,7 @@ export default function SettingsModal({
                             )
                           }
                         >
-                          <option value="">无</option>
+                          <option value="">{t("common.none")}</option>
                           {(signatures?.signatures ?? []).map((signature) => (
                             <option key={signature.id} value={signature.id}>
                               {signature.name}
@@ -964,24 +1018,21 @@ export default function SettingsModal({
                 })}
               </section>
             ) : section === "accounts" ? (
-              <section aria-label="账户登录">
-                <h3 className="settings-panel-title">Outlook(未验证)</h3>
-                <p className="settings-panel-hint">
-                  Outlook 使用 Microsoft OAuth 登录。填写你自己的 Azure 公共客户端 ID 后，
-                  添加 Outlook 账号时即可完成授权。（Azure订阅对账号审核较严格，本人注册未通过，因此暂时无法验证）
-                </p>
+              <section aria-label={t("settings.accounts.title")}>
+                <h3 className="settings-panel-title">{t("settings.accounts.panelTitle")}</h3>
+                <p className="settings-panel-hint">{t("settings.accounts.hint")}</p>
 
                 <div className="settings-card oauth-setting">
                   <div className="oauth-setting-head">
-                    <span className="settings-card-label">Microsoft 登录</span>
+                    <span className="settings-card-label">{t("settings.accounts.microsoft")}</span>
                     <span className={`ai-status ${oauth?.configured ? "on" : ""}`}>
                       <span className="ai-status-dot" />
-                      {oauth?.configured ? "已配置" : "未配置"}
+                      {t(oauth?.configured ? "settings.accounts.configured" : "settings.accounts.notConfigured")}
                     </span>
                   </div>
 
                   <label className="field">
-                    <span>应用程序(客户端) ID</span>
+                    <span>{t("settings.accounts.clientId")}</span>
                     <input
                       value={oauthClientId}
                       onChange={(event) => {
@@ -1001,7 +1052,7 @@ export default function SettingsModal({
                       onClick={() => void saveMicrosoftConfig()}
                       disabled={oauthSaving}
                     >
-                      {oauthSaving ? "正在保存…" : "保存"}
+                      {t(oauthSaving ? "common.saving" : "common.save")}
                     </button>
                     <button
                       type="button"
@@ -1012,53 +1063,49 @@ export default function SettingsModal({
                         )
                       }
                     >
-                      打开 Azure 应用注册
+                      {t("settings.accounts.openAzure")}
                       <ArrowUpRightIcon size={12} />
                     </button>
-                    {oauthSaved ? <span className="ai-dirty">已保存</span> : null}
+                    {oauthSaved ? <span className="ai-dirty">{t("common.saved")}</span> : null}
                   </div>
 
                   {oauthError ? <div className="form-error">{oauthError}</div> : null}
 
                   <p className="field-hint">
-                    在 Azure 门户注册一个「公共客户端」应用：平台选「移动和桌面应用程序」，
-                    并在「身份验证」里把「允许公共客户端流」设为「是」（不需要 client secret）。
-                    再添加 <code>IMAP.AccessAsUser.All</code> 和 <code>SMTP.Send</code> 委派权限。
-                    client ID 不是密钥，可以安全地保存在本机；清空后保存即可移除。
+                    <Trans i18nKey="settings.accounts.guide" components={{ code: <code /> }} />
                   </p>
                 </div>
               </section>
             ) : (
-              <section aria-label="翻译设置">
-                <h3 className="settings-panel-title">翻译设置</h3>
-                <p className="settings-panel-hint">
-                  阅读外文邮件时，一键翻译成你的语言。
-                </p>
+              <section aria-label={t("settings.sections.translate")}>
+                <h3 className="settings-panel-title">{t("settings.sections.translate")}</h3>
+                <p className="settings-panel-hint">{t("settings.translate.hint")}</p>
 
                 <label className="field translate-target-field">
-                  <span>目标语言</span>
+                  <span>{t("settings.translate.target")}</span>
                   <select
                     value={target}
                     onChange={(event) => onChange(event.target.value as TranslateTarget)}
                   >
                     {TRANSLATE_TARGETS.map((item) => (
                       <option key={item.code} value={item.code}>
-                        {item.label}（{item.code}）
+                        {t("settings.translate.targetOption", {
+                          label: t(item.label),
+                          code: item.code,
+                        })}
                       </option>
                     ))}
                   </select>
                 </label>
-                <p className="field-hint">
-                  默认跟随系统首选语言。阅读器只在邮件语言与目标语言不同时显示翻译按钮。
-                </p>
+                <p className="field-hint">{t("settings.translate.targetHint")}</p>
 
                 <div className="translate-divider" />
 
-                <section className="ai-settings" aria-label="AI 翻译">
+                <section className="ai-settings" aria-label={t("settings.ai.title")}>
                   <div className="ai-settings-head">
                     <div>
-                      <h3>AI 翻译</h3>
-                      <p>测试通过后优先使用 AI；未启用或调用失败时自动回退 Google。</p>
+                      <h3>{t("settings.ai.title")}</h3>
+                      <p>{t("settings.ai.hint")}</p>
                     </div>
                     <span className={`ai-status ${ai?.verified ? "on" : ""}`}>
                       <span className="ai-status-dot" />
@@ -1068,7 +1115,7 @@ export default function SettingsModal({
 
                   <div className="ai-form-grid">
                     <label className="field ai-protocol-field">
-                      <span>协议</span>
+                      <span>{t("settings.ai.protocol")}</span>
                       <select
                         value={protocol}
                         onChange={(event) =>
@@ -1077,17 +1124,17 @@ export default function SettingsModal({
                       >
                         {AI_PROTOCOLS.map((item) => (
                           <option key={item.id} value={item.id}>
-                            {item.label}
+                            {t(item.label)}
                           </option>
                         ))}
                       </select>
                     </label>
                     <label className="field">
-                      <span>模型 ID</span>
+                      <span>{t("settings.ai.model")}</span>
                       <input
                         value={model}
                         onChange={(event) => setModel(event.target.value)}
-                        placeholder="例如 deepseek-flash"
+                        placeholder={t("settings.ai.modelPlaceholder")}
                         spellCheck={false}
                         autoComplete="off"
                       />
@@ -1110,7 +1157,7 @@ export default function SettingsModal({
                         onChange={(event) => setApiKey(event.target.value)}
                         placeholder={
                           ai?.hasKey
-                            ? `已保存 ${ai.keyHint ?? "密钥"}，留空表示不修改`
+                            ? t("settings.ai.keySaved", { hint: ai.keyHint ?? t("settings.ai.key") })
                             : "sk-..."
                         }
                         spellCheck={false}
@@ -1126,7 +1173,7 @@ export default function SettingsModal({
                       onClick={() => void test()}
                       disabled={!canTest}
                     >
-                      {testing ? "测试中…" : "测试并启用"}
+                      {t(testing ? "settings.ai.testing" : "settings.ai.testAndEnable")}
                     </button>
                     {ai?.verified ? (
                       <button
@@ -1134,7 +1181,7 @@ export default function SettingsModal({
                         className="link"
                         onClick={() => void disable()}
                       >
-                        停用 AI
+                        {t("settings.ai.disable")}
                       </button>
                     ) : null}
                     {ai?.hasKey || ai?.baseUrl ? (
@@ -1143,18 +1190,18 @@ export default function SettingsModal({
                         className="link ai-clear"
                         onClick={() => void clear()}
                       >
-                        清除配置
+                        {t("settings.ai.clear")}
                       </button>
                     ) : null}
                     {dirty && ai?.verified ? (
-                      <span className="ai-dirty">有未保存的修改，测试通过后生效</span>
+                      <span className="ai-dirty">{t("settings.ai.dirty")}</span>
                     ) : null}
                   </div>
 
                   {aiError ? <div className="form-error">{aiError}</div> : null}
                   {tested ? (
                     <div className="ai-test-result">
-                      <strong>连接成功</strong>
+                      <strong>{t("settings.ai.connected")}</strong>
                       <span>
                         {tested.model} · {tested.latencyMs} ms
                       </span>
@@ -1163,10 +1210,7 @@ export default function SettingsModal({
                   ) : null}
 
                   <p className="field-hint">
-                    Base URL 填到版本根路径即可，例如{" "}
-                    <code>https://api.deepseek.com</code> 或
-                    <code> https://api.openai.com/v1</code>；会自动补上所选协议的路径。
-                    密钥保存在 macOS 钥匙串，不会返回给界面或写入邮件数据库。
+                    <Trans i18nKey="settings.ai.guide" components={{ code: <code /> }} />
                   </p>
                 </section>
               </section>

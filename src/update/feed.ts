@@ -36,9 +36,20 @@ export interface UpdateFeed {
   download: UpdateFeedDownload;
 }
 
+import type { ErrorParams } from "../../shared/errors.ts";
+import { AppError } from "../errors.ts";
 import { log } from "../util.ts";
 
-export class UpdateFeedError extends Error {}
+/**
+ * The feed or a version string is unusable. It only ever reaches the UI as
+ * `UpdateSnapshot.error`, so the HTTP status it carries is not used.
+ */
+export class UpdateFeedError extends AppError {
+  constructor(code: string, params?: ErrorParams) {
+    super(code, params);
+    this.name = "UpdateFeedError";
+  }
+}
 
 const VERSION_PATTERN = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+][0-9A-Za-z.-]+)?$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
@@ -46,7 +57,7 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 /** Parses "0.1.2" / "v0.1" into numeric components; throws on junk. */
 export function parseVersion(version: string): [number, number, number] {
   const match = VERSION_PATTERN.exec(version.trim());
-  if (!match) throw new UpdateFeedError(`版本号格式不正确：${version}`);
+  if (!match) throw new UpdateFeedError("update.version_invalid", { version });
   return [
     Number.parseInt(match[1] ?? "0", 10),
     Number.parseInt(match[2] ?? "0", 10),
@@ -89,23 +100,23 @@ function readPositiveNumber(value: unknown): number | null {
 /** Validates the feed payload; returns a normalized object or throws. */
 export function parseFeed(payload: unknown): UpdateFeed {
   const record = asRecord(payload);
-  if (!record) throw new UpdateFeedError("更新信息格式不正确");
+  if (!record) throw new UpdateFeedError("update.feed_invalid");
 
   const version = readString(record.version);
-  if (!version) throw new UpdateFeedError("更新信息缺少版本号");
+  if (!version) throw new UpdateFeedError("update.feed_version_missing");
   parseVersion(version);
 
   const download = asRecord(record.download) ?? record;
   const url = readString(download.url) ?? readString(record.downloadUrl);
   if (!url || !/^https?:\/\//i.test(url)) {
-    throw new UpdateFeedError("更新信息里的下载地址无效");
+    throw new UpdateFeedError("update.feed_url_invalid");
   }
 
   const assets = asRecord(record.download);
   const statedSize = readPositiveNumber(assets?.size);
   const sha256Raw = readString(assets?.sha256);
   if (sha256Raw && !SHA256_PATTERN.test(sha256Raw)) {
-    throw new UpdateFeedError("更新信息里的 SHA-256 无效");
+    throw new UpdateFeedError("update.feed_checksum_invalid");
   }
 
   return {
@@ -149,21 +160,21 @@ export async function loadUpdateFeed(
     // title bar shows something the user can act on.
     const reason = error instanceof Error ? error.message : String(error);
     log("update", `连接更新服务器失败：${reason}`);
-    throw new UpdateFeedError("无法连接更新服务器，请检查网络后重试");
+    throw new UpdateFeedError("update.server_unreachable");
   }
 
   if (response.status === 404) {
-    throw new UpdateFeedError("还没有发布过可更新的版本");
+    throw new UpdateFeedError("update.no_release");
   }
   if (!response.ok) {
-    throw new UpdateFeedError(`检查更新失败（HTTP ${response.status}）`);
+    throw new UpdateFeedError("update.check_http_error", { status: response.status });
   }
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    throw new UpdateFeedError("更新信息不是有效的 JSON");
+    throw new UpdateFeedError("update.feed_not_json");
   }
   return parseFeed(payload);
 }

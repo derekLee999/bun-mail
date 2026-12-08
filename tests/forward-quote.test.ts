@@ -32,7 +32,7 @@ const message: ForwardQuoteSource = {
 
 /** The body App hands the composer for a forward, built the same way. */
 function forwardBody(quoted: string, signature = ""): string {
-  const header = forwardQuoteLines(message).map(escapeHtml).join("<br>");
+  const header = forwardQuoteLines(message, "zh-CN").map(escapeHtml).join("<br>");
   const quote = quoted ? escapeHtml(quoted).replace(/\n/g, "<br>") : "";
   return (
     `<p><br></p><p class="bunmail-quote-header" style="color:#6f6f68;font-size:13px">${header}</p>` +
@@ -42,7 +42,7 @@ function forwardBody(quoted: string, signature = ""): string {
 
 describe("forward quote header", () => {
   test("lists the original's sender, date, subject and recipients", () => {
-    const lines = forwardQuoteLines(message);
+    const lines = forwardQuoteLines(message, "zh-CN");
     expect(lines[0]).toBe("---------- 转发邮件 ----------");
     expect(lines).toHaveLength(5);
     expect(lines[1]).toBe("发件人：张三 <zhang@example.com>");
@@ -59,11 +59,20 @@ describe("forward quote header", () => {
       subject: "",
       dateSent: null,
       dateReceived: "not-a-date",
-    });
+    }, "zh-CN");
     expect(lines[1]).toBe("发件人：zhang <zhang@example.com>");
     expect(lines[2]).toBe("日期：");
     expect(lines[3]).toBe("主题：（无主题）");
     expect(lines[4]).toBe("收件人：（无）");
+  });
+
+  test("writes the header in English when the UI is in English", () => {
+    const lines = forwardQuoteLines(message, "en");
+    expect(lines[0]).toBe("---------- Forwarded message ----------");
+    expect(lines[1]).toBe("From: 张三 <zhang@example.com>");
+    expect(lines[2]).toMatch(/^Date: /);
+    expect(lines[3]).toBe("Subject: 周报");
+    expect(lines[4]).toBe("To: me and li");
   });
 });
 

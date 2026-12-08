@@ -1,0 +1,91 @@
+{
+  "composer": {
+    "readFileFailed": "Failed to read the file.",
+    "title": "Compose",
+    "close": "Close",
+    "field": {
+      "to": "To",
+      "cc": "Cc",
+      "bcc": "Bcc",
+      "from": "From",
+      "subject": "Subject"
+    },
+    "recipient": {
+      "invalid": "Invalid {{field}} address: {{sample}}",
+      "andMore": " and more",
+      "required": "Enter at least one recipient",
+      "remove": "Remove {{address}}"
+    },
+    "link": {
+      "invalid": "Enter a valid http/https link",
+      "apply": "Apply",
+      "remove": "Remove"
+    },
+    "attachment": {
+      "tooLarge": "The attachment “{{name}}” is larger than 20 MB",
+      "totalTooLarge": "Attachments cannot total more than 25 MB",
+      "reading": " · Reading",
+      "remove": "Remove attachment",
+      "removeNamed": "Remove attachment {{name}}"
+    },
+    "image": {
+      "tooLarge": "An image cannot be larger than 8 MB"
+    },
+    "send": {
+      "noAccount": "Choose a sending account first",
+      "sending": "Sending…",
+      "title": "Send (⌘↩)",
+      "label": "Send"
+    },
+    "from": {
+      "placeholder": "Select an account",
+      "noAccounts": "No mail accounts available yet"
+    },
+    "status": {
+      "saving": "Saving draft…",
+      "saved": "Draft saved{{time}}",
+      "local": "Draft saved locally",
+      "error": "Could not save the draft"
+    },
+    "attach": "Add attachment",
+    "insertImage": "Insert image",
+    "format": {
+      "hide": "Hide the formatting toolbar",
+      "show": "Show the formatting toolbar",
+      "label": "Formatting toolbar",
+      "bar": "Body formatting",
+      "bold": "Bold",
+      "italic": "Italic",
+      "underline": "Underline",
+      "strike": "Strikethrough",
+      "color": "Text color",
+      "ul": "Bulleted list",
+      "ol": "Numbered list",
+      "quote": "Quote",
+      "link": "Insert link",
+      "clear": "Clear formatting",
+      "clearBody": "Clear body formatting"
+    },
+    "more": "More",
+    "signature": {
+      "label": "Signature",
+      "none": "None"
+    },
+    "discardConfirm": "Discard this draft?",
+    "discard": "Discard draft",
+    "saveDraft": "Save draft",
+    "saveDraftShort": "Save draft",
+    "placeholder": "Write your message…",
+    "body": "Message body",
+    "dropHint": "Release to add the image or attachment",
+    "hint_one": "⌘↩ Send · Esc Close · {{count}} recipient",
+    "hint_other": "⌘↩ Send · Esc Close · {{count}} recipients",
+    "hintNoAccount": "Add a mail account in the sidebar first",
+    "closePrompt": {
+      "title": "Close without saving?",
+      "message": "The message has not been saved. Save it as a draft before closing?",
+      "discard": "Discard",
+      "save": "Save draft"
+    }
+  }
+}

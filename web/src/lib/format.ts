@@ -1,6 +1,10 @@
-import type { Mailbox, MailboxRole, Participant } from "@shared/types";
+import type { Locale } from "@shared/i18n/index.ts";
+import { NO_SUBJECT_SENTINEL, type Mailbox, type MailboxRole, type Participant } from "@shared/types";
+import { fixedT } from "./i18n-fixed.ts";
 
-export function listDate(iso: string): string {
+export { NO_SUBJECT_SENTINEL };
+
+export function listDate(iso: string, locale: Locale): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
@@ -9,27 +13,27 @@ export function listDate(iso: string): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
   }
   const diffDays = (now.getTime() - date.getTime()) / 86_400_000;
   if (diffDays < 7 && diffDays >= 0) {
-    return date.toLocaleDateString("zh-CN", { weekday: "short" });
+    return date.toLocaleDateString(locale, { weekday: "short" });
   }
   if (date.getFullYear() === now.getFullYear()) {
-    return date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+    return date.toLocaleDateString(locale, { month: "numeric", day: "numeric" });
   }
-  return date.toLocaleDateString("zh-CN", {
+  return date.toLocaleDateString(locale, {
     year: "numeric",
     month: "numeric",
     day: "numeric",
   });
 }
 
-export function fullDate(iso: string | null | undefined): string {
+export function fullDate(iso: string | null | undefined, locale: Locale): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("zh-CN", {
+  return date.toLocaleString(locale, {
     year: "numeric",
     month: "long",
     day: "numeric",
@@ -54,19 +58,35 @@ export function initialsFor(person: Participant): string {
   return source.slice(0, 2).toUpperCase();
 }
 
-export function participantsLabel(people: Participant[], max = 3): string {
-  if (!people.length) return "(未知发件人)";
-  const labels = people.slice(0, max).map(personLabel);
-  if (people.length > max) labels.push(`等 ${people.length} 人`);
-  return labels.join("、");
+/** Names in a list: Chinese enumeration commas, an English list otherwise. */
+export function joinNames(labels: string[], locale: Locale): string {
+  if (locale === "zh-CN") return labels.join("、");
+  return new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(labels);
 }
 
-export function subjectWithPrefix(subject: string): string {
-  return subject || "(无主题)";
+export function participantsLabel(people: Participant[], max = 3, locale: Locale): string {
+  const t = fixedT(locale);
+  if (!people.length) return t("common.participants.unknown");
+  const labels = people.slice(0, max).map(personLabel);
+  if (people.length > max) {
+    labels.push(
+      t("common.participants.more", { count: people.length - max, total: people.length }),
+    );
+  }
+  return joinNames(labels, locale);
 }
+
+/** The subject as the UI shows it; the stored sentinel never reaches the user. */
+export function subjectWithPrefix(subject: string, locale: Locale): string {
+  return !subject || subject === NO_SUBJECT_SENTINEL
+    ? fixedT(locale)("common.noSubject")
+    : subject;
+}
+
 // Special folders are translated by role rather than by name, because IMAP
 // servers don't agree on the names: QQ returns "Sent Messages", "Junk" and
 // "Deleted Messages" while Gmail returns "Sent Mail", "Spam" and "Trash".
+// Only the Chinese UI does this; English shows the server's own name.
 const ROLE_MAILBOX_NAMES: Partial<Record<MailboxRole, string>> = {
   sent: "已发送",
   drafts: "草稿箱",
@@ -98,7 +118,12 @@ const ENGLISH_MAILBOX_NAMES: Record<string, string> = {
 
 export function mailboxDisplayName(
   mailbox: Pick<Mailbox, "name" | "path" | "role">,
+  locale: Locale,
 ): string {
+  // English follows the server: whatever the folder is called there is what
+  // the sidebar shows.
+  if (locale === "en") return mailbox.name.trim() || mailbox.path;
+
   if (mailbox.role === "inbox" || mailbox.path.toUpperCase() === "INBOX") {
     return "收件箱";
   }

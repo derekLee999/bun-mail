@@ -1,0 +1,115 @@
+{
+  "settings": {
+    "appearance": {
+      "light": "Light",
+      "lightDesc": "Always use the light appearance",
+      "dark": "Dark",
+      "darkDesc": "Always use the dark appearance",
+      "system": "System",
+      "systemDesc": "Follow the macOS appearance",
+      "title": "Appearance"
+    },
+    "title": "Settings",
+    "nav": "Settings sections",
+    "basic": "Basics",
+    "sections": {
+      "general": "General",
+      "signatures": "Signatures",
+      "translate": "Translation",
+      "accounts": "Outlook"
+    },
+    "language": {
+      "title": "Language",
+      "hint": "The menu bar language changes after a restart",
+      "system": "System"
+    },
+    "autostart": {
+      "title": "Open at login",
+      "hint": "Open Bun Mail automatically after you log in to macOS",
+      "unsupported": "Open at login is not available in this environment",
+      "loadFailed": "Could not read the open-at-login status: {{error}}"
+    },
+    "notify": {
+      "title": "Notifications",
+      "banner": "Message notifications",
+      "bannerHint": "Show a system notification for new mail, regardless of the sound window",
+      "denied": " · Not allowed yet. Turn it on under System Settings › Notifications.",
+      "notDetermined": " · Choose “Allow” in the system prompt.",
+      "sound": "Sound",
+      "soundHint": "Play a sound when new mail arrives",
+      "window": "Sound window",
+      "windowHint": "Play the sound only inside this window",
+      "start": "Start",
+      "end": "End",
+      "badge": "Unread badge",
+      "badgeHint": "Show the unified inbox unread count on the Dock icon",
+      "badgeDenied": " · Notifications are not allowed, so the badge will not show. Allow Bun Mail under System Settings › Notifications and turn on “Badge application icon”.",
+      "badgeOff": " · “Badge application icon” is off, so the badge will not show. Turn it on under System Settings › Notifications.",
+      "test": "Test",
+      "testDenied": "Bun Mail is not allowed to send notifications. Turn it on under System Settings › Notifications.",
+      "testHint": "Send one system notification and play the sound",
+      "sendTest": "Send a test notification",
+      "sent": "Sent",
+      "loadFailed": "Could not read the notification settings: {{error}}"
+    },
+    "signatures": {
+      "title": "Signatures",
+      "hint": "Signatures are added to new messages and replies. Each account can pick its own signature for new messages, replies and forwards.",
+      "loading": "Reading signatures…",
+      "edit": "Edit",
+      "newPlaceholder": "New signature",
+      "newName": "New signature name",
+      "add": "Add",
+      "name": "Name",
+      "content": "Content",
+      "contentPlaceholder": "For example:\nBest regards,\nYour name",
+      "belowQuote": "Place the signature below the quoted text",
+      "belowQuoteHint": "In replies and forwards, put the signature under the quoted text; when off, it goes above",
+      "forNew": "New messages",
+      "forReply": "Replies and forwards",
+      "defaultName": "Signature {{index}}",
+      "nameRequired": "Enter a signature name",
+      "deleteConfirm": "Delete the signature “{{name}}”?",
+      "loadFailed": "Could not read the signatures: {{error}}"
+    },
+    "accounts": {
+      "title": "Account sign-in",
+      "hint": "Outlook signs in through Microsoft OAuth. Enter your own Azure public client ID and adding an Outlook account completes the authorization. (Azure's review of the app is strict and my own registration was rejected, so this is still unverified.)",
+      "microsoft": "Microsoft sign-in",
+      "configured": "Configured",
+      "notConfigured": "Not configured",
+      "clientId": "Application (client) ID",
+      "openAzure": "Open Azure app registrations",
+      "guide": "Register a “public client” app in the Azure portal: choose “Mobile and desktop applications” as the platform, and set “Allow public client flows” to “Yes” under “Authentication” (no client secret needed). Then add the <code>IMAP.AccessAsUser.All</code> and <code>SMTP.Send</code> delegated permissions. The client ID is not a secret and is safe to keep on this Mac; clear it and save to remove it.",
+      "loadFailed": "Could not read the Microsoft sign-in configuration: {{error}}",
+      "panelTitle": "Outlook (unverified)"
+    },
+    "translate": {
+      "hint": "Translate mail in another language into yours with one click.",
+      "target": "Target language",
+      "targetHint": "Follows your system's preferred language by default. The reader only shows the translate button when the mail is in another language.",
+      "targetOption": "{{label}} ({{code}})"
+    },
+    "ai": {
+      "title": "AI translation",
+      "hint": "Once the test passes, AI is used first; when it is off or a call fails, it falls back to Google.",
+      "protocol": "Protocol",
+      "model": "Model ID",
+      "modelPlaceholder": "e.g. deepseek-flash",
+      "key": "the key",
+      "keySaved": "Saved {{hint}}; leave empty to keep it",
+      "testing": "Testing…",
+      "testAndEnable": "Test and enable",
+      "disable": "Disable AI",
+      "clear": "Clear configuration",
+      "clearConfirm": "Clear the AI configuration and the saved API key?",
+      "dirty": "Unsaved changes; they take effect once the test passes",
+      "connected": "Connected",
+      "statusEnabled": "AI translation is on",
+      "statusKeySaved": "Key saved, not tested yet",
+      "statusOff": "Off, using Google Translate",
+      "guide": "Enter the Base URL up to the version root, for example <code>https://api.deepseek.com</code> or <code>https://api.openai.com/v1</code>; the path of the selected protocol is appended automatically. The key is kept in the macOS Keychain and is never returned to the UI or written to the mail database.",
+      "loadFailed": "Could not read the AI configuration: {{error}}"
+    }
+  }
+}

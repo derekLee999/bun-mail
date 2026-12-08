@@ -1,0 +1,17 @@
+{
+  "mail": {
+    "forward": {
+      "header": "---------- 转发邮件 ----------",
+      "from": "发件人：{{name}} <{{address}}>",
+      "date": "日期：{{date}}",
+      "subject": "主题：{{subject}}",
+      "to": "收件人：{{list}}"
+    },
+    "noSubject": "（无主题）",
+    "none": "（无）",
+    "bodyNotLoaded": "（原邮件正文未加载）",
+    "reply": {
+      "attribution": "{{date}}，{{name}} 写道："
+    }
+  }
+}

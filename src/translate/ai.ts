@@ -1,9 +1,11 @@
+import type { ErrorParams } from "../../shared/errors.ts";
 import {
   deletePassword,
   getPassword,
   savePassword,
 } from "../auth/keychain.ts";
 import { kvDelete, kvGet, kvSet } from "../db/repo.ts";
+import { AppError } from "../errors.ts";
 import {
   isAiProtocol,
   targetLanguageName,
@@ -44,13 +46,27 @@ interface AiEndpointConfig {
   model: string;
 }
 
-export class AiConfigError extends Error {}
-export class AiRequestError extends Error {
-  status?: number;
-  constructor(message: string, status?: number) {
-    super(message);
+/** The AI settings are wrong; the API answers 400. */
+export class AiConfigError extends AppError {
+  constructor(code: string, params?: ErrorParams) {
+    super(code, params, 400);
+    this.name = "AiConfigError";
+  }
+}
+
+/**
+ * The AI provider failed; the API answers 502. `upstreamStatus` is what the
+ * provider itself replied with, which is what the retry and fallback logic
+ * branches on.
+ */
+export class AiRequestError extends AppError {
+  constructor(
+    code: string,
+    params?: ErrorParams,
+    readonly upstreamStatus?: number,
+  ) {
+    super(code, params, 502);
     this.name = "AiRequestError";
-    this.status = status;
   }
 }
 
@@ -61,22 +77,22 @@ function maskKey(key: string): string {
 
 function normalizeBaseUrl(value: string): string {
   const raw = value.trim();
-  if (!raw) throw new AiConfigError("请填写 Base URL");
-  if (raw.length > 500) throw new AiConfigError("Base URL 过长");
+  if (!raw) throw new AiConfigError("ai.base_url_required");
+  if (raw.length > 500) throw new AiConfigError("ai.base_url_too_long");
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new AiConfigError("Base URL 格式不正确");
+    throw new AiConfigError("ai.base_url_invalid");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new AiConfigError("Base URL 只支持 http/https");
+    throw new AiConfigError("ai.base_url_scheme_invalid");
   }
   if (url.username || url.password) {
-    throw new AiConfigError("Base URL 不能包含用户名或密码");
+    throw new AiConfigError("ai.base_url_credentials_invalid");
   }
   if (url.search || url.hash) {
-    throw new AiConfigError("Base URL 不能带查询参数或锚点");
+    throw new AiConfigError("ai.base_url_query_invalid");
   }
   return url.toString().replace(/\/+$/, "");
 }
@@ -139,14 +155,14 @@ function validateInput(input: AiConfigInput): {
   apiKey: string;
 } {
   if (!isAiProtocol(input.protocol)) {
-    throw new AiConfigError("请选择 AI 协议");
+    throw new AiConfigError("ai.protocol_required");
   }
   const baseUrl = normalizeBaseUrl(input.baseUrl);
   const model = input.model.trim();
-  if (!model) throw new AiConfigError("请填写模型 ID");
-  if (model.length > 200) throw new AiConfigError("模型 ID 过长");
+  if (!model) throw new AiConfigError("ai.model_required");
+  if (model.length > 200) throw new AiConfigError("ai.model_too_long");
   const apiKey = (input.apiKey ?? "").trim();
-  if (apiKey.length > 1000) throw new AiConfigError("API Key 过长");
+  if (apiKey.length > 1000) throw new AiConfigError("ai.api_key_too_long");
   return { protocol: input.protocol, baseUrl, model, apiKey };
 }
 
@@ -171,7 +187,7 @@ export function aiEndpoint(protocol: AiProtocol, baseUrl: string): string {
   ];
   if (known.some((item) => path.endsWith(item))) {
     if (!path.endsWith(full) && !path.endsWith(suffix)) {
-      throw new AiConfigError("Base URL 与所选 AI 协议不匹配");
+      throw new AiConfigError("ai.base_url_protocol_mismatch");
     }
     return url.toString();
   }
@@ -291,7 +307,7 @@ async function requestAi(
   } catch (error) {
     if (
       error instanceof AiRequestError &&
-      (error.status === 400 || error.status === 422)
+      (error.upstreamStatus === 400 || error.upstreamStatus === 422)
     ) {
       thinkingRejected.add(key);
       return sendAi(config, apiKey, system, user, timeoutMs, signal, false);
@@ -388,7 +404,8 @@ async function sendAi(
         // keep the short raw body
       }
       throw new AiRequestError(
-        `AI 服务返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
+        "ai.http_error",
+        { status: response.status, detail: detail || `HTTP ${response.status}` },
         response.status,
       );
     }
@@ -397,21 +414,21 @@ async function sendAi(
     try {
       data = JSON.parse(raw);
     } catch {
-      throw new AiRequestError("AI 服务返回的不是 JSON");
+      throw new AiRequestError("ai.response_not_json");
     }
     if (!data || typeof data !== "object") {
-      throw new AiRequestError("AI 返回格式不正确");
+      throw new AiRequestError("ai.response_invalid");
     }
     const text = responseText(config.protocol, data);
-    if (!text.trim()) throw new AiRequestError("AI 返回内容为空");
+    if (!text.trim()) throw new AiRequestError("ai.response_empty");
     return text;
   } catch (error) {
     if (error instanceof AiRequestError) throw error;
-    if (timedOut) throw new AiRequestError("AI 请求超时");
-    if (signal?.aborted) throw new AiRequestError("AI 请求已取消");
-    throw new AiRequestError(
-      `无法连接 AI 服务：${error instanceof Error ? error.message : String(error)}`,
-    );
+    if (timedOut) throw new AiRequestError("ai.request_timeout");
+    if (signal?.aborted) throw new AiRequestError("ai.request_cancelled");
+    throw new AiRequestError("ai.network_error", {
+      detail: error instanceof Error ? error.message : String(error),
+    });
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
@@ -466,7 +483,7 @@ export function parseAiTranslations(raw: string, sources: readonly string[]): st
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new AiRequestError("AI 没有返回有效的 JSON");
+    throw new AiRequestError("ai.translations_not_json");
   }
 
   const list = Array.isArray(parsed)
@@ -475,20 +492,20 @@ export function parseAiTranslations(raw: string, sources: readonly string[]): st
       ? (parsed as { translations: unknown[] }).translations
       : null;
   if (!list || list.length !== sources.length) {
-    throw new AiRequestError("AI 返回的段落数量不一致");
+    throw new AiRequestError("ai.segment_count_mismatch");
   }
 
   return list.map((value, index) => {
     if (typeof value !== "string" || !value.trim()) {
-      throw new AiRequestError("AI 返回了空段落");
+      throw new AiRequestError("ai.empty_segment");
     }
     if (/<\s*(script|style)\b/i.test(value)) {
-      throw new AiRequestError("AI 返回了不安全标签");
+      throw new AiRequestError("ai.unsafe_tag");
     }
     const expected = placeholderIds(sources[index] ?? "");
     const actual = placeholderIds(value);
     if (expected.join(",") !== actual.join(",")) {
-      throw new AiRequestError("AI 修改了 HTML 占位符");
+      throw new AiRequestError("ai.placeholders_changed");
     }
     return value.trim();
   });
@@ -530,7 +547,7 @@ export async function testAiConnection(
   );
   const [translated] = parseAiTranslations(raw, [sample]);
   if (!HAN.test(translated) || !placeholderIds(translated).includes("0")) {
-    throw new AiRequestError("AI 测试没有返回预期的中文或占位符");
+    throw new AiRequestError("ai.test_unexpected_output");
   }
   return translated;
 }
@@ -539,7 +556,7 @@ export async function testAndSaveAi(input: AiConfigInput): Promise<AiTestResult>
   const validated = validateInput(input);
   const storedKey = await readKey();
   const apiKey = validated.apiKey || storedKey;
-  if (!apiKey) throw new AiConfigError("请填写 API Key");
+  if (!apiKey) throw new AiConfigError("ai.api_key_required");
 
   const started = Date.now();
   const sample = await testAiConnection(
@@ -695,7 +712,7 @@ export async function translateWithAi(
             controller.signal,
           );
           if (translated.length !== batch.length) {
-            throw new AiRequestError("AI 返回的段落数量不一致");
+            throw new AiRequestError("ai.segment_count_mismatch");
           }
           translated.forEach((text, index) => {
             output[offset + index] = text;

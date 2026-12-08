@@ -50,7 +50,7 @@ describe("autostart", () => {
       enabled: false,
       supported: false,
       bundlePath: null,
-      reason: "只有安装后的 Bun Mail.app 才能设置开机自启",
+      reason: { code: "autostart.bundle_required" },
     });
     expect(existsSync(autostartPlistPath(homeDir))).toBe(false);
   });
@@ -64,7 +64,7 @@ describe("autostart", () => {
       uid: SAFE_UID,
     });
     expect(status.supported).toBe(false);
-    expect(status.reason).toBe("只有 macOS 支持开机自启");
+    expect(status.reason).toEqual({ code: "autostart.macos_only" });
   });
 
   test("enabling without a bundle is rejected", () => {
@@ -183,6 +183,6 @@ describe("autostart", () => {
     });
     expect(status.enabled).toBe(true);
     expect(status.supported).toBe(false);
-    expect(status.reason).toBe("只有安装后的 Bun Mail.app 才能设置开机自启");
+    expect(status.reason).toEqual({ code: "autostart.bundle_required" });
   });
 });

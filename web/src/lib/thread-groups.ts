@@ -2,16 +2,21 @@
  * Date buckets for the thread list.
  *
  * The list is sorted newest first, so the headers appear in reading order:
- * 今天 → 昨天 → 本周 → 月份（十一月、十月……）。Older months that are not in
- * the current year keep the year prefix so December 2025 and December 2026 do
- * not collapse into one header.
+ * today → yesterday → this week → month (November, October…). Older months
+ * that are not in the current year keep the year prefix so December 2025 and
+ * December 2026 do not collapse into one header.
  */
+
+import type { Locale } from "@shared/i18n/index.ts";
+import { fixedT } from "./i18n-fixed.ts";
 
 export interface DateGroup<T> {
   label: string;
   threads: T[];
 }
 
+// Chinese month headers name the month ("十一月"); English uses the locale's
+// long month name.
 const MONTH_LABELS = [
   "一月",
   "二月",
@@ -38,20 +43,22 @@ function threadDay(time: number): Date {
 }
 
 /**
- * Groups threads into 今天 / 昨天 / 本周 / 月份 buckets, preserving the order
- * in which each bucket first appears.
+ * Groups threads into today / yesterday / this week / month buckets,
+ * preserving the order in which each bucket first appears.
  *
- * "本周" follows the Chinese calendar convention (week starts Monday) and only
- * holds days between the start of this week and yesterday; today and yesterday
+ * "This week" starts on Monday in Chinese and on Sunday in English, and only
+ * holds days between the start of the week and yesterday; today and yesterday
  * always have their own headers.
  */
 export function groupThreadsByDate<T extends { lastDate: string }>(
   threads: T[],
   now: Date = new Date(),
+  locale: Locale,
 ): DateGroup<T>[] {
+  const t = fixedT(locale);
   const today = dayStart(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterday = dayStart(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const weekdayIndex = (now.getDay() + 6) % 7; // Monday = 0
+  const weekdayIndex = locale === "zh-CN" ? (now.getDay() + 6) % 7 : now.getDay();
   const weekStart = dayStart(now.getFullYear(), now.getMonth(), now.getDate() - weekdayIndex);
 
   const todayTime = today.getTime();
@@ -69,7 +76,7 @@ export function groupThreadsByDate<T extends { lastDate: string }>(
 
     if (Number.isNaN(parsed.getTime())) {
       key = "unknown";
-      label = "更早";
+      label = t("list.group.earlier");
     } else {
       const day = threadDay(parsed.getTime());
       const dayTime = day.getTime();
@@ -77,19 +84,26 @@ export function groupThreadsByDate<T extends { lastDate: string }>(
         // Future timestamps (clock skew on the mail server) stay with today
         // instead of creating a header above it.
         key = "today";
-        label = "今天";
+        label = t("list.group.today");
       } else if (dayTime === yesterdayTime) {
         key = "yesterday";
-        label = "昨天";
+        label = t("list.group.yesterday");
       } else if (dayTime >= weekStartTime) {
         key = "week";
-        label = "本周";
+        label = t("list.group.thisWeek");
       } else {
         const year = day.getFullYear();
         const month = day.getMonth();
         key = `month:${year}-${month}`;
         label =
-          year === currentYear ? MONTH_LABELS[month] : `${year}年${MONTH_LABELS[month]}`;
+          locale === "zh-CN"
+            ? year === currentYear
+              ? MONTH_LABELS[month]
+              : `${year}年${MONTH_LABELS[month]}`
+            : day.toLocaleDateString(
+                "en",
+                year === currentYear ? { month: "long" } : { month: "long", year: "numeric" },
+              );
       }
     }
 

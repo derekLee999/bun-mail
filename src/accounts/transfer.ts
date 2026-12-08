@@ -3,6 +3,7 @@
 // import. The encrypted document itself lives in ./bmail.ts so it stays
 // independently testable.
 
+import type { Notice } from "../../shared/errors.ts";
 import type {
   AccountExportResult,
   AccountImportItem,
@@ -26,6 +27,7 @@ import {
   listAccountRows,
   type AccountRow,
 } from "../db/repo.ts";
+import { toNotice } from "../errors.ts";
 import { testImapConnection, type AccountManager } from "../imap/manager.ts";
 import { avatarColor, errorMessage, log } from "../util.ts";
 import {
@@ -46,16 +48,20 @@ export async function exportAccountBackup(
   rows: AccountRow[],
   password: string,
 ): Promise<AccountExportResult> {
-  if (!rows.length) throw new BmailError("还没有添加账号", "payload");
+  if (!rows.length) throw new BmailError("accounts.none_added", undefined, "payload");
 
-  const warnings: string[] = [];
+  const warnings: Notice[] = [];
   const accounts: BmailAccount[] = [];
 
   for (const row of rows) {
     const provider = row.provider as ProviderId;
     const servers = isCustomProvider(provider) ? parseServerSettings(row.servers_json) : null;
     if (isCustomProvider(provider) && !servers) {
-      throw new BmailError(`${row.email} 的自定义服务器设置不完整，无法导出`, "payload");
+      throw new BmailError(
+        "bmail.account_servers_incomplete",
+        { email: row.email },
+        "payload",
+      );
     }
     const account: BmailAccount = {
       email: row.email,
@@ -73,7 +79,7 @@ export async function exportAccountBackup(
         accounts.push({ ...account, oauth: tokens });
       } else {
         accounts.push(account);
-        warnings.push(`${row.email}：备份中没有 Microsoft 登录信息，导入后需要重新登录`);
+        warnings.push({ code: "bmail.export_oauth_missing", params: { email: row.email } });
       }
     } else {
       const saved = await getPassword(row.email)
@@ -83,7 +89,7 @@ export async function exportAccountBackup(
         accounts.push({ ...account, password: saved });
       } else {
         accounts.push(account);
-        warnings.push(`${row.email}：钥匙串中没有密码，导入后需要重新填写`);
+        warnings.push({ code: "bmail.export_password_missing", params: { email: row.email } });
       }
     }
   }
@@ -130,7 +136,7 @@ export async function importAccountBackup(
           email,
           displayName,
           status: "skipped",
-          reason: "邮箱已经添加过，已跳过",
+          reason: { code: "bmail.import_skipped_existing" },
         });
         continue;
       }
@@ -172,7 +178,7 @@ export async function importAccountBackup(
             email,
             displayName,
             status: "skipped",
-            reason: "邮箱已经添加过，已跳过",
+            reason: { code: "bmail.import_skipped_existing" },
           });
           continue;
         }
@@ -180,7 +186,7 @@ export async function importAccountBackup(
       }
       existingEmails.add(email);
 
-      let warning: string | undefined;
+      let warning: Notice | undefined;
       try {
         if (isOAuthProvider(account.provider as ProviderId)) {
           if (account.oauth) {
@@ -192,11 +198,11 @@ export async function importAccountBackup(
               accessToken,
             });
           } else {
-            warning = "备份中没有 Microsoft 登录信息，导入后需要在账号菜单重新登录";
+            warning = { code: "bmail.import_oauth_missing" };
           }
         } else {
           if (!account.password) {
-            throw new BmailError("备份中没有这个账号的密码", "payload");
+            throw new BmailError("bmail.import_password_missing", undefined, "payload");
           }
           await savePassword(email, account.password);
           await testImapConnection({
@@ -235,7 +241,7 @@ export async function importAccountBackup(
         email,
         displayName,
         status: "failed",
-        reason: message,
+        reason: toNotice(error),
       });
     }
   }

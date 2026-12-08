@@ -25,8 +25,11 @@ import {
   SpamIcon,
   TrashIcon,
 } from "./Icons.tsx";
+import { useTranslation } from "react-i18next";
 import { sameSelection, type Selection } from "../types.ts";
 import { mailboxDisplayName } from "../lib/format.ts";
+import { noticeText } from "../lib/errors.ts";
+import { useCurrentLocale } from "../lib/useLocale.ts";
 import {
   resolveAccountHeaderClick,
   type AccountClickGesture,
@@ -100,13 +103,14 @@ function persistCollapsedAccounts(accountIds: Set<string>) {
   }
 }
 
+/** i18n keys; the account header phrases them. */
 const STATUS_LABEL: Record<Account["status"]["state"], string> = {
-  idle: "已同步",
-  syncing: "同步中",
-  connecting: "连接中",
-  error: "连接失败",
-  auth: "需要重新认证",
-  offline: "离线",
+  idle: "sidebar.status.idle",
+  syncing: "sidebar.status.syncing",
+  connecting: "sidebar.status.connecting",
+  error: "sidebar.status.error",
+  auth: "sidebar.status.auth",
+  offline: "sidebar.status.offline",
 };
 
 export default function Sidebar({
@@ -124,6 +128,8 @@ export default function Sidebar({
   onChangeName,
   onOpenSettings,
 }: SidebarProps) {
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
   const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
     loadCollapsedAccounts,
   );
@@ -218,11 +224,11 @@ export default function Sidebar({
         </div>
         <div className="brand-text">
           <strong>Bun Mail</strong>
-          <span>本地优先 · 多账号</span>
+          <span>{t("sidebar.brand.tagline")}</span>
         </div>
         <button
           className="icon-button brand-compose"
-          title="写邮件 (w)"
+          title={t("sidebar.compose")}
           onClick={onCompose}
         >
           <ComposeIcon size={17} />
@@ -234,14 +240,14 @@ export default function Sidebar({
         onClick={() => onSelect({ kind: "unified" })}
       >
         <InboxIcon size={17} />
-        <span>统一收件箱</span>
+        <span>{t("sidebar.unifiedInbox")}</span>
         {unifiedUnread > 0 && <span className="count">{unifiedUnread}</span>}
       </button>
 
       <div className="sidebar-scroll">
         {accounts.length === 0 && (
           <div className="sidebar-empty">
-            还没有账号，点下方「添加邮箱账号」开始。
+            {t("sidebar.empty")}
           </div>
         )}
 
@@ -270,11 +276,11 @@ export default function Sidebar({
           const busy = state === "syncing" || state === "connecting";
           const problem = state === "error" || state === "auth";
           const statusTitle = [
-            account.status.message || STATUS_LABEL[state],
+            noticeText(account.status.message) || t(STATUS_LABEL[state]),
             account.status.mode === "idle"
-              ? "IMAP IDLE 实时"
+              ? t("sidebar.mode.idle")
               : account.status.mode === "polling"
-                ? "轮询"
+                ? t("sidebar.mode.polling")
                 : null,
           ]
             .filter(Boolean)
@@ -284,7 +290,9 @@ export default function Sidebar({
             <section className="account" key={account.id}>
               <header
                 className={`account-header ${headerSelected ? "selected" : ""} state-${state}`}
-                title={isCollapsed ? "单击选中并展开" : "单击选中并展开，双击折叠"}
+                title={t(
+                  isCollapsed ? "sidebar.account.expandTitle" : "sidebar.account.collapseTitle",
+                )}
                 onClick={(event) => handleAccountHeaderClick(event, account, inboxBox)}
                 onContextMenu={(event) => {
                   event.preventDefault();
@@ -324,14 +332,14 @@ export default function Sidebar({
                 <div className="account-actions" onClick={(event) => event.stopPropagation()}>
                   <button
                     className="icon-button small"
-                    title="刷新这个账号"
+                    title={t("sidebar.account.refresh")}
                     onClick={() => onReconnect(account)}
                   >
                     <RefreshIcon size={14} />
                   </button>
                   <button
                     className="icon-button small chevron"
-                    title={isCollapsed ? "展开文件夹" : "折叠文件夹"}
+                    title={t(isCollapsed ? "sidebar.folders.expand" : "sidebar.folders.collapse")}
                     onClick={() => toggleCollapsed(account.id)}
                   >
                     <ChevronIcon
@@ -346,7 +354,11 @@ export default function Sidebar({
               <div className="mailbox-list">
                 {visible.length === 0 && (
                   <div className="mailbox-hint">
-                    {account.status.state === "syncing" ? "正在同步文件夹…" : "暂无文件夹"}
+                    {t(
+                      account.status.state === "syncing"
+                        ? "sidebar.folders.syncing"
+                        : "sidebar.folders.none",
+                    )}
                   </div>
                 )}
                 {[...visible, ...extra].map((box) => (
@@ -373,7 +385,7 @@ export default function Sidebar({
                       title={box.path}
                     >
                       {roleIcon(box.role)}
-                      <span className="mailbox-name">{mailboxDisplayName(box)}</span>
+                      <span className="mailbox-name">{mailboxDisplayName(box, locale)}</span>
                       {(box.unread ?? 0) > 0 && <span className="count">{box.unread}</span>}
                     </button>
                     {account.provider === "163" && box.role === "inbox" && (
@@ -389,7 +401,7 @@ export default function Sidebar({
                         onClick={() =>
                           onSelect({ kind: "flagged", accountId: account.id })
                         }
-                        title="红旗邮件（FLAGGED）"
+                        title={t("sidebar.flagged.title")}
                       >
                         <img
                           className="red-flag-icon"
@@ -399,13 +411,15 @@ export default function Sidebar({
                           alt=""
                           draggable={false}
                         />
-                        <span className="mailbox-name">红旗邮件</span>
+                        <span className="mailbox-name">{t("sidebar.flagged.name")}</span>
                       </button>
                     )}
                   </Fragment>
                 ))}
                 {custom.length > extra.length && (
-                  <div className="mailbox-hint">还有 {custom.length - extra.length} 个文件夹</div>
+                  <div className="mailbox-hint">
+                    {t("sidebar.folders.more", { count: custom.length - extra.length })}
+                  </div>
                 )}
               </div>
               )}
@@ -413,19 +427,21 @@ export default function Sidebar({
               {!isCollapsed &&
               (account.status.state === "error" || account.status.state === "auth") ? (
                 <div className="account-error">
-                  <span>{account.status.message || "连接失败"}</span>
+                  <span>
+                    {noticeText(account.status.message) || t("sidebar.account.connectFailed")}
+                  </span>
                   {account.status.state === "auth" && (
                     <button className="reauth-inline" onClick={() => onReauth(account)}>
                       {PROVIDERS[account.provider].auth === "oauth"
-                        ? "重新登录"
-                        : "更新授权码"}
+                        ? t("sidebar.account.reauth")
+                        : t("sidebar.account.updateCode")}
                     </button>
                   )}
                 </div>
               ) : null}
 
               {!isCollapsed && accountUnread > 0 ? (
-                <span className="sr-only">{accountUnread} 封未读</span>
+                <span className="sr-only">{t("sidebar.account.unread", { count: accountUnread })}</span>
               ) : null}
             </section>
           );
@@ -436,17 +452,17 @@ export default function Sidebar({
         <button
           type="button"
           className="add-account-button"
-          title="添加邮箱账号"
+          title={t("sidebar.addAccount")}
           onClick={onAddAccount}
         >
           <PlusIcon size={15} />
-          添加邮箱账号
+          {t("sidebar.addAccount")}
         </button>
         <button
           type="button"
           className="settings-button"
-          title="设置"
-          aria-label="设置"
+          title={t("sidebar.settings")}
+          aria-label={t("sidebar.settings")}
           onClick={onOpenSettings}
         >
           <SettingsIcon size={16} />
@@ -474,7 +490,11 @@ export default function Sidebar({
                   collapsedAccounts.has(contextMenu.account.id) ? "is-collapsed" : ""
                 }
               />
-              {collapsedAccounts.has(contextMenu.account.id) ? "展开" : "折叠"}
+              {t(
+                collapsedAccounts.has(contextMenu.account.id)
+                  ? "sidebar.menu.expand"
+                  : "sidebar.menu.collapse",
+              )}
             </button>
             <button
               className="context-menu-item"
@@ -485,7 +505,7 @@ export default function Sidebar({
               }}
             >
               <RefreshIcon size={15} />
-              刷新
+              {t("sidebar.menu.refresh")}
             </button>
             <button
               className="context-menu-item"
@@ -496,7 +516,7 @@ export default function Sidebar({
               }}
             >
               <CopyIcon size={15} />
-              复制账号
+              {t("sidebar.menu.copy")}
             </button>
             <button
               className="context-menu-item"
@@ -507,7 +527,7 @@ export default function Sidebar({
               }}
             >
               <EditIcon size={15} />
-              修改名称
+              {t("sidebar.menu.rename")}
             </button>
             <button
               className="context-menu-item"
@@ -518,7 +538,7 @@ export default function Sidebar({
               }}
             >
               <CameraIcon size={15} />
-              修改头像
+              {t("sidebar.menu.avatar")}
             </button>
             <div className="context-menu-separator" />
             <button
@@ -530,7 +550,7 @@ export default function Sidebar({
               }}
             >
               <TrashIcon size={15} />
-              移除账号
+              {t("sidebar.menu.remove")}
             </button>
           </div>,
           document.body,

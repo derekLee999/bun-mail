@@ -3,6 +3,7 @@
 // per-account choice is a row that is cleared automatically when either the
 // account or the referenced signature is deleted.
 
+import type { ErrorParams } from "../shared/errors.ts";
 import type {
   Signature,
   SignatureDefault,
@@ -11,6 +12,7 @@ import type {
 } from "../shared/types.ts";
 import { getDb } from "./db/index.ts";
 import { kvGet, kvSet } from "./db/repo.ts";
+import { AppError } from "./errors.ts";
 
 export const MAX_SIGNATURES = 50;
 export const MAX_SIGNATURE_NAME_LENGTH = 100;
@@ -18,8 +20,17 @@ export const MAX_SIGNATURE_HTML_LENGTH = 20_000;
 
 const BELOW_QUOTE_KEY = "signature.belowQuote";
 
-/** Invalid input or a missing row; the API turns it into a 400. */
-export class SignatureError extends Error {}
+/**
+ * Invalid input or a missing row. The status is the one the route has always
+ * answered with: 400 for the create / update / defaults routes, 404 for the
+ * delete route, so each call site states it.
+ */
+export class SignatureError extends AppError {
+  constructor(code: string, params?: ErrorParams, status = 400) {
+    super(code, params, status);
+    this.name = "SignatureError";
+  }
+}
 
 interface SignatureRow {
   id: string;
@@ -36,9 +47,9 @@ function toSignature(row: SignatureRow): Signature {
 
 function normalizeName(value: unknown): string {
   const name = typeof value === "string" ? value.trim() : "";
-  if (!name) throw new SignatureError("请填写签名名称");
+  if (!name) throw new SignatureError("signature.name_required");
   if (name.length > MAX_SIGNATURE_NAME_LENGTH) {
-    throw new SignatureError(`签名名称不能超过 ${MAX_SIGNATURE_NAME_LENGTH} 个字符`);
+    throw new SignatureError("signature.name_too_long", { max: MAX_SIGNATURE_NAME_LENGTH });
   }
   return name;
 }
@@ -46,7 +57,7 @@ function normalizeName(value: unknown): string {
 function normalizeHtml(value: unknown): string {
   const html = typeof value === "string" ? value.trim() : "";
   if (html.length > MAX_SIGNATURE_HTML_LENGTH) {
-    throw new SignatureError(`签名内容不能超过 ${MAX_SIGNATURE_HTML_LENGTH} 个字符`);
+    throw new SignatureError("signature.content_too_long", { max: MAX_SIGNATURE_HTML_LENGTH });
   }
   return html;
 }
@@ -77,7 +88,7 @@ export function createSignature(input: { name?: unknown; html?: unknown }): Sign
     value: number;
   };
   if (count.value >= MAX_SIGNATURES) {
-    throw new SignatureError(`最多只能保存 ${MAX_SIGNATURES} 个签名`);
+    throw new SignatureError("signature.limit_reached", { max: MAX_SIGNATURES });
   }
   const order = db.query("SELECT COALESCE(MAX(sort_order), -1) AS value FROM signature").get() as {
     value: number;
@@ -95,7 +106,8 @@ export function updateSignature(
   input: { name?: unknown; html?: unknown },
 ): Signature {
   const existing = getSignature(id);
-  if (!existing) throw new SignatureError("签名不存在");
+  // PATCH has always answered 400 for a missing signature.
+  if (!existing) throw new SignatureError("signature.not_found");
   const name = input.name === undefined ? existing.name : normalizeName(input.name);
   const html = input.html === undefined ? existing.html : normalizeHtml(input.html);
   getDb()
@@ -106,7 +118,7 @@ export function updateSignature(
 
 export function deleteSignature(id: string): void {
   const result = getDb().query("DELETE FROM signature WHERE id = ?").run(id);
-  if (result.changes === 0) throw new SignatureError("签名不存在");
+  if (result.changes === 0) throw new SignatureError("signature.not_found", undefined, 404);
 }
 
 export function listSignatureDefaults(): Record<string, SignatureDefault> {
@@ -133,9 +145,9 @@ export function setSignatureDefault(
   signatureId: string | null,
 ): void {
   const id = typeof accountId === "string" ? accountId.trim() : "";
-  if (!id) throw new SignatureError("账号不存在");
+  if (!id) throw new SignatureError("accounts.not_found");
   if (signatureId !== null && !getSignature(signatureId)) {
-    throw new SignatureError("签名不存在");
+    throw new SignatureError("signature.not_found");
   }
   const column = kind === "new" ? "new_signature_id" : "reply_signature_id";
   try {
@@ -148,7 +160,7 @@ export function setSignatureDefault(
   } catch (error) {
     // The only expected failure is the account foreign key.
     if (error instanceof Error && /FOREIGN KEY/i.test(error.message)) {
-      throw new SignatureError("账号不存在");
+      throw new SignatureError("accounts.not_found");
     }
     throw error;
   }

@@ -237,7 +237,7 @@ describe("markMailboxRead", () => {
 
     const { runtime, calls } = makeRuntime(accountId, UID_VALIDITY + 1);
 
-    await expect(runtime.markMailboxRead(inbox)).rejects.toThrow(/重新同步/);
+    await expect(runtime.markMailboxRead(inbox)).rejects.toThrow("mailbox.recreated");
     expect(calls).toHaveLength(0);
     expect(repo.getMessageRow(message.id)?.is_unread).toBe(1);
   });
@@ -255,7 +255,7 @@ describe("markMailboxRead", () => {
 
     const { runtime, calls, events } = makeRuntime(accountId, UID_VALIDITY, true);
 
-    await expect(runtime.markMailboxRead(inbox)).rejects.toThrow(/没有接受已读标记/);
+    await expect(runtime.markMailboxRead(inbox)).rejects.toThrow("imap.flag_store_refused");
     expect(calls).toHaveLength(1);
     expect(repo.getMessageRow(message.id)?.is_unread).toBe(1);
     expect(events.filter((event) => event.type === "mail")).toHaveLength(0);
@@ -342,17 +342,17 @@ describe("markAllRead", () => {
       );
       expect(error).toBeInstanceOf(MarkAllReadError);
       expect((error as MarkAllReadError).status).toBe(400);
-      expect((error as MarkAllReadError).message).toContain("收件箱和垃圾邮件箱");
+      expect((error as MarkAllReadError).code).toBe("mailbox.read_all_unsupported");
     }
     expect(managerCalls).toEqual([]);
   });
 
   test("a path without an account is refused", async () => {
-    await expect(readAll({ path: inbox })).rejects.toThrow("缺少账号");
+    await expect(readAll({ path: inbox })).rejects.toThrow("mailbox.account_required");
   });
 
   test("an unknown account is refused", async () => {
-    await expect(readAll({ accountId: crypto.randomUUID() })).rejects.toThrow("账号不存在");
+    await expect(readAll({ accountId: crypto.randomUUID() })).rejects.toThrow("accounts.not_found");
   });
 
   test("one unreachable account does not stop the others", async () => {
@@ -370,7 +370,14 @@ describe("markAllRead", () => {
 
     managerError = null;
     expect(result.failures).toEqual([
-      { accountId: onlineId, path: inbox, error: "账号未启动，请重新连接" },
+      {
+        accountId: onlineId,
+        path: inbox,
+        error: {
+          code: "mailbox.mark_read_failed",
+          params: { detail: "账号未启动，请重新连接" },
+        },
+      },
     ]);
     expect(result.updated).toBe(1);
     expect(repo.getMessageRow(demoInbox.id)?.is_unread).toBe(0);

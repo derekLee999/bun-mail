@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
 
 interface ListResizerProps {
   /** The list pane the divider resizes; measured when a gesture starts. */
@@ -38,6 +39,7 @@ export default function ListResizer({
   onResize,
   onReset,
 }: ListResizerProps) {
+  const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
   const drag = useRef<DragState | null>(null);
 
@@ -101,12 +103,12 @@ export default function ListResizer({
       className={`list-resizer${dragging ? " dragging" : ""}`}
       role="separator"
       aria-orientation="vertical"
-      aria-label="调整邮件列表宽度"
+      aria-label={t("list.resizer.label")}
       aria-valuemin={Math.round(minWidth)}
       aria-valuemax={Math.round(maxWidth)}
       aria-valuenow={Math.round(value)}
       tabIndex={0}
-      title="拖动调整邮件列表宽度，双击恢复默认"
+      title={t("list.resizer.title")}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}

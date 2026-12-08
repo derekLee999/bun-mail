@@ -1,3 +1,5 @@
+import i18next from "i18next";
+import { toApiError } from "./errors.ts";
 import { tauriInvoke } from "./native.ts";
 
 /**
@@ -31,8 +33,6 @@ export const IMAGE_ACCEPT = [
   ...IMAGE_EXTENSIONS.map((extension) => `.${extension}`),
 ].join(",");
 
-const UNSUPPORTED_MESSAGE = "只支持 PNG、JPEG、GIF、WebP、BMP 或 TIFF 图片";
-
 interface NativePickedImage {
   name: string;
   mime: string;
@@ -42,7 +42,7 @@ interface NativePickedImage {
 
 function decodeDataUrl(file: NativePickedImage): File {
   const comma = file.dataUrl.indexOf(",");
-  if (comma < 0) throw new Error("文件内容无效，请重新选择");
+  if (comma < 0) throw new Error(i18next.t("accounts.avatar.invalidContent"));
   const header = file.dataUrl.slice(0, comma);
   const mime = /^data:([^;]+)/.exec(header)?.[1]?.toLowerCase() || file.mime.toLowerCase();
   const binary = atob(file.dataUrl.slice(comma + 1));
@@ -61,11 +61,16 @@ function decodeDataUrl(file: NativePickedImage): File {
 export async function pickImageFile(): Promise<File | null> {
   const invoke = tauriInvoke();
   if (invoke) {
-    const picked = (await invoke("pick_image")) as NativePickedImage | null;
+    let picked: NativePickedImage | null;
+    try {
+      picked = (await invoke("pick_image")) as NativePickedImage | null;
+    } catch (error) {
+      throw toApiError(error);
+    }
     if (!picked) return null;
     const mime = picked.mime?.toLowerCase() ?? "";
     if (!(IMAGE_MIME_TYPES as readonly string[]).includes(mime)) {
-      throw new Error(UNSUPPORTED_MESSAGE);
+      throw new Error(i18next.t("accounts.avatar.unsupportedType"));
     }
     return decodeDataUrl(picked);
   }
@@ -97,5 +102,3 @@ export function isSupportedImageFile(file: File): boolean {
   const extension = file.name.split(".").pop()?.trim().toLowerCase() ?? "";
   return (IMAGE_EXTENSIONS as readonly string[]).includes(extension);
 }
-
-export const unsupportedImageMessage = UNSUPPORTED_MESSAGE;

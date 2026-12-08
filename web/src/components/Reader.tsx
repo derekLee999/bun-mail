@@ -15,10 +15,14 @@ import type {
   MessageDetail,
   ThreadDetail,
 } from "@shared/types";
-import { targetLabel, type TranslateTarget } from "@shared/translate";
+import { useTranslation } from "react-i18next";
+import { targetLabelKey, type TranslateTarget } from "@shared/translate";
 import { API_BASE, api } from "../api.ts";
+import { i18n } from "../i18n.ts";
 import { copyText } from "../lib/clipboard.ts";
-import { fullDate, personLabel } from "../lib/format.ts";
+import { describeError } from "../lib/errors.ts";
+import { fullDate, joinNames, personLabel } from "../lib/format.ts";
+import { useCurrentLocale } from "../lib/useLocale.ts";
 import { needsTranslation } from "../lib/translate/language.ts";
 import {
   translateHtmlCached,
@@ -70,9 +74,9 @@ interface ReaderProps {
   onWriteDraft: (message: MessageDetail) => void;
   writingDraft: boolean;
   draftMode: boolean;
-  /** The open view is the Spam folder: offer "这不是垃圾" instead. */
+  /** The open view is the Spam folder: offer "Not junk" instead. */
   spamMode: boolean;
-  /** The open view is Trash: offer "恢复到收件箱". */
+  /** The open view is Trash: offer "Move to Inbox". */
   showRestore: boolean;
   onArchive: () => void;
   onMoveTo: (path: string) => void;
@@ -262,6 +266,8 @@ function MessageBodyView({
   onTranslateStatus: (messageId: number, status: TranslateStatus) => void;
   onTranslateError: (message: string) => void;
 }) {
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
   const [showImages, setShowImages] = useState(initialShowImages);
 
   useEffect(() => {
@@ -370,9 +376,7 @@ function MessageBodyView({
           setStatus(result.failed ? (result.translated > 0 ? "partial" : "error") : "done");
           if (result.failed) {
             onTranslateError(
-              result.translated > 0
-                ? "部分段落未能翻译，已保留原文"
-                : "翻译失败，已显示原文",
+              i18n.t(result.translated > 0 ? "reader.translate.partial" : "reader.translate.failed"),
             );
           }
         } else if (body.text) {
@@ -388,16 +392,14 @@ function MessageBodyView({
             setTranslation({ text: result.text, failed: false });
           }
           setStatus(result.failed ? "error" : "done");
-          if (result.failed) onTranslateError("翻译失败，已显示原文");
+          if (result.failed) onTranslateError(i18n.t("reader.translate.failed"));
         } else {
           setStatus("done");
         }
       } catch (error) {
         if (cancelled) return;
         setStatus("error");
-        onTranslateError(
-          `翻译失败：${error instanceof Error ? error.message : String(error)}`,
-        );
+        onTranslateError(i18n.t("reader.translate.failedWith", { error: describeError(error) }));
       }
     };
 
@@ -419,17 +421,17 @@ function MessageBodyView({
     if (loadError) {
       return (
         <div className="body-error">
-          <strong>正文加载失败</strong>
+          <strong>{t("reader.body.loadFailed")}</strong>
           <p>{loadError}</p>
           <button type="button" className="secondary" onClick={onRetry}>
-            重试
+            {t("app.retry")}
           </button>
         </div>
       );
     }
     return (
       <div className="body-loading">
-        <span className="spinner" /> 正在从服务器加载正文…
+        <span className="spinner" /> {t("reader.body.loading")}
         {snippet ? <p className="body-loading-snippet">{snippet}</p> : null}
       </div>
     );
@@ -443,16 +445,16 @@ function MessageBodyView({
     <div className="message-body">
       {translationFailed ? (
         <div className="translate-warning">
-          <span>翻译未完成，已保留原文</span>
+          <span>{t("reader.translate.incomplete")}</span>
           <button className="link" onClick={() => setAttempt((value) => value + 1)}>
-            重试
+            {t("app.retry")}
           </button>
         </div>
       ) : null}
       {prepared?.blocked ? (
         <div className="images-blocked">
           <ImageIcon size={15} />
-          <span>已阻止 {prepared.blocked} 张远程图片</span>
+          <span>{t("reader.images.blocked", { count: prepared.blocked })}</span>
           <button
             className="link"
             onClick={() => {
@@ -460,7 +462,7 @@ function MessageBodyView({
               onEnableImages();
             }}
           >
-            显示图片
+            {t("reader.images.show")}
           </button>
         </div>
       ) : null}
@@ -476,7 +478,7 @@ function MessageBodyView({
           {shownText}
         </pre>
       ) : (
-        <div className="body-empty">（无正文）</div>
+        <div className="body-empty">{t("reader.body.empty")}</div>
       )}
 
       {selectionMenu &&
@@ -497,7 +499,7 @@ function MessageBodyView({
                 }}
               >
                 <ExternalLinkIcon size={15} />
-                用默认浏览器打开
+                {t("reader.selection.openInBrowser")}
               </button>
             )}
             <button
@@ -509,7 +511,7 @@ function MessageBodyView({
               }}
             >
               <CopyIcon size={15} />
-              复制
+              {t("reader.selection.copy")}
             </button>
           </div>,
           document.body,
@@ -565,6 +567,8 @@ function MessageCard({
   draftMode: boolean;
   redFlagMode: boolean;
 }) {
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
   const [expanded, setExpanded] = useState(isLast || isFirst);
 
   useEffect(() => {
@@ -581,18 +585,21 @@ function MessageCard({
             <span className="message-address">&lt;{message.from.address}&gt;</span>
           </div>
           <div className="message-to">
-            收件人：{message.to.map(personLabel).join("、") || "（无）"}
-            {message.cc.length > 0 && ` · 抄送：${message.cc.map(personLabel).join("、")}`}
+            {t("reader.message.to", {
+              list: joinNames(message.to.map(personLabel), locale) || t("mail.none"),
+            })}
+            {message.cc.length > 0 &&
+              t("reader.message.cc", { list: joinNames(message.cc.map(personLabel), locale) })}
           </div>
         </div>
         <div className="message-side">
           <div className="message-side-top">
             <time title={message.dateSent || message.dateReceived}>
-              {fullDate(message.dateSent || message.dateReceived)}
+              {fullDate(message.dateSent || message.dateReceived, locale)}
             </time>
             {message.isAnswered && (
-              <span className="message-answered" title="已回复">
-                已回复
+              <span className="message-answered" title={t("reader.message.answered")}>
+                {t("reader.message.answered")}
               </span>
             )}
           </div>
@@ -604,18 +611,12 @@ function MessageCard({
                 }`}
                 title={
                   redFlagMode
-                    ? message.isStarred
-                      ? "取消红旗"
-                      : "设为红旗"
-                    : message.isStarred
-                      ? "取消星标"
-                      : "加星标"
+                    ? t(message.isStarred ? "reader.flag.remove" : "reader.flag.set")
+                    : t(message.isStarred ? "reader.star.remove" : "reader.star.add")
                 }
                 aria-label={
                   redFlagMode
-                    ? message.isStarred
-                      ? "取消红旗"
-                      : "设为红旗"
+                    ? t(message.isStarred ? "reader.flag.remove" : "reader.flag.set")
                     : undefined
                 }
                 onClick={() => onToggleStar(message)}
@@ -635,7 +636,7 @@ function MessageCard({
               </button>
               <button
                 className="icon-button small"
-                title={message.isUnread ? "标为已读" : "标为未读"}
+                title={t(message.isUnread ? "app.batch.markRead" : "app.batch.markUnread")}
                 onClick={() => onToggleUnread(message)}
               >
                 <span className={`unread-toggle ${message.isUnread ? "is-unread" : ""}`} />
@@ -644,24 +645,24 @@ function MessageCard({
                 <>
                   <button
                     className="icon-button small"
-                    title="回复"
-                    aria-label="回复"
+                    title={t("reader.message.reply")}
+                    aria-label={t("reader.message.reply")}
                     onClick={() => onReply(message)}
                   >
                     <ReplyIcon size={15} />
                   </button>
                   <button
                     className="icon-button small"
-                    title="全部回复"
-                    aria-label="全部回复"
+                    title={t("reader.message.replyAll")}
+                    aria-label={t("reader.message.replyAll")}
                     onClick={() => onReplyAll(message)}
                   >
                     <ReplyAllIcon size={15} />
                   </button>
                   <button
                     className="icon-button small"
-                    title="转发"
-                    aria-label="转发"
+                    title={t("reader.message.forward")}
+                    aria-label={t("reader.message.forward")}
                     onClick={() => onForward(message)}
                   >
                     <ForwardIcon size={15} />
@@ -670,7 +671,7 @@ function MessageCard({
               )}
               <button
                 className="icon-button small danger"
-                title="删除"
+                title={t("app.batch.delete")}
                 onClick={() => onDelete(message)}
               >
                 <TrashIcon size={15} />
@@ -702,14 +703,15 @@ function MessageCard({
           onClick={() => setExpanded(true)}
           disabled={loading}
         >
-          {loading ? "正在加载正文…" : "展开正文"}
+          {t(loading ? "reader.message.loadingBody" : "reader.message.expandBody")}
         </button>
       )}
 
       {message.attachments.length > 0 && (
         <div className="attachments">
           <div className="attachments-label">
-            <PaperclipIcon size={14} /> {message.attachments.length} 个附件
+            <PaperclipIcon size={14} />{" "}
+            {t("reader.message.attachments", { count: message.attachments.length })}
           </div>
           <div className="attachment-list">
             {message.attachments.map((att) => (
@@ -772,6 +774,8 @@ export default function Reader({
   onTranslateError,
   translationRevision,
 }: ReaderProps) {
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
   const thread = detail?.thread ?? null;
   const [translatedSubject, setTranslatedSubject] = useState<string | null>(null);
   const [subjectStatus, setSubjectStatus] = useState<TranslateStatus>("idle");
@@ -779,7 +783,7 @@ export default function Reader({
   const [moveMenu, setMoveMenu] = useState<{ x: number; y: number } | null>(null);
   const moveButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  // "移动到…" offers the folders of the thread's own account, minus the ones
+  // "Move to…" offers the folders of the thread's own account, minus the ones
   // its messages already sit in.
   const moveGroups = useMemo<MoveFolderGroup[]>(() => {
     if (!detail) return [];
@@ -831,7 +835,7 @@ export default function Reader({
         if (cancelled) return;
         setSubjectStatus("error");
         onTranslateError(
-          `主题翻译失败：${error instanceof Error ? error.message : String(error)}`,
+          i18n.t("reader.translate.subjectFailedWith", { error: describeError(error) }),
         );
       });
     return () => {
@@ -868,7 +872,7 @@ export default function Reader({
     return (
       <section className="reader">
         <div className="reader-loading">
-          <span className="spinner" /> 正在加载会话…
+          <span className="spinner" /> {t("reader.loading")}
         </div>
       </section>
     );
@@ -879,8 +883,8 @@ export default function Reader({
       <section className="reader reader-empty">
         <div className="reader-placeholder">
           <div className="placeholder-glyph">✉</div>
-          <h2>选择一封邮件</h2>
-          <p>邮件会缓存在本地，断网也能查看。</p>
+          <h2>{t("reader.placeholder.title")}</h2>
+          <p>{t("reader.placeholder.hint")}</p>
         </div>
       </section>
     );
@@ -893,7 +897,7 @@ export default function Reader({
   // also contains earlier copies or a sent message.
   const draftMessage =
     [...messages].reverse().find((message) => message.isDraft) ?? last;
-  // 163 exposes IMAP \Flagged as “红旗邮件”. Keep Gmail/QQ on the star model.
+  // 163 exposes IMAP \Flagged as its own red flag. Keep Gmail/QQ on the star model.
   const redFlagMode = activeThread.accountProvider === "163";
   const threadFlagged = messages.some((message) => message.isStarred);
   const flagTarget = messages.find((message) => message.isStarred) ?? last;
@@ -913,7 +917,7 @@ export default function Reader({
             <span className="account-pill" style={{ background: activeThread.accountColor }}>
               {activeThread.accountEmail}
             </span>
-            <span>{messages.length} 封邮件</span>
+            <span>{t("reader.thread.messages", { count: messages.length })}</span>
           </div>
         </div>
         <div className="reader-actions">
@@ -924,12 +928,13 @@ export default function Reader({
                 onClick={() => draftMessage && onWriteDraft(draftMessage)}
                 disabled={!draftMessage || writingDraft}
               >
-                <EditIcon size={15} /> {writingDraft ? "正在打开…" : "写邮件"}
+                <EditIcon size={15} />{" "}
+                {t(writingDraft ? "list.menu.opening" : "list.menu.compose")}
               </button>
               <button
                 className="icon-button danger"
-                title="删除草稿"
-                aria-label="删除草稿"
+                title={t("reader.draft.delete")}
+                aria-label={t("reader.draft.delete")}
                 onClick={() => draftMessage && onDelete(draftMessage)}
                 disabled={!draftMessage}
               >
@@ -944,14 +949,22 @@ export default function Reader({
                     className={`icon-button translate-button ${translated ? "active" : ""} ${
                       busy ? "is-working" : ""
                     } ${failed ? "has-error" : ""}`}
-                    aria-label={translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}
+                    aria-label={
+                      translated
+                        ? t("reader.translate.showOriginal")
+                        : t("reader.translate.to", { language: t(targetLabelKey(translateTarget)) })
+                    }
                     aria-pressed={translated}
                     onClick={onToggleTranslate}
                   >
                     <TranslateIcon size={17} />
                   </button>
                   <span className="translate-hint" role="tooltip">
-                    <span>{translated ? "显示原文" : `翻译为${targetLabel(translateTarget)}`}</span>
+                    <span>
+                      {translated
+                        ? t("reader.translate.showOriginal")
+                        : t("reader.translate.to", { language: t(targetLabelKey(translateTarget)) })}
+                    </span>
                     <kbd>T</kbd>
                   </span>
                 </div>
@@ -960,10 +973,11 @@ export default function Reader({
                 className="secondary"
                 onClick={() => last && onReply(last)}
                 disabled={!last}
-                title="回复"
-                aria-label="回复"
+                title={t("reader.message.reply")}
+                aria-label={t("reader.message.reply")}
               >
-                <ReplyIcon size={15} /> <span className="action-label">回复</span>
+                <ReplyIcon size={15} />{" "}
+                <span className="action-label">{t("reader.message.reply")}</span>
               </button>
               <button
                 className={`icon-button ${threadFlagged ? "active" : ""} ${
@@ -971,18 +985,12 @@ export default function Reader({
                 }`}
                 title={
                   redFlagMode
-                    ? threadFlagged
-                      ? "取消红旗"
-                      : "设为红旗"
-                    : threadFlagged
-                      ? "取消星标"
-                      : "加星标"
+                    ? t(threadFlagged ? "reader.flag.remove" : "reader.flag.set")
+                    : t(threadFlagged ? "reader.star.remove" : "reader.star.add")
                 }
                 aria-label={
                   redFlagMode
-                    ? threadFlagged
-                      ? "取消红旗"
-                      : "设为红旗"
+                    ? t(threadFlagged ? "reader.flag.remove" : "reader.flag.set")
                     : undefined
                 }
                 onClick={() => flagTarget && onToggleStar(flagTarget)}
@@ -1004,8 +1012,8 @@ export default function Reader({
               <span className="reader-actions-separator" aria-hidden="true" />
               <button
                 className="icon-button"
-                title="归档"
-                aria-label="归档"
+                title={t("app.batch.archive")}
+                aria-label={t("app.batch.archive")}
                 onClick={onArchive}
               >
                 <ArchiveIcon size={17} />
@@ -1013,8 +1021,8 @@ export default function Reader({
               <button
                 ref={moveButtonRef}
                 className={`icon-button ${moveMenu ? "is-open" : ""}`}
-                title="移动到…"
-                aria-label="移动到…"
+                title={t("app.batch.moveTo")}
+                aria-label={t("app.batch.moveTo")}
                 aria-haspopup="menu"
                 aria-expanded={Boolean(moveMenu)}
                 onClick={() => (moveMenu ? setMoveMenu(null) : openMoveMenu())}
@@ -1023,8 +1031,8 @@ export default function Reader({
               </button>
               <button
                 className="icon-button"
-                title={spamMode ? "这不是垃圾" : "标记为垃圾"}
-                aria-label={spamMode ? "这不是垃圾" : "标记为垃圾"}
+                title={t(spamMode ? "app.batch.notSpam" : "app.batch.spam")}
+                aria-label={t(spamMode ? "app.batch.notSpam" : "app.batch.spam")}
                 onClick={onSpam}
               >
                 {spamMode ? <InboxIcon size={17} /> : <SpamIcon size={17} />}
@@ -1032,8 +1040,8 @@ export default function Reader({
               {showRestore ? (
                 <button
                   className="icon-button"
-                  title="恢复到收件箱"
-                  aria-label="恢复到收件箱"
+                  title={t("app.batch.restore")}
+                  aria-label={t("app.batch.restore")}
                   onClick={onRestoreInbox}
                 >
                   <InboxIcon size={17} />

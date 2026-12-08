@@ -1,0 +1,19 @@
+{
+  "translate": {
+    "targets": {
+      "zh-Hans": "简体中文",
+      "zh-Hant": "繁體中文",
+      "en": "英语",
+      "ja": "日语",
+      "ko": "韩语",
+      "fr": "法语",
+      "de": "德语",
+      "es": "西班牙语"
+    },
+    "protocols": {
+      "openai-chat": "OpenAI 兼容 (/v1/chat/completions)",
+      "openai-responses": "OpenAI Responses (/v1/responses)",
+      "anthropic": "Anthropic Messages (/v1/messages)"
+    }
+  }
+}

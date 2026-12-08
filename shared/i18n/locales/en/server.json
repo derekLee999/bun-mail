@@ -1,0 +1,21 @@
+{
+  "server": {
+    "notify": {
+      "unknownSender": "Unknown sender",
+      "noSubject": "(no subject)",
+      "newMailCount_one": "{{count}} new email",
+      "newMailCount_other": "{{count}} new emails",
+      "summaryLine": "{{sender}}: {{subject}}",
+      "test": "This is a test notification"
+    },
+    "mail": {
+      "inlineImage": "[image]"
+    },
+    "backup": {
+      "fileName": "Bun Mail account backup {{date}} {{time}}.bmail"
+    },
+    "mailbox": {
+      "archive": "Archive"
+    }
+  }
+}

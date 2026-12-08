@@ -11,7 +11,7 @@ import {
  * Owns the appearance preference for the app shell.
  *
  * The listener that follows `prefers-color-scheme` only exists while the user
- * picked "跟随系统"; it is removed again on unmount or when an explicit theme
+ * picked "System"; it is removed again on unmount or when an explicit theme
  * is chosen, so no observer keeps running for the rest of the session.
  */
 export function useThemePreference() {

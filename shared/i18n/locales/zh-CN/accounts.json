@@ -1,0 +1,175 @@
+{
+  "accounts": {
+    "avatar": {
+      "unreadable": "无法读取这张图片，请换一张试试",
+      "tooLarge": "头像图片不能超过 15 MB",
+      "unsupportedType": "只支持 PNG、JPEG、GIF、WebP、BMP 或 TIFF 图片",
+      "invalidContent": "文件内容无效，请重新选择",
+      "noCanvas": "当前环境无法处理图片"
+    },
+    "backup": {
+      "tooLarge": "备份文件超过 32 MB，无法处理",
+      "tooLargeImport": "备份文件超过 32 MB，无法导入"
+    },
+    "add": {
+      "title": "添加邮箱账号",
+      "subtitle": "选择服务商，安全连接你的邮箱",
+      "providers": "邮箱服务商",
+      "password": {
+        "gmail": "16 位应用专用密码",
+        "qq": "邮箱授权码",
+        "163": "邮箱授权码",
+        "imap": "邮箱密码或授权码"
+      },
+      "security": {
+        "none": "不加密"
+      },
+      "microsoft": {
+        "notConfigured": "尚未配置 Microsoft 登录，请先在 设置 → 账户登录 中填写 client ID",
+        "signIn": "使用 Microsoft 登录",
+        "title": "通过 Microsoft 登录",
+        "desc": "支持 Outlook、Hotmail 和 Microsoft 365 邮箱。点击后会生成一次性代码并打开 Microsoft 登录页，授权完成后这里会自动完成添加，不需要输入密码。",
+        "setupTitle": "还需要配置 Microsoft 登录",
+        "setupDesc": "Outlook 使用 Microsoft OAuth。请先在 Azure 门户注册一个「公共客户端」应用，然后把应用程序(客户端) ID 填到设置里。",
+        "openSettings": "打开设置"
+      },
+      "missingCredentials": "请填写邮箱和密码/授权码",
+      "portInvalid": "{{field}}请填 1–65535 之间的数字",
+      "imapHostMissing": "请填写收信服务器",
+      "smtpHostMissing": "请填写发信服务器",
+      "email": "邮箱地址",
+      "showSecret": "显示授权码",
+      "hideSecret": "隐藏授权码",
+      "imapGroup": "收信服务器",
+      "smtpGroup": "发信服务器",
+      "server": "服务器",
+      "port": "端口",
+      "securityLabel": "加密",
+      "username": "用户名",
+      "optional": "可选",
+      "usernameHint": "可选，默认使用邮箱地址",
+      "displayName": "显示名称",
+      "displayNamePlaceholder": "例如：工作邮箱",
+      "senderName": "发件人名称",
+      "senderNamePlaceholder": "默认同显示名称",
+      "senderNameHint": "发件人名称只在写邮件时显示给收件人；留空则使用显示名称。",
+      "avatar": "头像",
+      "changeAvatar": "更换头像",
+      "chooseAvatar": "选择头像",
+      "changeImage": "更换图片",
+      "chooseImage": "选择图片",
+      "avatarHint": "支持 PNG、JPEG、GIF、WebP，方形照片效果最好",
+      "privacy": "凭据只保存在 macOS 钥匙串，不写入数据库。",
+      "testAndAdd": "测试并添加",
+      "oauth": {
+        "waiting": "等待 Microsoft 授权…",
+        "instructions": "在浏览器中打开 <link>Microsoft 登录页<icon /></link>，粘贴或输入下面的一次性代码，再点「允许访问」：",
+        "copied": "代码已复制，可以直接粘贴。",
+        "autoContinue": "授权完成后会自动继续，无需回来点按钮。",
+        "cancel": "取消登录"
+      },
+      "guide": {
+        "label": "{{provider}} 连接指引",
+        "oauthTitle": "使用 Microsoft 账号登录",
+        "customTitle": "填写服务器设置",
+        "howTo": "如何获取「{{label}}」？",
+        "oauthIntro": "点击右下角「使用 Microsoft 登录」，浏览器会打开登录页；把弹窗里生成的一次性代码粘进去即可。",
+        "customIntro": "参数由邮箱服务商提供，填写后会自动测试连接。",
+        "presetIntro": "在浏览器中完成下面的步骤，再回来粘贴。",
+        "oauthStep1": "点击右下角「使用 Microsoft 登录」",
+        "oauthStep2": "在浏览器页面粘贴弹窗里显示的一次性代码",
+        "oauthStep3": "登录并点「允许访问」",
+        "imapTip": "<strong>IMAP</strong> 993（TLS）或 143（STARTTLS）",
+        "smtpTip": "<strong>SMTP</strong> 465（TLS）或 587（STARTTLS）",
+        "usernameTip": "用户名通常是完整邮箱地址"
+      },
+      "tip": {
+        "title": "随时可以撤销",
+        "oauth": "登录令牌可在 Microsoft 账号的「应用和网站」中单独移除。",
+        "custom": "密码或授权码只用于连接这台服务器，可随时在服务商处修改。",
+        "icloud": "App 专用密码可在 Apple 账号页面单独撤销，不影响 Apple 账号密码。",
+        "code": "授权码不是登录密码，可在邮箱网页端单独停用，泄漏风险更小。"
+      },
+      "tokenKeychain": "登录令牌只保存在 macOS 钥匙串",
+      "credentialsKeychain": "凭据只保存在 macOS 钥匙串"
+    },
+    "password": {
+      "hide": "隐藏密码",
+      "show": "显示密码"
+    },
+    "reauth": {
+      "oauthTitle": "重新登录 Microsoft",
+      "passwordTitle": "更新授权码",
+      "missingSecret": "请输入新的授权码或应用专用密码",
+      "newCode": "新的邮箱授权码",
+      "signIn": "重新登录 Microsoft",
+      "verifying": "正在验证…",
+      "saveAndReconnect": "保存并重连",
+      "reconnectNote": "更新后会自动重新连接，本地缓存的邮件不会删除。",
+      "tokenNote": "登录令牌保存在 macOS 钥匙串。",
+      "credentialsNote": "凭据保存在 macOS 钥匙串。",
+      "oauth": {
+        "instructions": "在浏览器中打开 <link>Microsoft 登录页<icon /></link>，输入下面的一次性代码：",
+        "autoContinue": "授权完成后会自动重新连接。",
+        "expiredTitle": "需要重新授权",
+        "expiredDesc": "Microsoft 登录已过期或被撤销。重新登录后，本地缓存的邮件不会删除。"
+      }
+    },
+    "import": {
+      "title": "导入账号",
+      "submit": "导入账号",
+      "passwordRequired": "请输入备份密码",
+      "password": "备份密码",
+      "passwordPlaceholder": "导出时设置的密码",
+      "fileKind": ".bmail 加密备份",
+      "lede": "Bun Mail 会逐个验证账号连接并直接添加。已经存在的邮箱会跳过；密码错误、授权失效或网络问题会列在导入结果里。",
+      "privacy": "密码只用于解密，不会被保存。",
+      "importing": "正在验证并导入账号",
+      "importingHint": "每个账号都会先测试 IMAP 连接，可能需要一点时间。请保持窗口打开。",
+      "result": "导入结果",
+      "countAdded": "已添加 {{count}}",
+      "countSkipped": "已跳过 {{count}}",
+      "countFailed": "失败 {{count}}",
+      "createdAt": "备份创建于 {{date}}",
+      "empty": "备份里没有账号",
+      "emptyHint": "这个 .bmail 文件没有包含可导入的账号。",
+      "failedNote": "失败的账号没有被写入，已有的账号不受影响。修正密码或网络问题后，可以重新导入同一份备份。",
+      "summary": "新增 {{added}} 个账号，跳过 {{skipped}} 个。",
+      "accountN": "第 {{index}} 个账号",
+      "status": {
+        "added": "已添加",
+        "skipped": "已跳过",
+        "failed": "失败"
+      }
+    },
+    "export": {
+      "title": "加密导出账号",
+      "lede": "把当前 {{count}} 个账号打包成 Bun Mail 自己的 <strong>.bmail</strong> 备份文件，包含登录凭据、显示名称、头像和自定义服务器设置。",
+      "password": "加密密码",
+      "passwordPlaceholder": "至少 {{count}} 个字符",
+      "passwordTooShort": "加密密码至少需要 {{count}} 个字符",
+      "confirmPassword": "确认密码",
+      "confirmPlaceholder": "再输入一次",
+      "mismatch": "两次输入的密码不一致",
+      "hint": "密码无法找回，请保存在安全的地方，导入时需要用到。",
+      "submit": "导出并选择位置",
+      "encrypting": "正在加密账号备份",
+      "encryptingHint": "加密完成后会打开系统保存面板。",
+      "saveFailed": "保存失败",
+      "saveCancelled": "已取消保存",
+      "notWritten": "账号备份已经生成，但还没有写入文件。你可以重新选择保存位置，或关闭后重试。",
+      "saveAgain": "重新保存",
+      "done": "已导出 {{count}} 个账号",
+      "doneHint": "账号备份文件已保存。",
+      "keepSafe": "请把文件保存在安全的位置。"
+    },
+    "rename": {
+      "title": "修改名称",
+      "nameRequired": "显示名称不能为空",
+      "senderPlaceholder": "默认使用显示名称",
+      "hint": "显示名称用于账号列表和写信窗口；发件人名称只作为收件人看到的发件人。",
+      "followHint": "留空保存则跟随显示名称。",
+      "usesHint": "留空时使用显示名称「{{name}}」。"
+    }
+  }
+}

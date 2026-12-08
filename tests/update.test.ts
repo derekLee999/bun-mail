@@ -128,13 +128,13 @@ describe("update feed parsing", () => {
     const missingFetcher = (async () => new Response("not found", { status: 404 })) as unknown as typeof fetch;
     await expect(
       loadUpdateFeed("https://example.invalid/latest.json", { fetcher: missingFetcher }),
-    ).rejects.toThrow("还没有发布过可更新的版本");
+    ).rejects.toThrow("update.no_release");
 
     const brokenFetcher = (async () =>
       new Response("<html>oops</html>", { status: 200 })) as unknown as typeof fetch;
     await expect(
       loadUpdateFeed("https://example.invalid/latest.json", { fetcher: brokenFetcher }),
-    ).rejects.toThrow("更新信息不是有效的 JSON");
+    ).rejects.toThrow("update.feed_not_json");
   });
 });
 
@@ -166,7 +166,9 @@ describe("update manager", () => {
     });
     const failed = await manager.check();
     expect(failed.phase).toBe("error");
-    expect(failed.error).toContain("offline");
+    // A failure that is not ours keeps its raw text as the notice's message.
+    expect(failed.error?.code).toBe("internal");
+    expect(failed.error?.message).toContain("offline");
 
     const dismissed = manager.dismiss();
     expect(dismissed.phase).toBe("idle");
@@ -178,7 +180,7 @@ describe("update manager", () => {
     await manager.check();
     const snapshot = await manager.downloadAndInstall();
     expect(snapshot.phase).toBe("error");
-    expect(snapshot.error).toContain("不支持自动安装");
+    expect(snapshot.error?.code).toBe("update.install_unsupported");
   });
 
   test("downloads, verifies and installs an update", async () => {
@@ -212,7 +214,7 @@ describe("update manager", () => {
     await manager.check();
     const snapshot = await manager.downloadAndInstall();
     expect(snapshot.phase).toBe("error");
-    expect(snapshot.error).toContain("SHA-256");
+    expect(snapshot.error?.code).toBe("update.checksum_mismatch");
   });
 
   test("surfaces installer failures and does not mark the update installed", async () => {
@@ -225,7 +227,8 @@ describe("update manager", () => {
     await manager.check();
     const snapshot = await manager.downloadAndInstall();
     expect(snapshot.phase).toBe("error");
-    expect(snapshot.error).toContain("没有权限");
+    expect(snapshot.error?.code).toBe("internal");
+    expect(snapshot.error?.message).toContain("没有权限");
     expect(snapshot.installedVersion).toBeNull();
   });
 

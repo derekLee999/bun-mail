@@ -1,0 +1,175 @@
+{
+  "accounts": {
+    "avatar": {
+      "unreadable": "This image could not be read. Try another one.",
+      "tooLarge": "The avatar image must be 15 MB or smaller.",
+      "unsupportedType": "Only PNG, JPEG, GIF, WebP, BMP or TIFF images are supported.",
+      "invalidContent": "The file content is invalid. Please choose it again.",
+      "noCanvas": "This environment cannot process images."
+    },
+    "backup": {
+      "tooLarge": "The backup file is larger than 32 MB and cannot be processed.",
+      "tooLargeImport": "The backup file is larger than 32 MB and cannot be imported."
+    },
+    "add": {
+      "title": "Add a mail account",
+      "subtitle": "Choose a provider to connect your mailbox securely",
+      "providers": "Mail providers",
+      "password": {
+        "gmail": "16-character app password",
+        "qq": "Mail authorization code",
+        "163": "Mail authorization code",
+        "imap": "Mail password or authorization code"
+      },
+      "security": {
+        "none": "No encryption"
+      },
+      "microsoft": {
+        "notConfigured": "Microsoft sign-in is not configured yet. Enter the client ID under Settings → Account sign-in first.",
+        "signIn": "Sign in with Microsoft",
+        "title": "Sign in with Microsoft",
+        "desc": "Works with Outlook, Hotmail and Microsoft 365 mailboxes. Clicking generates a one-time code and opens the Microsoft sign-in page; once you authorize, the account is added here automatically, with no password to enter.",
+        "setupTitle": "Microsoft sign-in still needs to be configured",
+        "setupDesc": "Outlook uses Microsoft OAuth. Register a “public client” app in the Azure portal first, then enter the application (client) ID in Settings.",
+        "openSettings": "Open Settings"
+      },
+      "missingCredentials": "Enter the email address and the password or authorization code",
+      "portInvalid": "The {{field}} must be a number from 1 to 65535.",
+      "imapHostMissing": "Enter the incoming server",
+      "smtpHostMissing": "Enter the outgoing server",
+      "email": "Email address",
+      "showSecret": "Show the authorization code",
+      "hideSecret": "Hide the authorization code",
+      "imapGroup": "Incoming server",
+      "smtpGroup": "Outgoing server",
+      "server": "Server",
+      "port": "Port",
+      "securityLabel": "Encryption",
+      "username": "Username",
+      "optional": "optional",
+      "usernameHint": "optional, defaults to the email address",
+      "displayName": "Display name",
+      "displayNamePlaceholder": "e.g. Work",
+      "senderName": "Sender name",
+      "senderNamePlaceholder": "Defaults to the display name",
+      "senderNameHint": "The sender name is only shown to recipients when you write; leave it empty to use the display name.",
+      "avatar": "Avatar",
+      "changeAvatar": "Change avatar",
+      "chooseAvatar": "Choose an avatar",
+      "changeImage": "Change image",
+      "chooseImage": "Choose an image",
+      "avatarHint": "PNG, JPEG, GIF and WebP are supported; a square photo looks best",
+      "privacy": "Credentials are kept only in the macOS Keychain and never written to the database.",
+      "testAndAdd": "Test and add",
+      "oauth": {
+        "waiting": "Waiting for Microsoft authorization…",
+        "instructions": "Open the <link>Microsoft sign-in page<icon /></link> in your browser, paste or type the one-time code below, then click “Allow access”:",
+        "copied": "The code is copied; you can paste it.",
+        "autoContinue": "It continues automatically once you authorize; no need to come back and click.",
+        "cancel": "Cancel sign-in"
+      },
+      "guide": {
+        "label": "{{provider}} connection guide",
+        "oauthTitle": "Sign in with a Microsoft account",
+        "customTitle": "Enter the server settings",
+        "howTo": "How do I get the {{label}}?",
+        "oauthIntro": "Click “Sign in with Microsoft” at the bottom right. Your browser opens the sign-in page; paste the one-time code shown here into it.",
+        "customIntro": "Your mail provider supplies these settings. The connection is tested automatically once they are filled in.",
+        "presetIntro": "Finish the steps below in your browser, then come back and paste.",
+        "oauthStep1": "Click “Sign in with Microsoft” at the bottom right",
+        "oauthStep2": "Paste the one-time code shown here into the browser page",
+        "oauthStep3": "Sign in and click “Allow access”",
+        "imapTip": "<strong>IMAP</strong> 993 (TLS) or 143 (STARTTLS)",
+        "smtpTip": "<strong>SMTP</strong> 465 (TLS) or 587 (STARTTLS)",
+        "usernameTip": "The username is usually your full email address"
+      },
+      "tip": {
+        "title": "You can revoke it any time",
+        "oauth": "The sign-in token can be removed on its own under “Apps and websites” in your Microsoft account.",
+        "custom": "The password or authorization code is only used to connect to this server and can be changed at your provider any time.",
+        "icloud": "An app-specific password can be revoked on its own from your Apple account page, without affecting your Apple account password.",
+        "code": "The authorization code is not your login password. It can be disabled on its own in the mail web interface, which limits the risk if it leaks."
+      },
+      "tokenKeychain": "The sign-in token is kept only in the macOS Keychain",
+      "credentialsKeychain": "Credentials are kept only in the macOS Keychain"
+    },
+    "password": {
+      "hide": "Hide the password",
+      "show": "Show the password"
+    },
+    "reauth": {
+      "oauthTitle": "Sign in to Microsoft again",
+      "passwordTitle": "Update authorization code",
+      "missingSecret": "Enter the new authorization code or app password",
+      "newCode": "New mail authorization code",
+      "signIn": "Sign in to Microsoft again",
+      "verifying": "Verifying…",
+      "saveAndReconnect": "Save and reconnect",
+      "reconnectNote": "It reconnects automatically after the update; locally cached mail is not deleted.",
+      "tokenNote": "The sign-in token is kept in the macOS Keychain.",
+      "credentialsNote": "Credentials are kept in the macOS Keychain.",
+      "oauth": {
+        "instructions": "Open the <link>Microsoft sign-in page<icon /></link> in your browser and enter the one-time code below:",
+        "autoContinue": "It reconnects automatically once you authorize.",
+        "expiredTitle": "Authorization needed again",
+        "expiredDesc": "The Microsoft sign-in has expired or was revoked. Signing in again does not delete locally cached mail."
+      }
+    },
+    "import": {
+      "title": "Import accounts",
+      "submit": "Import accounts",
+      "passwordRequired": "Enter the backup password",
+      "password": "Backup password",
+      "passwordPlaceholder": "The password set when exporting",
+      "fileKind": "encrypted .bmail backup",
+      "lede": "Bun Mail verifies each account's connection and adds it directly. Mailboxes that already exist are skipped; wrong passwords, expired authorization and network problems are listed in the import result.",
+      "privacy": "The password is only used to decrypt the backup and is never stored.",
+      "importing": "Verifying and importing accounts",
+      "importingHint": "Each account's IMAP connection is tested first, which can take a moment. Keep this window open.",
+      "result": "Import result",
+      "countAdded": "Added {{count}}",
+      "countSkipped": "Skipped {{count}}",
+      "countFailed": "Failed {{count}}",
+      "createdAt": "Backup created on {{date}}",
+      "empty": "The backup holds no accounts",
+      "emptyHint": "This .bmail file does not contain any accounts to import.",
+      "failedNote": "Failed accounts were not written and existing accounts are untouched. Fix the password or network problem and import the same backup again.",
+      "summary": "Added {{added}} accounts, skipped {{skipped}}.",
+      "accountN": "Account {{index}}",
+      "status": {
+        "added": "Added",
+        "skipped": "Skipped",
+        "failed": "Failed"
+      }
+    },
+    "export": {
+      "title": "Export accounts (encrypted)",
+      "lede": "Packs the {{count}} accounts into Bun Mail's own <strong>.bmail</strong> backup file, with the sign-in credentials, display names, avatars and custom server settings.",
+      "password": "Encryption password",
+      "passwordPlaceholder": "At least {{count}} characters",
+      "passwordTooShort": "The encryption password needs at least {{count}} characters",
+      "confirmPassword": "Confirm password",
+      "confirmPlaceholder": "Enter it again",
+      "mismatch": "The two passwords do not match",
+      "hint": "The password cannot be recovered. Keep it somewhere safe; you need it to import the backup.",
+      "submit": "Export and choose a location",
+      "encrypting": "Encrypting the account backup",
+      "encryptingHint": "The system save panel opens once the encryption is done.",
+      "saveFailed": "Could not save",
+      "saveCancelled": "Save cancelled",
+      "notWritten": "The account backup was generated but not written to a file. Choose a location again, or close and retry.",
+      "saveAgain": "Save again",
+      "done": "Exported {{count}} accounts",
+      "doneHint": "The account backup file was saved.",
+      "keepSafe": "Keep the file somewhere safe."
+    },
+    "rename": {
+      "title": "Rename",
+      "nameRequired": "The display name cannot be empty",
+      "senderPlaceholder": "Defaults to the display name",
+      "hint": "The display name is used in the account list and the composer; the sender name is what recipients see as the sender.",
+      "followHint": "Leave it empty to follow the display name.",
+      "usesHint": "When empty, the display name “{{name}}” is used."
+    }
+  }
+}

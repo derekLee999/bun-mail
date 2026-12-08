@@ -1,0 +1,53 @@
+{
+  "sidebar": {
+    "status": {
+      "idle": "已同步",
+      "syncing": "同步中",
+      "connecting": "连接中",
+      "error": "连接失败",
+      "auth": "需要重新认证",
+      "offline": "离线"
+    },
+    "mode": {
+      "idle": "IMAP IDLE 实时",
+      "polling": "轮询"
+    },
+    "brand": {
+      "tagline": "本地优先 · 多账号"
+    },
+    "compose": "写邮件 (w)",
+    "unifiedInbox": "统一收件箱",
+    "empty": "还没有账号，点下方「添加邮箱账号」开始。",
+    "account": {
+      "expandTitle": "单击选中并展开",
+      "collapseTitle": "单击选中并展开，双击折叠",
+      "refresh": "刷新这个账号",
+      "connectFailed": "连接失败",
+      "reauth": "重新登录",
+      "updateCode": "更新授权码",
+      "unread_other": "{{count}} 封未读"
+    },
+    "folders": {
+      "expand": "展开文件夹",
+      "collapse": "折叠文件夹",
+      "syncing": "正在同步文件夹…",
+      "none": "暂无文件夹",
+      "more_other": "还有 {{count}} 个文件夹"
+    },
+    "flagged": {
+      "title": "红旗邮件（FLAGGED）",
+      "name": "红旗邮件"
+    },
+    "addAccount": "添加邮箱账号",
+    "settings": "设置",
+    "menu": {
+      "expand": "展开",
+      "collapse": "折叠",
+      "refresh": "刷新",
+      "copy": "复制账号",
+      "rename": "修改名称",
+      "avatar": "修改头像",
+      "remove": "移除账号"
+    }
+  }
+}

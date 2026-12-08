@@ -3,11 +3,13 @@
 // access token (XOAUTH2); refresh tokens stay in the macOS Keychain.
 //
 // A public client id is required. It is read from BUN_MAIL_MS_CLIENT_ID when
-// set, otherwise from the app's kv store (editable under Settings → 账户登录).
-// The repo intentionally ships no client id: the app registration belongs to
-// whoever distributes the build.
+// set, otherwise from the app's kv store (editable under Settings → Account
+// sign-in). The repo intentionally ships no client id: the app registration
+// belongs to whoever distributes the build.
 
+import type { ErrorParams } from "../../shared/errors.ts";
 import { kvGet, kvSet } from "../db/repo.ts";
+import { AppError } from "../errors.ts";
 import {
   deleteOAuthTokens,
   getOAuthTokens,
@@ -28,19 +30,16 @@ const REFRESH_MARGIN_MS = 2 * 60_000;
 // A few Entra codes are common enough that showing the raw AADSTS text would
 // hide the actual fix (wrong client id, missing public-client flow, admin
 // consent). Everything else keeps Microsoft's own detail.
-const AADSTS_HINTS: Record<string, string> = {
-  AADSTS50059: "Microsoft 无法识别这个应用，请检查 设置 → 账户登录 中的 client ID",
-  AADSTS700016: "找不到对应的 Microsoft 应用，请检查 client ID 是否填写正确",
-  AADSTS65001: "授权没有完成，请重新登录并在 Microsoft 页面同意权限",
-  AADSTS90094: "这个组织需要管理员同意才能授权邮件权限",
-  AADSTS50020: "这个 Microsoft 账号不属于当前应用，请换一个账号登录",
-  AADSTS50194:
-    "这个 Azure 应用是单租户，无法用 common 端点登录；请把账户类型改为支持个人账号或多租户",
-  AADSTS70002:
-    "这个 Azure 应用还不是公共客户端：请在应用注册的「身份验证」中打开「允许公共客户端流」，平台选「移动和桌面应用程序」",
-  AADSTS7000218:
-    "这个 Azure 应用被当作机密客户端：请打开「允许公共客户端流」，不要为 Bun Mail 配置 client secret",
-  AADSTS70011: "应用权限范围无效，请确认已添加 IMAP.AccessAsUser.All 与 SMTP.Send",
+const AADSTS_CODES: Record<string, string> = {
+  AADSTS50059: "microsoft.aadsts50059",
+  AADSTS700016: "microsoft.aadsts700016",
+  AADSTS65001: "microsoft.aadsts65001",
+  AADSTS90094: "microsoft.aadsts90094",
+  AADSTS50020: "microsoft.aadsts50020",
+  AADSTS50194: "microsoft.aadsts50194",
+  AADSTS70002: "microsoft.aadsts70002",
+  AADSTS7000218: "microsoft.aadsts7000218",
+  AADSTS70011: "microsoft.aadsts70011",
 };
 
 // IMAP.AccessAsUser.All lets the app read mail; SMTP.Send lets it send.
@@ -54,19 +53,26 @@ export const MICROSOFT_SCOPES = [
   "https://outlook.office.com/SMTP.Send",
 ].join(" ");
 
-export class MicrosoftOAuthError extends Error {
-  readonly code?: string;
-  constructor(message: string, code?: string) {
-    super(message);
+/**
+ * `code` is the key the UI phrases; `kind` is the OAuth protocol error
+ * (`authorization_pending`, `invalid_grant`, `network`, …) the flow logic
+ * branches on, so it is never shown to the user.
+ */
+export class MicrosoftOAuthError extends AppError {
+  constructor(
+    code: string,
+    params?: ErrorParams,
+    readonly kind?: string,
+  ) {
+    super(code, params, 400);
     this.name = "MicrosoftOAuthError";
-    this.code = code;
   }
 }
 
 /** The stored grant is no longer usable; the account must sign in again. */
 export class MicrosoftReauthRequiredError extends MicrosoftOAuthError {
-  constructor(message = "Microsoft 登录已过期，请重新登录") {
-    super(message, "reauth_required");
+  constructor(code = "microsoft.login_expired") {
+    super(code, undefined, "reauth_required");
     this.name = "MicrosoftReauthRequiredError";
   }
 }
@@ -119,9 +125,7 @@ export function setMicrosoftClientId(value: string): { configured: boolean; clie
     return getMicrosoftOAuthConfig();
   }
   if (!isValidClientId(clientId)) {
-    throw new MicrosoftOAuthError(
-      "client ID 应为 Azure 应用的「应用程序(客户端) ID」，形如 00000000-0000-0000-0000-000000000000",
-    );
+    throw new MicrosoftOAuthError("microsoft.client_id_invalid");
   }
   kvSet(CLIENT_ID_KEY, clientId);
   return getMicrosoftOAuthConfig();
@@ -130,10 +134,7 @@ export function setMicrosoftClientId(value: string): { configured: boolean; clie
 function requireClientId(): string {
   const clientId = getMicrosoftClientId();
   if (!clientId) {
-    throw new MicrosoftOAuthError(
-      "尚未配置 Microsoft 登录的 client ID，请先在 设置 → 账户登录 中填写",
-      "not_configured",
-    );
+    throw new MicrosoftOAuthError("microsoft.client_id_missing", undefined, "not_configured");
   }
   return clientId;
 }
@@ -149,7 +150,7 @@ async function postForm(url: string, body: URLSearchParams): Promise<TokenEndpoi
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new MicrosoftOAuthError(`无法连接 Microsoft 登录服务：${message}`, "network");
+    throw new MicrosoftOAuthError("microsoft.network_error", { detail: message }, "network");
   }
   let payload: TokenEndpointResponse = {};
   try {
@@ -160,18 +161,18 @@ async function postForm(url: string, body: URLSearchParams): Promise<TokenEndpoi
   if (!response.ok) {
     const detail = payload.error_description || payload.error || `HTTP ${response.status}`;
     const traceCode = detail.match(/AADSTS\d+/)?.[0];
-    const hint = traceCode ? AADSTS_HINTS[traceCode] : undefined;
-    throw new MicrosoftOAuthError(
-      hint ? `${hint}（${traceCode}）` : `Microsoft 登录失败：${detail}`,
-      payload.error,
-    );
+    const known = traceCode ? AADSTS_CODES[traceCode] : undefined;
+    if (known && traceCode) {
+      throw new MicrosoftOAuthError(known, { trace: traceCode }, payload.error);
+    }
+    throw new MicrosoftOAuthError("microsoft.login_failed", { detail }, payload.error);
   }
   return payload;
 }
 
 function tokenRecord(payload: TokenEndpointResponse, previous?: OAuthTokenRecord): OAuthTokenRecord {
   if (!payload.access_token) {
-    throw new MicrosoftOAuthError("Microsoft 登录响应缺少 access token");
+    throw new MicrosoftOAuthError("microsoft.access_token_missing");
   }
   const expiresIn =
     typeof payload.expires_in === "number" && payload.expires_in > 0
@@ -179,7 +180,7 @@ function tokenRecord(payload: TokenEndpointResponse, previous?: OAuthTokenRecord
       : 3_600;
   const refreshToken = payload.refresh_token || previous?.refreshToken;
   if (!refreshToken) {
-    throw new MicrosoftOAuthError("Microsoft 登录响应缺少 refresh token");
+    throw new MicrosoftOAuthError("microsoft.refresh_token_missing");
   }
   return {
     accessToken: payload.access_token,
@@ -205,7 +206,7 @@ export async function startDeviceFlow(): Promise<MicrosoftDeviceCode> {
     message?: string;
   };
   if (!deviceCode.device_code || !deviceCode.user_code || !deviceCode.verification_uri) {
-    throw new MicrosoftOAuthError("Microsoft 没有返回设备登录码");
+    throw new MicrosoftOAuthError("microsoft.device_code_missing");
   }
   return {
     deviceCode: deviceCode.device_code,
@@ -236,13 +237,13 @@ export async function pollDeviceFlow(deviceCode: string): Promise<DeviceFlowPoll
     );
   } catch (error) {
     if (error instanceof MicrosoftOAuthError) {
-      if (error.code === "authorization_pending") return { status: "pending" };
-      if (error.code === "slow_down") return { status: "slow_down", retryAfter: 8 };
-      if (error.code === "expired_token") {
-        throw new MicrosoftOAuthError("登录码已过期，请重新开始", "expired_token");
+      if (error.kind === "authorization_pending") return { status: "pending" };
+      if (error.kind === "slow_down") return { status: "slow_down", retryAfter: 8 };
+      if (error.kind === "expired_token") {
+        throw new MicrosoftOAuthError("microsoft.device_code_expired", undefined, "expired_token");
       }
-      if (error.code === "authorization_declined" || error.code === "access_denied") {
-        throw new MicrosoftOAuthError("你取消了 Microsoft 登录授权", "access_denied");
+      if (error.kind === "authorization_declined" || error.kind === "access_denied") {
+        throw new MicrosoftOAuthError("microsoft.access_denied", undefined, "access_denied");
       }
     }
     throw error;
@@ -250,9 +251,7 @@ export async function pollDeviceFlow(deviceCode: string): Promise<DeviceFlowPoll
   const tokens = tokenRecord(payload);
   const identity = decodeMicrosoftIdentity(payload.id_token);
   if (!identity) {
-    throw new MicrosoftOAuthError(
-      "无法从 Microsoft 登录结果中读取邮箱地址，请确认授权时选择了邮箱账号",
-    );
+    throw new MicrosoftOAuthError("microsoft.identity_missing");
   }
   return { status: "connected", tokens, identity };
 }
@@ -314,9 +313,9 @@ async function refreshTokens(
   } catch (error) {
     if (error instanceof MicrosoftOAuthError) {
       if (
-        error.code === "invalid_grant" ||
-        error.code === "interaction_required" ||
-        error.code === "consent_required"
+        error.kind === "invalid_grant" ||
+        error.kind === "interaction_required" ||
+        error.kind === "consent_required"
       ) {
         throw new MicrosoftReauthRequiredError();
       }
@@ -332,7 +331,7 @@ async function refreshTokens(
  */
 export async function getMicrosoftAccessToken(email: string): Promise<string> {
   const stored = await getOAuthTokens(email);
-  if (!stored) throw new MicrosoftReauthRequiredError("这个账号还没有完成 Microsoft 登录");
+  if (!stored) throw new MicrosoftReauthRequiredError("microsoft.login_missing");
   if (stored.expiresAt - Date.now() > REFRESH_MARGIN_MS) return stored.accessToken;
   const clientId = requireClientId();
   const refreshed = await refreshTokens(clientId, stored);

@@ -6,6 +6,7 @@
 // encrypted payload, so the envelope itself must never carry readable
 // account data.
 
+import type { Notice } from "./errors.ts";
 import type { ProviderId, ServerSettings } from "./types.ts";
 
 export const BMAIL_FORMAT = "bmail";
@@ -63,7 +64,7 @@ export interface AccountExportResult {
    * Non-fatal gaps, e.g. a keychain entry that was missing at export time.
    * Imported accounts without credentials will need to be signed in again.
    */
-  warnings: string[];
+  warnings: Notice[];
 }
 
 export type AccountImportStatus = "added" | "skipped" | "failed";
@@ -73,9 +74,9 @@ export interface AccountImportItem {
   displayName?: string;
   status: AccountImportStatus;
   /** Why the account was skipped or failed. */
-  reason?: string;
+  reason?: Notice;
   /** The account was added but still needs attention, e.g. a new sign-in. */
-  warning?: string;
+  warning?: Notice;
 }
 
 /** API response for POST /api/accounts/import. */

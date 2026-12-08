@@ -1,0 +1,35 @@
+{
+  "common": {
+    "mailbox": {
+      "role": {
+        "inbox": "Inbox",
+        "sent": "Sent",
+        "drafts": "Drafts",
+        "spam": "Junk",
+        "trash": "Trash",
+        "archive": "Archive",
+        "all": "All Mail",
+        "starred": "Starred"
+      }
+    },
+    "noSubject": "(no subject)",
+    "participants": {
+      "unknown": "(unknown sender)",
+      "more_one": "and {{count}} other",
+      "more_other": "and {{count}} others"
+    },
+    "cancel": "Cancel",
+    "listSeparator": ", ",
+    "close": "Close",
+    "delete": "Delete",
+    "save": "Save",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "none": "None",
+    "copy": "Copy",
+    "copied": "Copied",
+    "remove": "Remove",
+    "connecting": "Connecting…",
+    "done": "Done"
+  }
+}

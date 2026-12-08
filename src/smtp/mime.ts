@@ -6,6 +6,8 @@
 
 import { APP_VERSION } from "../config.ts";
 import type { OutgoingAttachment } from "../../shared/types.ts";
+import { AppError } from "../errors.ts";
+import { t } from "../i18n.ts";
 import { safeFilename } from "../util.ts";
 
 export interface MailboxAddress {
@@ -52,6 +54,9 @@ const MAX_HEADER_LINE = 78;
 const MAX_SUBJECT_BYTES = 48 * 1024;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** The same caps in MB, as the messages state them. */
+const MAX_ATTACHMENT_MB = MAX_ATTACHMENT_BYTES / 1024 / 1024;
+const MAX_TOTAL_ATTACHMENT_MB = MAX_TOTAL_ATTACHMENT_BYTES / 1024 / 1024;
 
 // A deliberately conservative ASCII mailbox check. The supported providers
 // all use ASCII addresses; rejecting exotic forms here keeps SMTPUTF8 and
@@ -217,14 +222,15 @@ function guardAttachment(attachment: OutgoingAttachment): {
   filename: string;
   mimeType: string;
 } {
+  const name = attachment.filename || "";
   const base64 = attachment.dataBase64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
-    throw new Error(`附件 ${attachment.filename || ""} 的数据格式无效`);
+    throw new AppError("attachment.data_invalid", { name });
   }
   const data = Buffer.from(base64, "base64");
-  if (!data.byteLength) throw new Error(`附件 ${attachment.filename || ""} 是空文件`);
+  if (!data.byteLength) throw new AppError("attachment.file_empty", { name });
   if (data.byteLength > MAX_ATTACHMENT_BYTES) {
-    throw new Error(`附件 ${attachment.filename || ""} 超过 20 MB`);
+    throw new AppError("attachment.too_large", { name, max: MAX_ATTACHMENT_MB });
   }
   const mimeType = (attachment.mimeType || "application/octet-stream")
     .split(";")[0]
@@ -232,7 +238,7 @@ function guardAttachment(attachment: OutgoingAttachment): {
     .trim()
     .toLowerCase();
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(mimeType)) {
-    throw new Error(`附件 ${attachment.filename || ""} 的类型无效`);
+    throw new AppError("attachment.type_invalid", { name });
   }
   return {
     data,
@@ -285,7 +291,7 @@ export function htmlToText(html: string): string {
     .replace(/<li[^>]*>/gi, "\n• ")
     .replace(/<\/li>/gi, "")
     .replace(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi, (_, src: string) =>
-      /^cid:/i.test(src) ? "[图片]" : "",
+      /^cid:/i.test(src) ? t("server.mail.inlineImage") : "",
     )
     .replace(/<[^>]+>/g, "");
   return decodeEntities(withBreaks)
@@ -302,7 +308,7 @@ interface ExtractedHtml {
 
 /**
  * Pull data-URL images out of the composed HTML and replace them with CID
- * references. This is what makes pasted screenshots and the "插入图片"
+ * references. This is what makes pasted screenshots and the "insert image"
  * button work in real mail clients without hosting the images anywhere.
  */
 export function extractInlineImages(html: string): ExtractedHtml {
@@ -317,7 +323,9 @@ export function extractInlineImages(html: string): ExtractedHtml {
       if (!bytes.byteLength) return match;
       total += bytes.byteLength;
       if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-        throw new Error("正文中的图片总大小超过 25 MB");
+        throw new AppError("attachment.inline_images_too_large", {
+          max: MAX_TOTAL_ATTACHMENT_MB,
+        });
       }
       const cid = `${crypto.randomUUID()}@bunmail`;
       const extension = mimeType.split("/")[1]?.replace(/[^a-z0-9]/g, "") || "png";
@@ -401,7 +409,7 @@ function makeMessageId(from: string): string {
 
 export function buildMessage(input: BuildMessageInput): BuiltMessage {
   const from = { ...input.from, address: input.from.address.toLowerCase() };
-  if (!isValidAddress(from.address)) throw new Error("发件地址无效");
+  if (!isValidAddress(from.address)) throw new AppError("send.from_invalid");
 
   const to = [...new Set(input.to.map((item) => item.trim().toLowerCase()).filter(Boolean))];
   const cc = [
@@ -411,26 +419,30 @@ export function buildMessage(input: BuildMessageInput): BuiltMessage {
     ...new Set((input.bcc ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean)),
   ].filter((address) => !to.includes(address) && !cc.includes(address));
   for (const address of [...to, ...cc, ...bcc]) {
-    if (!isValidAddress(address)) throw new Error(`收件地址无效：${address}`);
+    if (!isValidAddress(address)) {
+      throw new AppError("send.recipient_invalid", { addresses: address });
+    }
   }
   const envelope = [...new Set([...to, ...cc, ...bcc])];
-  if (!envelope.length && !input.draft) throw new Error("请至少填写一个收件人");
+  if (!envelope.length && !input.draft) throw new AppError("send.recipient_required");
 
   const subject = input.subject?.trim() ?? "";
   if (Buffer.byteLength(subject, "utf8") > MAX_SUBJECT_BYTES) {
-    throw new Error("主题过长");
+    throw new AppError("send.subject_too_long");
   }
 
   const attachments = (input.attachments ?? []).map(guardAttachment);
   const totalAttachmentBytes = attachments.reduce((sum, item) => sum + item.data.byteLength, 0);
   if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-    throw new Error("附件总大小超过 25 MB");
+    throw new AppError("attachment.total_too_large", { max: MAX_TOTAL_ATTACHMENT_MB });
   }
 
   const extracted = input.html ? extractInlineImages(input.html) : { html: "", inline: [] };
   const inlineBytes = extracted.inline.reduce((sum, item) => sum + item.data.byteLength, 0);
   if (totalAttachmentBytes + inlineBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-    throw new Error("正文图片与附件总大小超过 25 MB");
+    throw new AppError("attachment.total_with_images_too_large", {
+      max: MAX_TOTAL_ATTACHMENT_MB,
+    });
   }
   const text = (
     input.text?.trim() ? input.text : htmlToText(extracted.html || input.html || "")

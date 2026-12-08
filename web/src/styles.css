@@ -5726,6 +5726,18 @@ html[data-theme="dark"] .settings-switch-thumb {
     0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
+/* A phrase that must not be split across lines, such as a time range. */
+.text-nowrap {
+  white-space: nowrap;
+}
+
+/* The language row carries a hint beside its label, so its three-way control
+   is a little narrower than the appearance one. */
+.theme-slider.language-slider {
+  flex-basis: 280px;
+  min-width: 240px;
+}
+
 .theme-slider-thumb {
   position: absolute;
   top: 3px;

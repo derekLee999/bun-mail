@@ -7,9 +7,11 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import type { ThreadSummary } from "@shared/types";
-import { listDate, participantsLabel } from "../lib/format.ts";
+import { listDate, participantsLabel, subjectWithPrefix } from "../lib/format.ts";
 import { groupThreadsByDate } from "../lib/thread-groups.ts";
+import { useCurrentLocale } from "../lib/useLocale.ts";
 import type { ListAction } from "../lib/thread-actions.ts";
 import {
   ArchiveIcon,
@@ -36,7 +38,7 @@ interface ThreadListProps {
   onLoadMore: () => void;
   onSetUnread: (thread: ThreadSummary, unread: boolean) => void;
   onDelete: (thread: ThreadSummary) => void;
-  /** The current folder is Drafts: offer "写邮件" as the first action. */
+  /** The current folder is Drafts: offer "Compose" as the first action. */
   draftMode: boolean;
   /** The current folder is Trash: delete is permanent. */
   trashMode: boolean;
@@ -50,9 +52,9 @@ interface ThreadListProps {
   onToggleSelect: (id: number) => void;
   /** Shift+click: the range from the anchor row to this one. */
   onRangeSelect: (id: number) => void;
-  /** The current folder is Spam: offer "这不是垃圾" instead. */
+  /** The current folder is Spam: offer "Not junk" instead. */
   spamMode: boolean;
-  /** The current folder is Trash: offer "恢复到收件箱". */
+  /** The current folder is Trash: offer "Move to Inbox". */
   showRestore: boolean;
   /** One batch action on the rows the context menu stands for. */
   onListAction: (action: ListAction, threadIds: number[]) => void;
@@ -100,8 +102,11 @@ export default function ThreadList({
   onListAction,
   onOpenMoveMenu,
 }: ThreadListProps) {
-  // 今天 / 昨天 / 本周 / 月份分组；列表本身按时间倒序，分组顺序自然成立。
-  const groups = useMemo(() => groupThreadsByDate(threads), [threads]);
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
+  // Today / yesterday / this week / month groups; the list is sorted newest
+  // first, so the groups come out in reading order.
+  const groups = useMemo(() => groupThreadsByDate(threads, new Date(), locale), [threads, locale]);
   const [menu, setMenu] = useState<ThreadMenu | null>(null);
   /** Shift held on the last checkbox click; read by the change handler. */
   const shiftClickRef = useRef(false);
@@ -183,8 +188,8 @@ export default function ThreadList({
     setMenu(null);
     onListAction(action, menuIds);
   };
-  const spamLabel = spamMode ? "这不是垃圾" : "标记为垃圾";
-  const deleteLabel = trashMode ? "彻底删除" : "删除";
+  const spamLabel = t(spamMode ? "app.batch.notSpam" : "app.batch.spam");
+  const deleteLabel = t(trashMode ? "app.batch.deletePermanent" : "app.batch.delete");
   const menuItems = draftMode ? 3 : 7 + (showRestore ? 1 : 0);
   const menuHeight =
     menuItems * MENU_ITEM_HEIGHT +
@@ -223,7 +228,9 @@ export default function ThreadList({
                   type="checkbox"
                   className="thread-check"
                   checked={checked}
-                  aria-label={`选择「${thread.subject || "（无主题）"}」`}
+                  aria-label={t("list.row.selectAria", {
+                    subject: subjectWithPrefix(thread.subject, locale),
+                  })}
                   onClick={(event) => {
                     shiftClickRef.current = event.shiftKey;
                   }}
@@ -249,7 +256,7 @@ export default function ThreadList({
                   <div className="thread-body">
                     <div className="thread-top">
                       <span className="thread-people">
-                        {participantsLabel(thread.participants, 3)}
+                        {participantsLabel(thread.participants, 3, locale)}
                       </span>
                       <span className="thread-flags">
                         {thread.hasStarred &&
@@ -259,7 +266,7 @@ export default function ThreadList({
                               src={redFlag}
                               width={12}
                               height={13}
-                              alt="红旗"
+                              alt={t("list.row.flagAlt")}
                               draggable={false}
                             />
                           ) : (
@@ -267,10 +274,12 @@ export default function ThreadList({
                           ))}
                         {thread.hasAttachment && <PaperclipIcon size={13} />}
                       </span>
-                      <span className="thread-date">{listDate(thread.lastDate)}</span>
+                      <span className="thread-date">{listDate(thread.lastDate, locale)}</span>
                     </div>
                     <div className="thread-line">
-                      <span className="thread-subject">{thread.subject}</span>
+                      <span className="thread-subject">
+                        {subjectWithPrefix(thread.subject, locale)}
+                      </span>
                       {thread.messageCount > 1 && (
                         <span className="thread-count">{thread.messageCount}</span>
                       )}
@@ -302,7 +311,7 @@ export default function ThreadList({
 
       {!loading && threads.length < total && (
         <button className="load-more" onClick={onLoadMore}>
-          加载更多（{threads.length}/{total}）
+          {t("list.loadMore", { loaded: threads.length, total })}
         </button>
       )}
 
@@ -312,7 +321,7 @@ export default function ThreadList({
             className="account-context-menu thread-context-menu"
             style={{ left: menuLeft, top: menuTop }}
             role="menu"
-            aria-label="邮件操作"
+            aria-label={t("list.menu.label")}
             onMouseDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
           >
@@ -330,7 +339,7 @@ export default function ThreadList({
                   }}
                 >
                   <EditIcon size={15} />
-                  {writingDraft ? "正在打开…" : "写邮件"}
+                  {t(writingDraft ? "list.menu.opening" : "list.menu.compose")}
                 </button>
                 <div className="context-menu-separator" />
                 <button
@@ -348,7 +357,7 @@ export default function ThreadList({
                   ) : (
                     <MailIcon size={15} />
                   )}
-                  {menu.thread.hasUnread ? "设为已读" : "标记为未读"}
+                  {t(menu.thread.hasUnread ? "list.menu.markRead" : "list.menu.markUnread")}
                 </button>
                 <div className="context-menu-separator" />
                 <button
@@ -362,13 +371,15 @@ export default function ThreadList({
                   }}
                 >
                   <TrashIcon size={15} />
-                  删除
+                  {t("app.batch.delete")}
                 </button>
               </>
             ) : (
               <>
                 {menuActsOnSelection && (
-                  <div className="move-menu-label">已选 {menuIds.length} 项</div>
+                  <div className="move-menu-label">
+                    {t("app.batch.selected", { count: menuIds.length })}
+                  </div>
                 )}
                 <button
                   type="button"
@@ -377,7 +388,7 @@ export default function ThreadList({
                   onClick={() => runAction("archive")}
                 >
                   <ArchiveIcon size={15} />
-                  归档
+                  {t("app.batch.archive")}
                 </button>
                 <button
                   type="button"
@@ -390,7 +401,7 @@ export default function ThreadList({
                   }}
                 >
                   <FolderIcon size={15} />
-                  移动到…
+                  {t("app.batch.moveTo")}
                 </button>
                 <button
                   type="button"
@@ -409,7 +420,7 @@ export default function ThreadList({
                     onClick={() => runAction("restore")}
                   >
                     <InboxIcon size={15} />
-                    恢复到收件箱
+                    {t("app.batch.restore")}
                   </button>
                 )}
                 <div className="context-menu-separator" />
@@ -420,7 +431,7 @@ export default function ThreadList({
                   onClick={() => runAction("read")}
                 >
                   <MailOpenIcon size={15} />
-                  标为已读
+                  {t("app.batch.markRead")}
                 </button>
                 <button
                   type="button"
@@ -429,7 +440,7 @@ export default function ThreadList({
                   onClick={() => runAction("unread")}
                 >
                   <MailIcon size={15} />
-                  标为未读
+                  {t("app.batch.markUnread")}
                 </button>
                 <button
                   type="button"
@@ -438,7 +449,7 @@ export default function ThreadList({
                   onClick={() => runAction("star")}
                 >
                   <StarIcon size={15} />
-                  星标
+                  {t("app.batch.star")}
                 </button>
                 <div className="context-menu-separator" />
                 <button

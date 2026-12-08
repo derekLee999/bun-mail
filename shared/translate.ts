@@ -19,21 +19,21 @@ export type TranslateFormat = "html" | "text";
 
 export interface TranslateTargetOption {
   code: TranslateTarget;
-  /** Short name shown in the reader tooltip and the settings window. */
+  /** i18n key of the short name shown in the reader tooltip and settings. */
   label: string;
   /** Name used by Google's web endpoint. */
   google: string;
 }
 
 export const TRANSLATE_TARGETS: readonly TranslateTargetOption[] = [
-  { code: "zh-Hans", label: "简体中文", google: "zh-CN" },
-  { code: "zh-Hant", label: "繁體中文", google: "zh-TW" },
-  { code: "en", label: "英语", google: "en" },
-  { code: "ja", label: "日语", google: "ja" },
-  { code: "ko", label: "韩语", google: "ko" },
-  { code: "fr", label: "法语", google: "fr" },
-  { code: "de", label: "德语", google: "de" },
-  { code: "es", label: "西班牙语", google: "es" },
+  { code: "zh-Hans", label: "translate.targets.zh-Hans", google: "zh-CN" },
+  { code: "zh-Hant", label: "translate.targets.zh-Hant", google: "zh-TW" },
+  { code: "en", label: "translate.targets.en", google: "en" },
+  { code: "ja", label: "translate.targets.ja", google: "ja" },
+  { code: "ko", label: "translate.targets.ko", google: "ko" },
+  { code: "fr", label: "translate.targets.fr", google: "fr" },
+  { code: "de", label: "translate.targets.de", google: "de" },
+  { code: "es", label: "translate.targets.es", google: "es" },
 ] as const;
 
 export function isTranslateTarget(value: unknown): value is TranslateTarget {
@@ -44,7 +44,8 @@ export function googleCode(target: TranslateTarget): string {
   return TRANSLATE_TARGETS.find((item) => item.code === target)?.google ?? target;
 }
 
-export function targetLabel(target: TranslateTarget): string {
+/** i18n key of the target's name; `t()` it in the UI. */
+export function targetLabelKey(target: TranslateTarget): string {
   return TRANSLATE_TARGETS.find((item) => item.code === target)?.label ?? target;
 }
 
@@ -88,20 +89,22 @@ export type AiProtocol = "openai-chat" | "openai-responses" | "anthropic";
 
 export interface AiProtocolOption {
   id: AiProtocol;
+  /** i18n key, e.g. `translate.protocols.openai-chat`. */
   label: string;
 }
 
 export const AI_PROTOCOLS: readonly AiProtocolOption[] = [
-  { id: "openai-chat", label: "OpenAI 兼容 (/v1/chat/completions)" },
-  { id: "openai-responses", label: "OpenAI Responses (/v1/responses)" },
-  { id: "anthropic", label: "Anthropic Messages (/v1/messages)" },
+  { id: "openai-chat", label: "translate.protocols.openai-chat" },
+  { id: "openai-responses", label: "translate.protocols.openai-responses" },
+  { id: "anthropic", label: "translate.protocols.anthropic" },
 ] as const;
 
 export function isAiProtocol(value: unknown): value is AiProtocol {
   return AI_PROTOCOLS.some((item) => item.id === value);
 }
 
-export function aiProtocolLabel(protocol: AiProtocol): string {
+/** i18n key of the protocol's name; `t()` it in the UI. */
+export function aiProtocolLabelKey(protocol: AiProtocol): string {
   return AI_PROTOCOLS.find((item) => item.id === protocol)?.label ?? protocol;
 }
 

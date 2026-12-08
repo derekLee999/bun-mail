@@ -32,6 +32,7 @@ describe("thread list date groups", () => {
         at(2026, 10, 15, 10),
       ),
       now,
+      "zh-CN",
     );
 
     expect(labels(grouped)).toEqual(["今天", "昨天", "本周", "十一月", "十月"]);
@@ -43,6 +44,7 @@ describe("thread list date groups", () => {
     const grouped = groupThreadsByDate(
       rows(at(2025, 12, 20, 10), at(2025, 11, 30, 10), at(2024, 11, 1, 10)),
       now,
+      "zh-CN",
     );
     expect(labels(grouped)).toEqual(["2025年十二月", "2025年十一月", "2024年十一月"]);
   });
@@ -52,6 +54,7 @@ describe("thread list date groups", () => {
     const grouped = groupThreadsByDate(
       rows(at(2026, 11, 30, 9), at(2026, 11, 29, 9), at(2026, 11, 28, 9)),
       monday,
+      "zh-CN",
     );
     expect(labels(grouped)).toEqual(["今天", "昨天", "十一月"]);
   });
@@ -61,17 +64,18 @@ describe("thread list date groups", () => {
     const grouped = groupThreadsByDate(
       rows(at(2026, 12, 1, 9), at(2026, 11, 30, 9), at(2026, 11, 28, 9)),
       firstOfDecember,
+      "zh-CN",
     );
     expect(labels(grouped)).toEqual(["今天", "昨天", "十一月"]);
   });
 
   test("keeps future timestamps in 今天", () => {
-    const grouped = groupThreadsByDate(rows(at(2026, 12, 4, 9)), now);
+    const grouped = groupThreadsByDate(rows(at(2026, 12, 4, 9)), now, "zh-CN");
     expect(labels(grouped)).toEqual(["今天"]);
   });
 
   test("falls back to 更早 for unparsable dates", () => {
-    const grouped = groupThreadsByDate(rows("not-a-date", at(2026, 12, 2, 9)), now);
+    const grouped = groupThreadsByDate(rows("not-a-date", at(2026, 12, 2, 9)), now, "zh-CN");
     expect(labels(grouped)).toEqual(["更早", "今天"]);
   });
 
@@ -79,17 +83,29 @@ describe("thread list date groups", () => {
     const grouped = groupThreadsByDate(
       rows(at(2026, 12, 2, 9), at(2026, 10, 1, 9), at(2026, 12, 1, 9)),
       now,
+      "zh-CN",
     );
     expect(labels(grouped)).toEqual(["今天", "十月", "昨天"]);
     expect(grouped.reduce((count, group) => count + group.threads.length, 0)).toBe(3);
   });
 
   test("returns no groups for an empty list", () => {
-    expect(groupThreadsByDate([], now)).toEqual([]);
+    expect(groupThreadsByDate([], now, "zh-CN")).toEqual([]);
   });
 
   test("defaults to the current date", () => {
-    const grouped = groupThreadsByDate(rows(new Date().toISOString()));
+    const grouped = groupThreadsByDate(rows(new Date().toISOString()), undefined, "zh-CN");
     expect(labels(grouped)).toEqual(["今天"]);
+  });
+
+  test("English starts the week on Sunday and names months in English", () => {
+    // 2026-12-02 is a Wednesday; the English week starts on Sunday 2026-11-29,
+    // so Monday 2026-11-30 still belongs to this week.
+    const grouped = groupThreadsByDate(
+      rows(at(2026, 12, 2, 9), at(2026, 12, 1, 22), at(2026, 11, 30, 10), at(2026, 11, 28, 10)),
+      now,
+      "en",
+    );
+    expect(labels(grouped)).toEqual(["Today", "Yesterday", "This week", "November"]);
   });
 });

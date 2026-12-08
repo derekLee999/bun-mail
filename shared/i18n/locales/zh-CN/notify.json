@@ -1,0 +1,9 @@
+{
+  "notify": {
+    "soundWindow": {
+      "allDay": "全天播放",
+      "sameDay": "当天 {{start}} – {{end}}",
+      "crossDay": "跨天 {{start}} – 次日 {{end}}"
+    }
+  }
+}

@@ -487,7 +487,7 @@ export function listThreadRows(query: ThreadQuery & { limit: number; offset: num
     );
     params.push(query.accountId!, query.mailboxPath!);
   } else if (query.view === "flagged") {
-    // 163 “红旗邮件”: only red-flagged messages that are still in the inbox.
+    // 163 "red flag" mail: only red-flagged messages that are still in the inbox.
     where.push(
       "t.account_id = ? AND EXISTS (SELECT 1 FROM message m WHERE m.thread_id = t.id AND m.in_inbox = 1 AND m.is_starred = 1)",
     );

@@ -7,6 +7,7 @@ import {
   encryptBmail,
   normalizeBmailAccount,
 } from "../src/accounts/bmail.ts";
+import { t } from "../src/i18n.ts";
 
 const password = "correct horse battery staple";
 
@@ -53,6 +54,17 @@ const outlook: BmailAccount = {
   },
 };
 
+/** The `BmailError` a call throws; rethrows anything else. */
+function bmailError(run: () => unknown): BmailError {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof BmailError) return error;
+    throw error;
+  }
+  throw new Error("expected a BmailError");
+}
+
 describe("bmail backup format", () => {
   test("round-trips accounts and credentials without leaking them in the envelope", () => {
     const content = encryptBmail([gmail, custom, outlook], password);
@@ -92,9 +104,7 @@ describe("bmail backup format", () => {
   test("rejects a wrong password", () => {
     const content = encryptBmail([gmail], password);
     expect(() => decryptBmail(content, "wrong password")).toThrow(BmailError);
-    expect(() => decryptBmail(content, "wrong password")).toThrow(
-      "密码错误或备份文件已损坏",
-    );
+    expect(() => decryptBmail(content, "wrong password")).toThrow("bmail.password_wrong");
   });
 
   test("rejects tampered ciphertext and tags", () => {
@@ -118,11 +128,9 @@ describe("bmail backup format", () => {
   });
 
   test("rejects files that are not bmail containers", () => {
-    expect(() => decryptBmail("{}", password)).toThrow("不是有效的 .bmail 备份文件");
-    expect(() => decryptBmail("not json", password)).toThrow(
-      "不是有效的 .bmail 备份文件",
-    );
-    expect(() => decryptBmail("", password)).toThrow("备份文件内容为空");
+    expect(() => decryptBmail("{}", password)).toThrow("bmail.file_invalid");
+    expect(() => decryptBmail("not json", password)).toThrow("bmail.file_invalid");
+    expect(() => decryptBmail("", password)).toThrow("bmail.file_empty");
     expect(() =>
       decryptBmail(
         JSON.stringify({
@@ -134,17 +142,19 @@ describe("bmail backup format", () => {
         }),
         password,
       ),
-    ).toThrow("版本不受支持");
+    ).toThrow("bmail.file_version_unsupported");
   });
 
   test("enforces the backup password policy", () => {
-    expect(() => encryptBmail([gmail], "short")).toThrow("至少需要 8 个字符");
-    expect(() => encryptBmail([], password)).toThrow("没有可导出的账号");
+    const short = bmailError(() => encryptBmail([gmail], "short"));
+    expect(short.code).toBe("bmail.password_too_short");
+    expect(short.params?.min).toBe(8);
+    expect(() => encryptBmail([], password)).toThrow("bmail.no_accounts");
   });
 
   test("builds a friendly .bmail file name", () => {
     const name = bmailFileName(new Date(2026, 11, 3, 21, 19, 0));
-    expect(name).toBe("Bun Mail 账号备份 2026-12-03 21-19.bmail");
+    expect(name).toBe(t("server.backup.fileName", { date: "2026-12-03", time: "21-19" }));
     expect(name.endsWith(".bmail")).toBe(true);
   });
 });
@@ -165,12 +175,16 @@ describe("bmail account normalization", () => {
   });
 
   test("rejects invalid addresses and providers with the account position", () => {
-    expect(() =>
+    const email = bmailError(() =>
       normalizeBmailAccount({ email: "nope", provider: "gmail" }, 2),
-    ).toThrow("第 3 个账号：邮箱地址无效");
-    expect(() =>
+    );
+    expect(email.code).toBe("bmail.account_email_invalid");
+    expect(email.params?.position).toBe(3);
+    const provider = bmailError(() =>
       normalizeBmailAccount({ email: "x@y.com", provider: "unknown" }, 0),
-    ).toThrow("第 1 个账号：不支持的邮箱服务商");
+    );
+    expect(provider.code).toBe("bmail.account_provider_unsupported");
+    expect(provider.params?.position).toBe(1);
   });
 
   test("requires complete custom server settings", () => {
@@ -180,8 +194,9 @@ describe("bmail account normalization", () => {
         provider: "imap",
         password: "secret",
       }),
-    ).toThrow("自定义邮箱缺少服务器设置");
-    expect(() =>
+    ).toThrow("bmail.account_servers_missing");
+    // The specific server problem keeps its own code and field.
+    const servers = bmailError(() =>
       normalizeBmailAccount({
         email: "bob@example.com",
         provider: "imap",
@@ -196,7 +211,9 @@ describe("bmail account normalization", () => {
           smtpStartTLS: false,
         },
       }),
-    ).toThrow("服务器设置无效");
+    );
+    expect(servers.code).toBe("server.host_missing");
+    expect(servers.params?.field).toBe("@providers.fields.imapHost");
   });
 
   test("validates Microsoft tokens", () => {
@@ -206,7 +223,7 @@ describe("bmail account normalization", () => {
         provider: "outlook",
         oauth: { accessToken: "a", refreshToken: "", expiresAt: 1 },
       }),
-    ).toThrow("Microsoft 登录信息不完整");
+    ).toThrow("bmail.account_oauth_incomplete");
   });
 
   test("drops credentials that do not belong to the provider", () => {

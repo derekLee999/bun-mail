@@ -1,5 +1,13 @@
 // Shared types used by both the Bun backend and the React UI.
 
+import type { Notice } from "./errors.ts";
+
+/**
+ * Stored in place of a subject for a message that arrived without one. It is
+ * data, not UI text: only the display layer translates it.
+ */
+export const NO_SUBJECT_SENTINEL = "(无主题)";
+
 export type ProviderId = "gmail" | "outlook" | "icloud" | "qq" | "163" | "imap";
 
 /**
@@ -60,7 +68,8 @@ export type SyncState =
 
 export interface SyncStatus {
   state: SyncState;
-  message?: string;
+  /** Why the account is in `error` / `auth`; rendered through `errors.<code>`. */
+  message?: Notice;
   lastSyncedAt?: string;
   progress?: string;
   /** How new mail is detected: IMAP IDLE or periodic polling. */
@@ -200,7 +209,7 @@ export type ThreadAction =
 export interface BatchThreadResult {
   threadId: number;
   ok: boolean;
-  error?: string;
+  error?: Notice;
 }
 
 /**
@@ -249,7 +258,7 @@ export interface SaveDraftResult {
   /** Local message row created/updated in the Drafts folder, when synced. */
   serverMessageId: number | null;
   synced: boolean;
-  warning?: string;
+  warning?: Notice;
 }
 
 /** Everything needed to reopen a server-side draft in the composer. */
@@ -291,17 +300,20 @@ export interface SendMessageResult {
   messageId: string;
   accepted: string[];
   sentMailbox: string | null;
-  warning?: string;
+  warning?: Notice;
 }
 
 export interface ProviderHelpStep {
+  /** i18n key of the instruction, e.g. `providers.gmail.steps.0.text`. */
   text: string;
+  /** i18n key of the link label, e.g. `providers.gmail.steps.0.action`. */
   action: string;
   url: string;
 }
 
 export interface ProviderPreset {
   id: ProviderId;
+  /** i18n key, e.g. `providers.gmail.name`. */
   name: string;
   host: string;
   port: number;
@@ -312,9 +324,11 @@ export interface ProviderPreset {
   /** SMTP upgrade-on-connect (587) instead of implicit TLS (465). */
   smtpStartTLS?: boolean;
   auth: ProviderAuth;
+  /** i18n key, e.g. `providers.gmail.authLabel`. */
   authLabel: string;
-  /** One-line explanation shown next to the provider name. */
+  /** i18n key of the one-line explanation next to the provider name. */
   authHint: string;
+  /** i18n key of the longer guide shown under the form. */
   help: string;
   /** Numbered instructions with a deep link to the provider's settings. */
   steps: ProviderHelpStep[];
@@ -366,7 +380,7 @@ export interface AutostartStatus {
   /** Bundle path the login item will open, null when unsupported. */
   bundlePath: string | null;
   /** Why the setting is unavailable; null when supported. */
-  reason: string | null;
+  reason: Notice | null;
 }
 
 /**
@@ -409,5 +423,5 @@ export interface ThreadQuery {
 }
 
 export interface ApiError {
-  error: string;
+  error: Notice;
 }

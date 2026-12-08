@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import {
   BMAIL_MAX_PASSWORD,
   BMAIL_MIN_PASSWORD,
   type AccountExportResult,
 } from "@shared/bmail";
+import type { Notice } from "@shared/errors.ts";
 import { api } from "../api.ts";
+import { i18n } from "../i18n.ts";
 import { saveAccountsFile, type SavedAccountsFile } from "../lib/accounts-file.ts";
+import { describeError, noticeText } from "../lib/errors.ts";
 import { useModalFocus } from "../lib/modal-focus.ts";
 import {
   AlertIcon,
@@ -36,6 +40,7 @@ export default function ExportAccountsModal({
   accountCount,
   onClose,
 }: ExportAccountsModalProps) {
+  const { t } = useTranslation();
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -90,7 +95,7 @@ export default function ExportAccountsModal({
       setSaved(file);
       setPhase("done");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
       setPhase("cancelled");
     }
   }, []);
@@ -98,11 +103,11 @@ export default function ExportAccountsModal({
   const submit = async () => {
     if (saving) return;
     if (password.length < BMAIL_MIN_PASSWORD) {
-      setError(`加密密码至少需要 ${BMAIL_MIN_PASSWORD} 个字符`);
+      setError(i18n.t("accounts.export.passwordTooShort", { count: BMAIL_MIN_PASSWORD }));
       return;
     }
     if (password !== confirmation) {
-      setError("两次输入的密码不一致");
+      setError(i18n.t("accounts.export.mismatch"));
       return;
     }
 
@@ -113,7 +118,7 @@ export default function ExportAccountsModal({
       result = await api.exportAccounts(password);
     } catch (err) {
       setPhase("form");
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
       return;
     }
 
@@ -151,13 +156,13 @@ export default function ExportAccountsModal({
             <span className="transfer-mark export">
               <LockIcon size={17} />
             </span>
-            <h2 id="export-accounts-title">加密导出账号</h2>
+            <h2 id="export-accounts-title">{t("accounts.export.title")}</h2>
           </div>
           <button
             type="button"
             className="icon-button"
             onClick={canClose}
-            title="关闭"
+            title={t("common.close")}
             disabled={saving}
           >
             <CloseIcon size={18} />
@@ -167,19 +172,24 @@ export default function ExportAccountsModal({
         {phase === "form" ? (
           <>
             <p className="transfer-lede">
-              把当前 {accountCount} 个账号打包成 Bun Mail 自己的
-              <strong>.bmail</strong> 备份文件，包含登录凭据、显示名称、头像和自定义服务器设置。
+              <Trans
+                i18nKey="accounts.export.lede"
+                count={accountCount}
+                components={{ strong: <strong /> }}
+              />
             </p>
 
             <div className="transfer-fields">
               <label className="field">
-                <span>加密密码</span>
+                <span>{t("accounts.export.password")}</span>
                 <span className="field-input">
                   <input
                     type={showPassword ? "text" : "password"}
                     autoFocus
                     maxLength={BMAIL_MAX_PASSWORD}
-                    placeholder={`至少 ${BMAIL_MIN_PASSWORD} 个字符`}
+                    placeholder={t("accounts.export.passwordPlaceholder", {
+                      count: BMAIL_MIN_PASSWORD,
+                    })}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     onKeyDown={(event) => {
@@ -192,7 +202,7 @@ export default function ExportAccountsModal({
                     type="button"
                     className="field-eye"
                     onClick={() => setShowPassword((value) => !value)}
-                    title={showPassword ? "隐藏密码" : "显示密码"}
+                    title={t(showPassword ? "accounts.password.hide" : "accounts.password.show")}
                     tabIndex={-1}
                   >
                     {showPassword ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
@@ -201,11 +211,11 @@ export default function ExportAccountsModal({
               </label>
 
               <label className="field">
-                <span>确认密码</span>
+                <span>{t("accounts.export.confirmPassword")}</span>
                 <input
                   type="password"
                   maxLength={BMAIL_MAX_PASSWORD}
-                  placeholder="再输入一次"
+                  placeholder={t("accounts.export.confirmPlaceholder")}
                   value={confirmation}
                   onChange={(event) => setConfirmation(event.target.value)}
                   onKeyDown={(event) => {
@@ -217,7 +227,7 @@ export default function ExportAccountsModal({
               </label>
             </div>
 
-            <p className="transfer-hint">密码无法找回，请保存在安全的地方，导入时需要用到。</p>
+            <p className="transfer-hint">{t("accounts.export.hint")}</p>
 
             {error && <div className="form-error">{error}</div>}
 
@@ -225,10 +235,10 @@ export default function ExportAccountsModal({
               <span className="privacy-note"></span>
               <div className="modal-buttons">
                 <button type="button" className="secondary" onClick={canClose}>
-                  取消
+                  {t("common.cancel")}
                 </button>
                 <button type="button" className="primary" onClick={() => void submit()}>
-                  导出并选择位置
+                  {t("accounts.export.submit")}
                 </button>
               </div>
             </footer>
@@ -238,8 +248,8 @@ export default function ExportAccountsModal({
         {phase === "saving" ? (
           <div className="transfer-state">
             <span className="spinner transfer-spinner" />
-            <h3>正在加密账号备份</h3>
-            <p>加密完成后会打开系统保存面板。</p>
+            <h3>{t("accounts.export.encrypting")}</h3>
+            <p>{t("accounts.export.encryptingHint")}</p>
           </div>
         ) : null}
 
@@ -249,18 +259,17 @@ export default function ExportAccountsModal({
               <span className="transfer-state-icon neutral">
                 <FileIcon size={22} />
               </span>
-              <h3>{error ? "保存失败" : "已取消保存"}</h3>
-              <p>
-                {error ??
-                  "账号备份已经生成，但还没有写入文件。你可以重新选择保存位置，或关闭后重试。"}
-              </p>
+              <h3>
+                {t(error ? "accounts.export.saveFailed" : "accounts.export.saveCancelled")}
+              </h3>
+              <p>{error ?? t("accounts.export.notWritten")}</p>
             </div>
             {warnings.length ? <TransferWarnings warnings={warnings} /> : null}
             <footer className="modal-footer">
               <span className="privacy-note" />
               <div className="modal-buttons">
                 <button type="button" className="secondary" onClick={canClose}>
-                  关闭
+                  {t("common.close")}
                 </button>
                 <button
                   type="button"
@@ -268,7 +277,7 @@ export default function ExportAccountsModal({
                   disabled={!generated}
                   onClick={() => generated && void saveGenerated(generated)}
                 >
-                  重新保存
+                  {t("accounts.export.saveAgain")}
                 </button>
               </div>
             </footer>
@@ -281,8 +290,12 @@ export default function ExportAccountsModal({
               <span className="transfer-state-icon done">
                 <CheckIcon size={22} />
               </span>
-              <h3>已导出 {generated?.accountCount ?? accountCount} 个账号</h3>
-              <p>账号备份文件已保存。</p>
+              <h3>
+                {t("accounts.export.done", {
+                  count: generated?.accountCount ?? accountCount,
+                })}
+              </h3>
+              <p>{t("accounts.export.doneHint")}</p>
             </div>
 
             <div className="transfer-file">
@@ -299,10 +312,10 @@ export default function ExportAccountsModal({
             {warnings.length ? <TransferWarnings warnings={warnings} /> : null}
 
             <footer className="modal-footer">
-              <span className="privacy-note">请把文件保存在安全的位置。</span>
+              <span className="privacy-note">{t("accounts.export.keepSafe")}</span>
               <div className="modal-buttons">
                 <button type="button" className="primary" onClick={canClose} autoFocus>
-                  完成
+                  {t("common.done")}
                 </button>
               </div>
             </footer>
@@ -313,13 +326,13 @@ export default function ExportAccountsModal({
   );
 }
 
-function TransferWarnings({ warnings }: { warnings: string[] }) {
+function TransferWarnings({ warnings }: { warnings: Notice[] }) {
   return (
     <div className="transfer-warnings">
-      {warnings.map((warning) => (
-        <div className="transfer-warning" key={warning}>
+      {warnings.map((warning, index) => (
+        <div className="transfer-warning" key={`${warning.code}-${index}`}>
           <AlertIcon size={15} />
-          <span>{warning}</span>
+          <span>{noticeText(warning)}</span>
         </div>
       ))}
     </div>

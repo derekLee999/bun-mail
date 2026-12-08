@@ -1,0 +1,35 @@
+{
+  "list": {
+    "group": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "thisWeek": "本周",
+      "earlier": "更早"
+    },
+    "batch": {
+      "failed_other": "{{count}} 项操作失败：{{error}}",
+      "done_other": "已完成 {{count}} 项操作",
+      "unknownError": "未知错误"
+    },
+    "moveMenu": {
+      "label": "移动到文件夹",
+      "empty": "没有可移动到的文件夹"
+    },
+    "resizer": {
+      "label": "调整邮件列表宽度",
+      "title": "拖动调整邮件列表宽度，双击恢复默认"
+    },
+    "row": {
+      "selectAria": "选择「{{subject}}」",
+      "flagAlt": "红旗"
+    },
+    "loadMore": "加载更多（{{loaded}}/{{total}}）",
+    "menu": {
+      "label": "邮件操作",
+      "opening": "正在打开…",
+      "compose": "写邮件",
+      "markRead": "设为已读",
+      "markUnread": "标记为未读"
+    }
+  }
+}

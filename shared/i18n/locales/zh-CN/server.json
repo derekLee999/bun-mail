@@ -1,0 +1,20 @@
+{
+  "server": {
+    "notify": {
+      "unknownSender": "未知发件人",
+      "noSubject": "(无主题)",
+      "newMailCount_other": "{{count}} 封新邮件",
+      "summaryLine": "{{sender}}：{{subject}}",
+      "test": "这是一条测试通知"
+    },
+    "mail": {
+      "inlineImage": "[图片]"
+    },
+    "backup": {
+      "fileName": "Bun Mail 账号备份 {{date}} {{time}}.bmail"
+    },
+    "mailbox": {
+      "archive": "归档"
+    }
+  }
+}

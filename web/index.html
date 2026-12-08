@@ -18,6 +18,24 @@
           var root = document.documentElement;
           root.dataset.theme = dark ? "dark" : "light";
           root.style.colorScheme = dark ? "dark" : "light";
+          // Same rule as resolveLocale() in shared/i18n: the first supported
+          // language wins, anything else is English.
+          var stored = localStorage.getItem("bunmail.locale") || "system";
+          var resolved = "zh-CN";
+          if (stored === "zh-CN" || stored === "en") {
+            resolved = stored;
+          } else {
+            var tags = navigator.languages && navigator.languages.length
+              ? navigator.languages
+              : [navigator.language];
+            resolved = tags.length ? "en" : "zh-CN";
+            for (var index = 0; index < tags.length; index += 1) {
+              var tag = String(tags[index]).toLowerCase();
+              if (tag.indexOf("zh") === 0) { resolved = "zh-CN"; break; }
+              if (tag.indexOf("en") === 0) { resolved = "en"; break; }
+            }
+          }
+          document.documentElement.lang = resolved;
         } catch (error) {
           document.documentElement.dataset.theme = "light";
         }

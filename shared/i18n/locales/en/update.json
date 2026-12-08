@@ -1,0 +1,18 @@
+{
+  "update": {
+    "checking": "Checking for updates…",
+    "upToDate": "Already up to date ({{version}})",
+    "available": "New version {{version}} available",
+    "downloading": "Downloading the update…",
+    "downloadingPercent": "Downloading the update {{percent}}%",
+    "installing": "Installing the update…",
+    "installed": "Version {{version}} is installed",
+    "checkFailed": "Could not check for updates",
+    "failedWith": "Update failed: {{error}}",
+    "downloadAndInstall": "Download and install {{version}}",
+    "newVersion": "the new version",
+    "update": "Update",
+    "restart": "Restart to finish",
+    "notDesktop": "This is not the desktop app, so it cannot restart automatically."
+  }
+}

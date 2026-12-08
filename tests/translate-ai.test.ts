@@ -229,7 +229,11 @@ describe("thinking mode", () => {
 
     await expect(
       translateWithAi({ ...CONFIG, protocol: "openai-chat" }, "k", ["Hello"], "zh-Hans", "text"),
-    ).rejects.toThrow("HTTP 402");
+    ).rejects.toMatchObject({
+      code: "ai.http_error",
+      params: { status: 402, detail: "quota" },
+      upstreamStatus: 402,
+    });
     expect(calls).toHaveLength(1);
   });
 });
@@ -313,7 +317,7 @@ describe("batch scheduling", () => {
         "zh-Hans",
         "text",
       ),
-    ).rejects.toThrow("HTTP 500");
+    ).rejects.toMatchObject({ code: "ai.http_error", upstreamStatus: 500 });
 
     const good = calls.find((call) => call.segments[0]?.startsWith("good"));
     expect(good?.signal?.aborted).toBe(true);

@@ -3,6 +3,7 @@ import {
   type TranslateFormat,
   type TranslateTarget,
 } from "../../shared/translate.ts";
+import { AppError } from "../errors.ts";
 
 /**
  * Google's web translation endpoint. It accepts the segments as repeated `q`
@@ -62,7 +63,7 @@ function firstString(value: unknown): string | null {
 /** Normalise translate_a/t's nested arrays into one translation per row. */
 export function parseGooglePayload(payload: unknown): Array<string | null> {
   if (!Array.isArray(payload)) {
-    throw new Error("翻译服务返回了无法识别的内容");
+    throw new AppError("translate.google_payload_invalid", undefined, 502);
   }
   return payload.map((row) => {
     if (Array.isArray(row)) return firstString(row);
@@ -99,23 +100,23 @@ async function translateBatch(
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`无法连接翻译服务：${reason}`);
+    throw new AppError("translate.google_network_error", { detail: reason }, 502);
   }
 
   if (!response.ok) {
-    throw new Error(`翻译服务返回 HTTP ${response.status}`);
+    throw new AppError("translate.google_http_error", { status: response.status }, 502);
   }
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    throw new Error("翻译服务返回的不是 JSON");
+    throw new AppError("translate.google_response_not_json", undefined, 502);
   }
 
   const rows = parseGooglePayload(payload);
   if (rows.length !== batch.items.length) {
-    throw new Error("翻译服务返回的段落数量不一致");
+    throw new AppError("translate.google_segment_count_mismatch", undefined, 502);
   }
 
   return rows.map((row, index) =>

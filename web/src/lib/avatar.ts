@@ -1,4 +1,5 @@
-import { isSupportedImageFile, unsupportedImageMessage } from "./picker.ts";
+import i18next from "i18next";
+import { isSupportedImageFile } from "./picker.ts";
 
 const MAX_SOURCE_BYTES = 15 * 1024 * 1024;
 const AVATAR_PIXELS = 192;
@@ -10,7 +11,7 @@ function loadImage(file: File): Promise<{ image: HTMLImageElement; url: string }
     image.onload = () => resolve({ image, url });
     image.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error("无法读取这张图片，请换一张试试"));
+      reject(new Error(i18next.t("accounts.avatar.unreadable")));
     };
     image.src = url;
   });
@@ -23,17 +24,17 @@ function loadImage(file: File): Promise<{ image: HTMLImageElement; url: string }
  */
 export async function fileToAvatarDataUrl(file: File): Promise<string> {
   if (!isSupportedImageFile(file)) {
-    throw new Error(unsupportedImageMessage);
+    throw new Error(i18next.t("accounts.avatar.unsupportedType"));
   }
   if (file.size > MAX_SOURCE_BYTES) {
-    throw new Error("头像图片不能超过 15 MB");
+    throw new Error(i18next.t("accounts.avatar.tooLarge"));
   }
 
   const { image, url } = await loadImage(file);
   try {
     const width = image.naturalWidth;
     const height = image.naturalHeight;
-    if (!width || !height) throw new Error("无法读取这张图片，请换一张试试");
+    if (!width || !height) throw new Error(i18next.t("accounts.avatar.unreadable"));
 
     const side = Math.min(width, height);
     const sourceX = (width - side) / 2;
@@ -43,7 +44,7 @@ export async function fileToAvatarDataUrl(file: File): Promise<string> {
     canvas.width = AVATAR_PIXELS;
     canvas.height = AVATAR_PIXELS;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("当前环境无法处理图片");
+    if (!context) throw new Error(i18next.t("accounts.avatar.noCanvas"));
 
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = "high";

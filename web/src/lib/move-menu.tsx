@@ -1,11 +1,13 @@
-// The small "移动到…" folder list shared by the reader toolbar, the list
+// The small "Move to…" folder list shared by the reader toolbar, the list
 // batch bar and the row context menu. It only renders: the caller decides
 // which folders are offered and what picking one does.
 
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import type { Mailbox } from "@shared/types";
 import { mailboxDisplayName } from "./format.ts";
+import { useCurrentLocale } from "./useLocale.ts";
 import { FolderIcon } from "../components/Icons.tsx";
 
 export interface MoveFolderGroup {
@@ -30,6 +32,8 @@ const LABEL_HEIGHT = 26;
 const PADDING = 14;
 
 export default function MoveMenu({ groups, x, y, onPick, onClose }: MoveMenuProps) {
+  const { t } = useTranslation();
+  const locale = useCurrentLocale();
   // A click anywhere else, a scroll, a resize or Escape dismisses the list,
   // matching the account and thread menus.
   useEffect(() => {
@@ -69,12 +73,12 @@ export default function MoveMenu({ groups, x, y, onPick, onClose }: MoveMenuProp
       className="account-context-menu move-menu"
       style={{ left, top }}
       role="menu"
-      aria-label="移动到文件夹"
+      aria-label={t("list.moveMenu.label")}
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
       {empty ? (
-        <div className="move-menu-empty">没有可移动到的文件夹</div>
+        <div className="move-menu-empty">{t("list.moveMenu.empty")}</div>
       ) : (
         groups.map((group) => (
           <div className="move-menu-group" key={group.accountId || group.label}>
@@ -92,7 +96,7 @@ export default function MoveMenu({ groups, x, y, onPick, onClose }: MoveMenuProp
                 }}
               >
                 <FolderIcon size={15} />
-                <span className="move-menu-name">{mailboxDisplayName(folder)}</span>
+                <span className="move-menu-name">{mailboxDisplayName(folder, locale)}</span>
               </button>
             ))}
           </div>

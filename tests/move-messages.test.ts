@@ -7,6 +7,7 @@ import { closeDb, initDb } from "../src/db/index.ts";
 import * as repo from "../src/db/repo.ts";
 import { AccountManager, AccountRuntime } from "../src/imap/manager.ts";
 import { ingestMessage } from "../src/imap/sync.ts";
+import { t } from "../src/i18n.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "bunmail-move-"));
 const accountId = crypto.randomUUID();
@@ -310,10 +311,10 @@ describe("moving mail between folders", () => {
     const { runtime } = makeRuntime();
     const { runtime: gmailRuntime } = makeRuntime(gmailId);
     await expect(runtime.moveThread(message.threadId, "不存在")).rejects.toThrow(
-      "找不到文件夹",
+      "mailbox.move_target_not_found",
     );
     await expect(gmailRuntime.moveThread(gmailMessage.threadId, "spam")).rejects.toThrow(
-      "这个账号没有「垃圾邮件」文件夹",
+      "mailbox.role_missing",
     );
     expect(repo.getMessageRow(message.id)!.mailbox_path).toBe(inbox);
     expect(repo.getMessageRow(gmailMessage.id)!.mailbox_path).toBe(inbox);
@@ -338,6 +339,8 @@ describe("moving mail between folders", () => {
 
     const calls: Call[] = [];
     const base = fakeClient({ calls });
+    // The folder is created under the name of the sidecar's language.
+    const archiveName = t("server.mailbox.archive");
     const client = {
       ...base,
       async mailboxCreate(path: string) {
@@ -348,7 +351,7 @@ describe("moving mail between folders", () => {
         return [
           { path: inbox, name: "收件箱", delimiter: "/", flags: new Set<string>(), subscribed: true },
           { path: trash, name: "已删除", delimiter: "/", flags: new Set<string>(), subscribed: true },
-          { path: "归档", name: "归档", delimiter: "/", flags: new Set<string>(), subscribed: true },
+          { path: archiveName, name: archiveName, delimiter: "/", flags: new Set<string>(), subscribed: true },
         ];
       },
     };
@@ -358,10 +361,10 @@ describe("moving mail between folders", () => {
 
     const result = await runtime.moveThread(message.threadId, "archive");
 
-    expect(calls.find((call) => call.op === "create")).toEqual({ op: "create", path: "归档" });
-    expect(result.target).toBe("归档");
-    expect(repo.getMessageRow(message.id)!.mailbox_path).toBe("归档");
-    expect(repo.getMailboxRow(plainId, "归档")?.role).toBe("archive");
+    expect(calls.find((call) => call.op === "create")).toEqual({ op: "create", path: archiveName });
+    expect(result.target).toBe(archiveName);
+    expect(repo.getMessageRow(message.id)!.mailbox_path).toBe(archiveName);
+    expect(repo.getMailboxRow(plainId, archiveName)?.role).toBe("archive");
     // A second archive reuses the folder instead of creating another one.
     calls.length = 0;
     const another = ingest({ account: plainId, path: inbox, role: "inbox", subject: "再归档" });
@@ -377,7 +380,7 @@ describe("moving mail between folders", () => {
     const result = await runtime.moveMessage(message.id, archive);
     expect(result.moved).toBe(1);
     expect(repo.getMessageRow(message.id)!.mailbox_path).toBe(archive);
-    await expect(runtime.moveMessage(draft.id, archive)).rejects.toThrow("草稿不能移动");
+    await expect(runtime.moveMessage(draft.id, archive)).rejects.toThrow("draft.not_movable");
     expect(repo.getMessageRow(draft.id)!.mailbox_path).toBe("草稿箱");
   });
 
@@ -403,7 +406,7 @@ describe("moving mail between folders", () => {
     const calls: Call[] = [];
     const { runtime, events } = makeRuntime(accountId, fakeClient({ calls }));
 
-    await expect(runtime.emptyMailbox(inbox)).rejects.toThrow("只有");
+    await expect(runtime.emptyMailbox(inbox)).rejects.toThrow("mailbox.empty_unsupported");
     const deleted = await runtime.emptyMailbox(trash);
 
     expect(deleted).toBe(2);
@@ -484,8 +487,12 @@ describe("moving mail between folders", () => {
     expect(results).toHaveLength(3);
     expect(results[0]).toEqual({ threadId: mine.threadId, ok: true });
     expect(results[1].ok).toBe(false);
-    expect(results[1].error).toContain("账号未启动");
-    expect(results[2]).toEqual({ threadId: 999_999, ok: false, error: "会话不存在" });
+    expect(results[1].error?.code).toBe("accounts.not_running");
+    expect(results[2]).toEqual({
+      threadId: 999_999,
+      ok: false,
+      error: { code: "thread.not_found" },
+    });
     expect(repo.getMessageRow(mine.id)!.is_unread).toBe(0);
   });
 });

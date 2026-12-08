@@ -1,3 +1,4 @@
+import i18next from "i18next";
 import type { TranslateFormat, TranslateTarget } from "@shared/translate";
 import { api } from "../../api.ts";
 
@@ -17,7 +18,7 @@ export async function requestSegments(
     format,
   });
   if (!Array.isArray(translations) || translations.length !== segments.length) {
-    throw new Error("翻译服务返回的段落数量不一致");
+    throw new Error(i18next.t("reader.translate.segmentMismatch"));
   }
   return translations;
 }

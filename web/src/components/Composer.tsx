@@ -8,15 +8,21 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
 } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   Account,
   OutgoingAttachment,
   SignatureKind,
   SignatureState,
 } from "@shared/types";
+import type { Notice } from "@shared/errors.ts";
 import { senderNameFor } from "@shared/account";
 import DOMPurify from "dompurify";
 import { api } from "../api.ts";
+import { i18n } from "../i18n.ts";
+import { describeError, noticeText } from "../lib/errors.ts";
+import { joinNames } from "../lib/format.ts";
+import { currentLocale } from "../lib/locale.ts";
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_INLINE_IMAGE_BYTES,
@@ -81,14 +87,14 @@ export interface ComposerSeed {
 
 export interface ComposerCloseInfo {
   saved: boolean;
-  /** The user chose "丢弃草稿": the saved copy was removed. */
+  /** The user chose "Discard draft": the saved copy was removed. */
   discarded?: boolean;
   error?: string;
 }
 
 export interface ComposerSentInfo {
   accepted: string[];
-  warning?: string;
+  warning?: Notice;
 }
 
 interface ComposerProps {
@@ -115,9 +121,16 @@ function mergeRecipients(current: Recipient[], incoming: string[]): Recipient[] 
   return uniqueRecipients([...current, ...incoming.map((address) => ({ address }))]);
 }
 
-function recipientErrorText(label: string, invalid: string[]): string {
-  const sample = invalid.slice(0, 2).join("、");
-  return `${label}地址无效：${sample}${invalid.length > 2 ? " 等" : ""}`;
+type RecipientKind = "to" | "cc" | "bcc";
+
+/** The message under a recipient field whose input holds unparseable text. */
+function recipientErrorText(kind: RecipientKind, invalid: string[]): string {
+  const sample = joinNames(invalid.slice(0, 2), currentLocale());
+  const more = invalid.length > 2 ? i18n.t("composer.recipient.andMore") : "";
+  return i18n.t("composer.recipient.invalid", {
+    field: i18n.t(`composer.field.${kind}`),
+    sample,
+  }) + more;
 }
 
 export default function Composer({
@@ -126,6 +139,7 @@ export default function Composer({
   onClose,
   onSent,
 }: ComposerProps) {
+  const { t } = useTranslation();
   const open = seed !== null;
   const [accountId, setAccountId] = useState("");
   const [to, setTo] = useState<Recipient[]>([]);
@@ -195,7 +209,7 @@ export default function Composer({
   const signatureStateRef = useRef<SignatureState | null>(null);
   /** Exact HTML of the signature block we inserted, to spot user edits. */
   const signatureHtmlRef = useRef<string | null>(null);
-  /** True once the user picked a signature by hand in the "更多" menu. */
+  /** True once the user picked a signature by hand in the "More" menu. */
   const signatureChosenRef = useRef(false);
   /** Element that had focus when the close confirmation opened. */
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -218,7 +232,7 @@ export default function Composer({
   //
   // The signature is one marked block inside the body. It comes from the
   // sender account's default when the sheet opens, follows the account when
-  // the sender changes, and can be replaced by hand from the "更多" menu.
+  // the sender changes, and can be replaced by hand from the "More" menu.
   const signatureKind = seed?.signatureKind ?? null;
 
   const insertSignatureBlock = useCallback(
@@ -523,14 +537,14 @@ export default function Composer({
           draftMessageIdRef.current = result.serverMessageId;
         }
         setDraftState(result.synced ? "saved" : "local");
-        setDraftWarning(result.warning ?? "");
+        setDraftWarning(noticeText(result.warning) ?? "");
         setDraftTime(new Date());
         lastSaveCompletedAtRef.current = Date.now();
         return true;
       } catch (error) {
         if (version !== draftVersionRef.current) return true;
         setDraftState("error");
-        setDraftWarning(error instanceof Error ? error.message : String(error));
+        setDraftWarning(describeError(error));
         lastSaveCompletedAtRef.current = Date.now();
         return false;
       } finally {
@@ -583,7 +597,7 @@ export default function Composer({
 
   const commitRecipients = useCallback(
     (
-      label: string,
+      kind: RecipientKind,
       current: Recipient[],
       value: string,
       setPeople: (people: Recipient[]) => void,
@@ -592,7 +606,7 @@ export default function Composer({
     ): { people: Recipient[]; ok: boolean } => {
       const parsed = parseAddressInput(value);
       if (parsed.invalid.length) {
-        setRecipientError(recipientErrorText(label, parsed.invalid));
+        setRecipientError(recipientErrorText(kind, parsed.invalid));
         focus?.();
         return { people: current, ok: false };
       }
@@ -620,7 +634,7 @@ export default function Composer({
       if (event.key === "Enter" || event.key === "," || event.key === ";") {
         event.preventDefault();
         commitRecipients(
-          kind === "to" ? "收件人" : kind === "cc" ? "抄送" : "密送",
+          kind,
           current,
           value,
           setPeople,
@@ -631,7 +645,7 @@ export default function Composer({
         setPeople(current.slice(0, -1));
       } else if (event.key === "Tab" && value.trim()) {
         commitRecipients(
-          kind === "to" ? "收件人" : kind === "cc" ? "抄送" : "密送",
+          kind,
           current,
           value,
           setPeople,
@@ -657,7 +671,7 @@ export default function Composer({
       setValue("");
       const parsed = parseAddressInput(pasted);
       if (parsed.invalid.length) {
-        setRecipientError(recipientErrorText(kind === "to" ? "收件人" : kind === "cc" ? "抄送" : "密送", parsed.invalid));
+        setRecipientError(recipientErrorText(kind, parsed.invalid));
       } else {
         setRecipientError("");
       }
@@ -725,7 +739,7 @@ export default function Composer({
   const applyLink = useCallback(() => {
     const target = normalizeLink(linkInput);
     if (!target) {
-      setLinkError("请输入有效的 http/https 链接");
+      setLinkError(i18n.t("composer.link.invalid"));
       return;
     }
     restoreSelection();
@@ -769,7 +783,7 @@ export default function Composer({
 
   const readAttachment = useCallback(async (file: File): Promise<AttachmentItem | null> => {
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      setSendError(`附件「${file.name}」超过 20 MB`);
+      setSendError(i18n.t("composer.attachment.tooLarge", { name: file.name }));
       return null;
     }
     const dataBase64 = await fileToBase64(file);
@@ -792,7 +806,7 @@ export default function Composer({
         const next: AttachmentItem[] = [];
         for (const file of files) {
           if (total + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
-            setSendError("附件总大小不能超过 25 MB");
+            setSendError(i18n.t("composer.attachment.totalTooLarge"));
             break;
           }
           const item = await readAttachment(file);
@@ -804,7 +818,7 @@ export default function Composer({
           setAttachments((previous) => [...previous, ...next]);
         }
       } catch (error) {
-        setSendError(error instanceof Error ? error.message : String(error));
+        setSendError(describeError(error));
       } finally {
         setReadingFiles(false);
       }
@@ -816,7 +830,7 @@ export default function Composer({
     async (file: File) => {
       if (!file.type.startsWith("image/")) return;
       if (file.size > MAX_INLINE_IMAGE_BYTES) {
-        setSendError("单张图片不能超过 8 MB");
+        setSendError(i18n.t("composer.image.tooLarge"));
         return;
       }
       try {
@@ -844,7 +858,7 @@ export default function Composer({
         syncEditor();
         rememberSelection();
       } catch (error) {
-        setSendError(error instanceof Error ? error.message : String(error));
+        setSendError(describeError(error));
       }
     },
     [rememberSelection, restoreSelection, syncEditor],
@@ -890,19 +904,19 @@ export default function Composer({
   const collectRecipients = useCallback(() => {
     const toCheck = parseAddressInput(toInput);
     if (toCheck.invalid.length) {
-      setRecipientError(recipientErrorText("收件人", toCheck.invalid));
+      setRecipientError(recipientErrorText("to", toCheck.invalid));
       toInputRef.current?.focus();
       return null;
     }
     const ccCheck = parseAddressInput(ccInput);
     if (ccCheck.invalid.length) {
-      setRecipientError(recipientErrorText("抄送", ccCheck.invalid));
+      setRecipientError(recipientErrorText("cc", ccCheck.invalid));
       ccInputRef.current?.focus();
       return null;
     }
     const bccCheck = parseAddressInput(bccInput);
     if (bccCheck.invalid.length) {
-      setRecipientError(recipientErrorText("密送", bccCheck.invalid));
+      setRecipientError(recipientErrorText("bcc", bccCheck.invalid));
       bccInputRef.current?.focus();
       return null;
     }
@@ -916,7 +930,7 @@ export default function Composer({
         !finalCc.some((item) => item.address === person.address),
     );
     if (!finalTo.length && !finalCc.length && !finalBcc.length) {
-      setRecipientError("请至少填写一个收件人");
+      setRecipientError(i18n.t("composer.recipient.required"));
       toInputRef.current?.focus();
       return null;
     }
@@ -934,7 +948,7 @@ export default function Composer({
     if (!open || sending) return;
     if (sentRef.current) return;
     if (!accountId) {
-      setSendError("请先选择发件账号");
+      setSendError(i18n.t("composer.send.noAccount"));
       return;
     }
     const recipients = collectRecipients();
@@ -965,7 +979,7 @@ export default function Composer({
       sentRef.current = true;
       onSent({ accepted: result.accepted, warning: result.warning });
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : String(error));
+      setSendError(describeError(error));
       setSending(false);
     }
   }, [
@@ -1053,13 +1067,13 @@ export default function Composer({
     setClosePrompt(true);
   }, [draftState, html, open, requestClose, sending]);
 
-  /** "丢弃": drop the unsaved text and close. A copy saved earlier stays. */
+  /** "Discard": drop the unsaved text and close. A copy saved earlier stays. */
   const discardAndClose = useCallback(() => {
     setClosePrompt(false);
     void requestClose();
   }, [requestClose]);
 
-  /** "存草稿": save now, then close once the draft is stored. */
+  /** "Save draft": save now, then close once the draft is stored. */
   const saveDraftAndClose = useCallback(async () => {
     if (!open || sending || closingRef.current) return;
     const version = draftVersionRef.current;
@@ -1141,7 +1155,7 @@ export default function Composer({
 
   if (!open) return null;
 
-  const fromName = selectedAccount ? senderNameFor(selectedAccount) : "选择账号";
+  const fromName = selectedAccount ? senderNameFor(selectedAccount) : t("composer.from.placeholder");
   const fromEmail = selectedAccount?.email ?? "";
   const fromPerson = selectedAccount
     ? { name: senderNameFor(selectedAccount), address: selectedAccount.email }
@@ -1151,13 +1165,13 @@ export default function Composer({
     : "";
   const statusLabel =
     draftState === "saving"
-      ? "正在保存草稿…"
+      ? t("composer.status.saving")
       : draftState === "saved"
-        ? `草稿已保存${savedTime ? ` ${savedTime}` : ""}`
+        ? t("composer.status.saved", { time: savedTime ? ` ${savedTime}` : "" })
         : draftState === "local"
-          ? "草稿已保存到本地"
+          ? t("composer.status.local")
           : draftState === "error"
-            ? "草稿保存失败"
+            ? t("composer.status.error")
             : "";
 
   return (
@@ -1171,7 +1185,7 @@ export default function Composer({
         className="composer-window"
         role="dialog"
         aria-modal="true"
-        aria-label="写邮件"
+        aria-label={t("composer.title")}
         aria-busy={sending}
         inert={closePrompt}
       >
@@ -1179,8 +1193,8 @@ export default function Composer({
           <div className="composer-top-left">
             <button
               className="composer-circle composer-close"
-              title="关闭"
-              aria-label="关闭"
+              title={t("common.close")}
+              aria-label={t("common.close")}
               disabled={sending}
               onClick={requestCloseWithConfirm}
             >
@@ -1189,16 +1203,16 @@ export default function Composer({
             <div className="composer-actions">
               <button
                 className="composer-circle"
-                title="添加附件"
-                aria-label="添加附件"
+                title={t("composer.attach")}
+                aria-label={t("composer.attach")}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <PaperclipIcon size={17} />
               </button>
               <button
                 className="composer-circle"
-                title="插入图片"
-                aria-label="插入图片"
+                title={t("composer.insertImage")}
+                aria-label={t("composer.insertImage")}
                 onClick={() => {
                   rememberSelection();
                   imageInputRef.current?.click();
@@ -1208,8 +1222,8 @@ export default function Composer({
               </button>
               <button
                 className={`composer-circle ${formatBar ? "active" : ""}`}
-                title={formatBar ? "隐藏格式工具栏" : "显示格式工具栏"}
-                aria-label="格式工具栏"
+                title={t(formatBar ? "composer.format.hide" : "composer.format.show")}
+                aria-label={t("composer.format.label")}
                 aria-pressed={formatBar}
                 onClick={() => setFormatBar((value) => !value)}
               >
@@ -1218,8 +1232,8 @@ export default function Composer({
               <div className="composer-more-wrap" ref={moreWrapRef}>
                 <button
                   className={`composer-circle ${moreOpen ? "active" : ""}`}
-                  title="更多"
-                  aria-label="更多"
+                  title={t("composer.more")}
+                  aria-label={t("composer.more")}
                   aria-expanded={moreOpen}
                   onClick={() => setMoreOpen((value) => !value)}
                 >
@@ -1229,16 +1243,16 @@ export default function Composer({
                   <div className="composer-popover composer-more-menu" role="menu">
                     {signatureState && signatureState.signatures.length ? (
                       <label className="composer-more-signature">
-                        <span>签名</span>
+                        <span>{t("composer.signature.label")}</span>
                         <select
                           value={signatureId ?? ""}
-                          aria-label="签名"
+                          aria-label={t("composer.signature.label")}
                           onChange={(event) => {
                             setMoreOpen(false);
                             chooseSignature(event.target.value || null);
                           }}
                         >
-                          <option value="">无</option>
+                          <option value="">{t("composer.signature.none")}</option>
                           {signatureState.signatures.map((signature) => (
                             <option key={signature.id} value={signature.id}>
                               {signature.name}
@@ -1255,7 +1269,7 @@ export default function Composer({
                         clearFormatting();
                       }}
                     >
-                      清除正文格式
+                      {t("composer.format.clearBody")}
                     </button>
                     <button
                       role="menuitem"
@@ -1264,17 +1278,17 @@ export default function Composer({
                         fileInputRef.current?.click();
                       }}
                     >
-                      添加附件
+                      {t("composer.attach")}
                     </button>
                     <button
                       className="danger"
                       role="menuitem"
                       onClick={() => {
                         setMoreOpen(false);
-                        if (window.confirm("丢弃这封草稿？")) void requestClose(true);
+                        if (window.confirm(i18n.t("composer.discardConfirm"))) void requestClose(true);
                       }}
                     >
-                      丢弃草稿
+                      {t("composer.discard")}
                     </button>
                   </div>
                 )}
@@ -1307,8 +1321,8 @@ export default function Composer({
           <div className="composer-top-right">
             <button
               className={`composer-save ${draftState === "saving" ? "is-saving" : ""}`}
-              title="保存草稿"
-              aria-label="保存草稿"
+              title={t("composer.saveDraft")}
+              aria-label={t("composer.saveDraft")}
               disabled={sending || emptyDraft}
               onClick={requestSaveDraft}
             >
@@ -1317,11 +1331,11 @@ export default function Composer({
               ) : (
                 <SaveIcon size={15} />
               )}
-              <span>存草稿</span>
+              <span>{t("composer.saveDraftShort")}</span>
             </button>
             {sending ? (
               <span className="composer-send-state">
-                <span className="spinner composer-spinner" /> 正在发送…
+                <span className="spinner composer-spinner" /> {t("composer.send.sending")}
               </span>
             ) : (
               <span
@@ -1333,8 +1347,8 @@ export default function Composer({
             )}
             <button
               className="composer-send"
-              title="发送 (⌘↩)"
-              aria-label="发送"
+              title={t("composer.send.title")}
+              aria-label={t("composer.send.label")}
               disabled={sending || !accounts.length}
               onClick={() => void send()}
             >
@@ -1345,7 +1359,7 @@ export default function Composer({
 
         <div className="composer-meta">
           <div className="composer-field from-field" ref={fromWrapRef}>
-            <span className="composer-label">发件人</span>
+            <span className="composer-label">{t("composer.field.from")}</span>
             <div className="composer-from-control">
               <button
                 className="composer-from"
@@ -1388,7 +1402,7 @@ export default function Composer({
                       </button>
                     ))
                   ) : (
-                    <div className="composer-account-empty">还没有可用的邮箱账号</div>
+                    <div className="composer-account-empty">{t("composer.from.noAccounts")}</div>
                   )}
                 </div>
               )}
@@ -1396,7 +1410,7 @@ export default function Composer({
           </div>
 
           <RecipientField
-            label="收件人"
+            label={t("composer.field.to")}
             people={to}
             value={toInput}
             inputRef={toInputRef}
@@ -1412,7 +1426,7 @@ export default function Composer({
             }
             onPaste={(event) => onRecipientPaste(event, "to", to, setTo, setToInput)}
             onBlur={() =>
-              commitRecipients("收件人", to, toInput, setTo, setToInput)
+              commitRecipients("to", to, toInput, setTo, setToInput)
             }
             onRemove={(address) => {
               setTo((previous) => previous.filter((item) => item.address !== address));
@@ -1427,7 +1441,8 @@ export default function Composer({
                     requestAnimationFrame(() => ccInputRef.current?.focus());
                   }}
                 >
-                  抄送{cc.length ? ` ${cc.length}` : ""}
+                  {t("composer.field.cc")}
+                  {cc.length ? ` ${cc.length}` : ""}
                 </button>
                 <button
                   className={`composer-cc-toggle ${showBcc ? "active" : ""}`}
@@ -1436,7 +1451,8 @@ export default function Composer({
                     requestAnimationFrame(() => bccInputRef.current?.focus());
                   }}
                 >
-                  密送{bcc.length ? ` ${bcc.length}` : ""}
+                  {t("composer.field.bcc")}
+                  {bcc.length ? ` ${bcc.length}` : ""}
                 </button>
               </>
             }
@@ -1444,7 +1460,7 @@ export default function Composer({
 
           {showCc && (
             <RecipientField
-              label="抄送"
+              label={t("composer.field.cc")}
               people={cc}
               value={ccInput}
               inputRef={ccInputRef}
@@ -1458,7 +1474,7 @@ export default function Composer({
                 )
               }
               onPaste={(event) => onRecipientPaste(event, "cc", cc, setCc, setCcInput)}
-              onBlur={() => commitRecipients("抄送", cc, ccInput, setCc, setCcInput)}
+              onBlur={() => commitRecipients("cc", cc, ccInput, setCc, setCcInput)}
               onRemove={(address) =>
                 setCc((previous) => previous.filter((item) => item.address !== address))
               }
@@ -1467,7 +1483,7 @@ export default function Composer({
 
           {showBcc && (
             <RecipientField
-              label="密送"
+              label={t("composer.field.bcc")}
               people={bcc}
               value={bccInput}
               inputRef={bccInputRef}
@@ -1481,7 +1497,7 @@ export default function Composer({
                 )
               }
               onPaste={(event) => onRecipientPaste(event, "bcc", bcc, setBcc, setBccInput)}
-              onBlur={() => commitRecipients("密送", bcc, bccInput, setBcc, setBccInput)}
+              onBlur={() => commitRecipients("bcc", bcc, bccInput, setBcc, setBccInput)}
               onRemove={(address) =>
                 setBcc((previous) => previous.filter((item) => item.address !== address))
               }
@@ -1489,7 +1505,7 @@ export default function Composer({
           )}
 
           <label className="composer-field subject-field">
-            <span className="composer-label">主题</span>
+            <span className="composer-label">{t("composer.field.subject")}</span>
             <input
               ref={subjectRef}
               className="composer-subject"
@@ -1514,9 +1530,9 @@ export default function Composer({
         </div>
 
         {formatBar && (
-          <div className="composer-formatbar" role="toolbar" aria-label="正文格式">
+          <div className="composer-formatbar" role="toolbar" aria-label={t("composer.format.bar")}>
             <FormatButton
-              label="加粗"
+              label={t("composer.format.bold")}
               active={marks.bold}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1527,7 +1543,7 @@ export default function Composer({
               <span className="format-glyph" style={{ fontWeight: 750 }}>B</span>
             </FormatButton>
             <FormatButton
-              label="斜体"
+              label={t("composer.format.italic")}
               active={marks.italic}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1538,7 +1554,7 @@ export default function Composer({
               <span className="format-glyph" style={{ fontStyle: "italic", fontFamily: "Georgia, serif" }}>I</span>
             </FormatButton>
             <FormatButton
-              label="下划线"
+              label={t("composer.format.underline")}
               active={marks.underline}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1549,7 +1565,7 @@ export default function Composer({
               <span className="format-glyph" style={{ textDecoration: "underline" }}>U</span>
             </FormatButton>
             <FormatButton
-              label="删除线"
+              label={t("composer.format.strike")}
               active={marks.strike}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1561,7 +1577,7 @@ export default function Composer({
             </FormatButton>
             <span className="format-sep" />
             <FormatButton
-              label="文字颜色"
+              label={t("composer.format.color")}
               onMouseDown={(event) => {
                 event.preventDefault();
                 rememberSelection();
@@ -1585,7 +1601,7 @@ export default function Composer({
             </FormatButton>
             <span className="format-sep" />
             <FormatButton
-              label="无序列表"
+              label={t("composer.format.ul")}
               active={marks.ul}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1596,7 +1612,7 @@ export default function Composer({
               <ListBulletIcon size={17} />
             </FormatButton>
             <FormatButton
-              label="有序列表"
+              label={t("composer.format.ol")}
               active={marks.ol}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1607,7 +1623,7 @@ export default function Composer({
               <ListNumberedIcon size={17} />
             </FormatButton>
             <FormatButton
-              label="引用"
+              label={t("composer.format.quote")}
               active={marks.quote}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1618,7 +1634,7 @@ export default function Composer({
               <QuoteIcon size={17} />
             </FormatButton>
             <FormatButton
-              label="插入链接"
+              label={t("composer.format.link")}
               active={linkOpen}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -1629,7 +1645,7 @@ export default function Composer({
               <LinkIcon size={17} />
             </FormatButton>
             <FormatButton
-              label="清除格式"
+              label={t("composer.format.clear")}
               onMouseDown={(event) => {
                 event.preventDefault();
                 rememberSelection();
@@ -1663,7 +1679,7 @@ export default function Composer({
             />
             {linkError && <span className="composer-link-error">{linkError}</span>}
             <button className="composer-link-apply" onClick={applyLink}>
-              应用
+              {t("composer.link.apply")}
             </button>
             <button
               className="composer-link-remove"
@@ -1674,7 +1690,7 @@ export default function Composer({
                 syncEditor();
               }}
             >
-              移除
+              {t("composer.link.remove")}
             </button>
           </div>
         )}
@@ -1693,7 +1709,7 @@ export default function Composer({
         >
           {bodyEmpty && (
             <div className="composer-placeholder" aria-hidden="true">
-              撰写邮件…
+              {t("composer.placeholder")}
             </div>
           )}
           <div
@@ -1703,13 +1719,13 @@ export default function Composer({
             suppressContentEditableWarning
             role="textbox"
             aria-multiline="true"
-            aria-label="邮件正文"
+            aria-label={t("composer.body")}
             onInput={syncEditor}
             onPaste={onPaste}
             onMouseUp={rememberSelection}
             onKeyUp={rememberSelection}
           />
-          {dragActive && <div className="composer-drop-hint">松开以添加图片或附件</div>}
+          {dragActive && <div className="composer-drop-hint">{t("composer.dropHint")}</div>}
         </div>
 
         {attachments.length > 0 && (
@@ -1723,13 +1739,17 @@ export default function Composer({
                   <strong title={attachment.filename}>{attachment.filename}</strong>
                   <span>
                     {formatBytes(attachment.size)}
-                    {readingFiles && index === attachments.length - 1 ? " · 读取中" : ""}
+                    {readingFiles && index === attachments.length - 1
+                      ? t("composer.attachment.reading")
+                      : ""}
                   </span>
                 </span>
                 <button
                   className="composer-file-remove"
-                  title="移除附件"
-                  aria-label={`移除附件 ${attachment.filename}`}
+                  title={t("composer.attachment.remove")}
+                  aria-label={t("composer.attachment.removeNamed", {
+                    name: attachment.filename,
+                  })}
                   onClick={() => {
                     setAttachments((previous) =>
                       previous.filter((item) => item.key !== attachment.key),
@@ -1753,8 +1773,8 @@ export default function Composer({
         <footer className="composer-footer">
           <span className="composer-hint">
             {accounts.length
-              ? `⌘↩ 发送 · Esc 关闭 · ${to.length + cc.length + bcc.length} 位收件人`
-              : "请先在侧栏添加一个邮箱账号"}
+              ? t("composer.hint", { count: to.length + cc.length + bcc.length })
+              : t("composer.hintNoAccount")}
           </span>
           <span className="composer-signature">Bun Mail</span>
         </footer>
@@ -1776,20 +1796,20 @@ export default function Composer({
           >
             <header className="modal-header">
               <div className="modal-title">
-                <h2 id="composer-close-title">关闭写邮件？</h2>
+                <h2 id="composer-close-title">{t("composer.closePrompt.title")}</h2>
               </div>
             </header>
             <p className="confirm-message" id="composer-close-message">
-              正文还没有保存。关闭前要存为草稿吗？
+              {t("composer.closePrompt.message")}
             </p>
             <footer className="modal-footer">
               <span />
               <div className="modal-buttons">
                 <button type="button" className="secondary" onClick={cancelClosePrompt}>
-                  取消
+                  {t("common.cancel")}
                 </button>
                 <button type="button" className="primary danger" onClick={discardAndClose}>
-                  丢弃
+                  {t("composer.closePrompt.discard")}
                 </button>
                 <button
                   type="button"
@@ -1797,7 +1817,7 @@ export default function Composer({
                   autoFocus
                   onClick={() => void saveDraftAndClose()}
                 >
-                  存草稿
+                  {t("composer.closePrompt.save")}
                 </button>
               </div>
             </footer>
@@ -1862,6 +1882,7 @@ function RecipientField({
   onRemove: (address: string) => void;
   trailing?: React.ReactNode;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="composer-field recipient-field">
       <span className="composer-label">{label}</span>
@@ -1872,8 +1893,8 @@ function RecipientField({
               <span className="recipient-chip-text">{person.address}</span>
               <button
                 className="recipient-chip-remove"
-                title={`移除 ${person.address}`}
-                aria-label={`移除 ${person.address}`}
+                title={t("composer.recipient.remove", { address: person.address })}
+                aria-label={t("composer.recipient.remove", { address: person.address })}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onRemove(person.address)}
               >

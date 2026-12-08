@@ -1,0 +1,99 @@
+{
+  "providers": {
+    "fields": {
+      "imapHost": "收信服务器",
+      "imapPort": "收信端口",
+      "imapSecurity": "收信服务器",
+      "smtpHost": "发信服务器",
+      "smtpPort": "发信端口",
+      "smtpSecurity": "发信服务器"
+    },
+    "gmail": {
+      "name": "Gmail",
+      "authLabel": "应用专用密码",
+      "authHint": "使用应用专用密码，而非 Google 账号密码",
+      "help": "Gmail 不接受普通密码。请先在 Google 账号 → 安全性 中开启两步验证，再生成「应用专用密码」，把 16 位密码填到这里。",
+      "steps": [
+        {
+          "text": "在 Google 账号中开启两步验证",
+          "action": "打开设置"
+        },
+        {
+          "text": "生成 16 位应用专用密码",
+          "action": "去生成"
+        }
+      ]
+    },
+    "outlook": {
+      "name": "Outlook",
+      "authLabel": "Microsoft 登录",
+      "authHint": "使用 Microsoft 账号授权，不需要输入密码",
+      "help": "Outlook、Hotmail 和 Microsoft 365 邮箱统一通过 Microsoft 登录授权。个人账号与工作/学校账号使用同一个入口；如果管理员限制第三方邮件客户端，授权页会直接给出提示。",
+      "steps": [
+        {
+          "text": "在弹出页面登录要添加的 Microsoft 账号",
+          "action": "打开登录页"
+        },
+        {
+          "text": "允许 Bun Mail 读取、整理和发送邮件",
+          "action": "权限说明"
+        }
+      ]
+    },
+    "icloud": {
+      "name": "iCloud 邮箱",
+      "authLabel": "App 专用密码",
+      "authHint": "使用 Apple 账号的 App 专用密码，不是登录密码",
+      "help": "iCloud 邮箱需要先开启双重认证，再到 Apple 账号页面生成「App 专用密码」。如果邮箱里提示未启用邮件，请先在 iPhone/iPad 设置或 iCloud.com 中打开「iCloud 邮件」。",
+      "steps": [
+        {
+          "text": "登录 Apple 账号，进入「登录与安全」",
+          "action": "打开 Apple 账号"
+        },
+        {
+          "text": "生成 App 专用密码（形如 xxxx-xxxx-xxxx-xxxx）",
+          "action": "去生成"
+        }
+      ]
+    },
+    "qq": {
+      "name": "QQ 邮箱",
+      "authLabel": "授权码",
+      "authHint": "使用授权码，不是 QQ 登录密码",
+      "help": "QQ 邮箱 → 设置 → 账号与安全 → POP3/IMAP 服务，开启 IMAP 并生成「授权码」，用授权码代替登录密码。授权码由 16 位字母组成，忘记后可重新生成。",
+      "steps": [
+        {
+          "text": "在 QQ 邮箱设置中开启 IMAP/SMTP 服务",
+          "action": "打开设置"
+        },
+        {
+          "text": "按提示发送短信，生成 16 位授权码",
+          "action": "去生成"
+        }
+      ]
+    },
+    "163": {
+      "name": "163 邮箱",
+      "authLabel": "授权码",
+      "authHint": "使用授权码，不是邮箱登录密码",
+      "help": "163 邮箱 → 设置 → POP3/SMTP/IMAP，开启 IMAP 服务并生成「授权码」。首次使用可能还需要在网页端确认 IMAP 登录，授权码只在生成时显示一次。",
+      "steps": [
+        {
+          "text": "在 163 邮箱设置中开启 IMAP/SMTP 服务",
+          "action": "打开设置"
+        },
+        {
+          "text": "扫码验证后生成客户端授权码",
+          "action": "去生成"
+        }
+      ]
+    },
+    "imap": {
+      "name": "其他邮箱",
+      "authLabel": "密码或授权码",
+      "authHint": "手动填写 IMAP / SMTP 服务器",
+      "help": "填写邮箱服务商提供的 IMAP 和 SMTP 参数。用户名通常是完整邮箱地址；如果服务商要求应用专用密码或授权码，请填在密码栏。不确定时，先在服务商帮助中心搜索「IMAP 设置」。",
+      "steps": []
+    }
+  }
+}

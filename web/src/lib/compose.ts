@@ -1,7 +1,10 @@
 // Small browser-side helpers shared by the composer and the reply flow.
 
+import i18next from "i18next";
+import type { Locale } from "@shared/i18n/index.ts";
 import type { Participant } from "@shared/types";
-import { fullDate, personLabel } from "./format.ts";
+import { fullDate, joinNames, NO_SUBJECT_SENTINEL, personLabel } from "./format.ts";
+import { fixedT } from "./i18n-fixed.ts";
 
 export interface Recipient {
   address: string;
@@ -112,7 +115,7 @@ export function htmlIsEmpty(html: string): boolean {
 /**
  * Whether the body holds anything the user wrote. Two blocks do not count:
  * the signature the composer inserts on its own, and the quoted original a
- * reply starts with (the "… 写道：" header plus the block right after it).
+ * reply starts with (the "… wrote:" header plus the block right after it).
  * A blockquote the user made with the toolbar has no such header and stays.
  */
 export function bodyHasContentWithoutSignature(html: string): boolean {
@@ -141,7 +144,7 @@ export function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+    reader.onerror = () => reject(reader.error ?? new Error(i18next.t("composer.readFileFailed")));
     reader.readAsDataURL(file);
   });
 }
@@ -243,17 +246,28 @@ export interface ForwardQuoteSource {
 }
 
 /**
- * The "转发邮件" header block, one entry per line. App joins the lines with
- * `<br>` inside the `bunmail-quote-header` paragraph, so the block and the
- * quote after it do not count as text the user wrote.
+ * The forwarded-message header block, one entry per line, in the language the
+ * UI is in when the forward is started. App joins the lines with `<br>` inside
+ * the `bunmail-quote-header` paragraph, so the block and the quote after it do
+ * not count as text the user wrote.
  */
-export function forwardQuoteLines(message: ForwardQuoteSource): string[] {
+export function forwardQuoteLines(message: ForwardQuoteSource, locale: Locale): string[] {
+  const t = fixedT(locale);
+  const subject =
+    message.subject && message.subject !== NO_SUBJECT_SENTINEL
+      ? message.subject
+      : t("mail.noSubject");
   return [
-    "---------- 转发邮件 ----------",
-    `发件人：${personLabel(message.from)} <${message.from.address}>`,
-    `日期：${fullDate(message.dateSent || message.dateReceived)}`,
-    `主题：${message.subject || "（无主题）"}`,
-    `收件人：${message.to.map(personLabel).join("、") || "（无）"}`,
+    t("mail.forward.header"),
+    t("mail.forward.from", {
+      name: personLabel(message.from),
+      address: message.from.address,
+    }),
+    t("mail.forward.date", { date: fullDate(message.dateSent || message.dateReceived, locale) }),
+    t("mail.forward.subject", { subject }),
+    t("mail.forward.to", {
+      list: joinNames(message.to.map(personLabel), locale) || t("mail.none"),
+    }),
   ];
 }
 

@@ -1,0 +1,9 @@
+{
+  "notify": {
+    "soundWindow": {
+      "allDay": "All day",
+      "sameDay": "{{start}} – {{end}} the same day",
+      "crossDay": "{{start}} – {{end}} the next day"
+    }
+  }
+}

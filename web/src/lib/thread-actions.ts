@@ -8,7 +8,9 @@ import type {
   MailboxRole,
   ThreadAction,
 } from "@shared/types";
+import i18next from "i18next";
 import type { Selection } from "../types.ts";
+import { noticeText } from "./errors.ts";
 
 /**
  * `sources` for a move: which copies of a conversation leave their folder.
@@ -35,7 +37,7 @@ const ROLE_ORDER: MailboxRole[] = [
 ];
 
 /**
- * Folders "移动到…" offers for one account: everything except Drafts (a move
+ * Folders "Move to…" offers for one account: everything except Drafts (a move
  * there would turn a conversation into a draft) and the folders the messages
  * already sit in.
  */
@@ -139,7 +141,9 @@ export function batchSummary(results: readonly BatchThreadResult[]): BatchSummar
       continue;
     }
     failed += 1;
-    if (firstError === undefined) firstError = result.error ?? "未知错误";
+    if (firstError === undefined) {
+      firstError = noticeText(result.error) ?? i18next.t("list.batch.unknownError");
+    }
   }
   return { ok, failed, firstError };
 }
@@ -147,7 +151,7 @@ export function batchSummary(results: readonly BatchThreadResult[]): BatchSummar
 /** The one toast a batch request shows. */
 export function batchToast(summary: BatchSummary): string {
   if (summary.failed > 0) {
-    return `${summary.failed} 项操作失败：${summary.firstError}`;
+    return i18next.t("list.batch.failed", { count: summary.failed, error: summary.firstError });
   }
-  return `已完成 ${summary.ok} 项操作`;
+  return i18next.t("list.batch.done", { count: summary.ok });
 }

@@ -1,5 +1,7 @@
 /** Shared contract between the Bun sidecar (`/api/update`) and the web UI. */
 
+import type { Notice } from "./errors.ts";
+
 export type UpdatePhase =
   | "idle"
   | "checking"
@@ -28,5 +30,5 @@ export interface UpdateSnapshot {
   installedVersion: string | null;
   /** False in `tauri dev`, where the app has no bundle to replace. */
   canInstall: boolean;
-  error: string | null;
+  error: Notice | null;
 }

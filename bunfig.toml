@@ -1,0 +1,4 @@
+[test]
+# The web helpers phrase their text through i18next; the app's own setup file
+# initializes it with the dictionaries before any test runs.
+preload = ["./web/src/i18n.ts"]

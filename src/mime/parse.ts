@@ -1,3 +1,4 @@
+import { NO_SUBJECT_SENTINEL } from "../../shared/types.ts";
 import PostalMime from "postal-mime";
 import type { Participant } from "../../shared/types.ts";
 import { parseAddressList, makeSnippet } from "../util.ts";
@@ -67,7 +68,7 @@ export async function parseMessage(source: Uint8Array | ArrayBuffer | string): P
   }
 
   return {
-    subject: (email.subject ?? "").trim() || "(无主题)",
+    subject: (email.subject ?? "").trim() || NO_SUBJECT_SENTINEL,
     from: parseAddressList(email.from),
     to: parseAddressList(email.to),
     cc: parseAddressList(email.cc),

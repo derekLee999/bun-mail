@@ -306,7 +306,7 @@ describe("smtp client", () => {
     }
   });
 
-  test("maps an authentication rejection to a useful chinese error", async () => {
+  test("maps an authentication rejection to a useful error", async () => {
     const fake = startFakeSmtp({ authCode: 535 });
     await new Promise((resolve) => setTimeout(resolve, 10));
     try {
@@ -321,7 +321,7 @@ describe("smtp client", () => {
           message: "Subject: test\r\n\r\nbody",
           timeoutMs: 3000,
         }),
-      ).rejects.toThrow(/认证失败/);
+      ).rejects.toThrow("smtp.auth_failed");
     } finally {
       await fake.close();
     }
@@ -347,7 +347,8 @@ describe("smtp client", () => {
         caught = error;
       }
       expect(caught).toBeInstanceOf(SmtpError);
-      expect((caught as Error).message).toContain("missing@example.com");
+      expect((caught as SmtpError).code).toBe("smtp.recipients_rejected");
+      expect(String((caught as SmtpError).params?.addresses)).toContain("missing@example.com");
       expect(fake.commands.some((command) => /^DATA/i.test(command))).toBe(false);
     } finally {
       await fake.close();

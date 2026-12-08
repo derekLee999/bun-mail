@@ -62,28 +62,34 @@ export function soundWindowMinutes(window: SoundWindow): number {
 
 export type SoundWindowCheck =
   | { ok: true; value: SoundWindow }
-  | { ok: false; error: string };
+  | { ok: false; code: string };
 
 /** Both ends have to be real clock times; the pairing itself is always legal. */
 export function validateSoundWindow(input: unknown): SoundWindowCheck {
   if (!input || typeof input !== "object") {
-    return { ok: false, error: "请选择开始和结束时间" };
+    return { ok: false, code: "notify.sound_window_invalid" };
   }
   const raw = input as Record<string, unknown>;
   if (!isValidTime(raw.start) || !isValidTime(raw.end)) {
-    return { ok: false, error: "请选择开始和结束时间" };
+    return { ok: false, code: "notify.sound_window_invalid" };
   }
   return { ok: true, value: { start: raw.start, end: raw.end } };
 }
 
-/** One-line reading of the window for the settings page. */
-export function describeSoundWindow(window: SoundWindow): string {
-  if (!isValidTime(window.start) || !isValidTime(window.end)) return "";
-  if (window.start === window.end) return "全天播放";
+/** How the window reads on the settings page; the UI phrases it per language. */
+export type SoundWindowShape =
+  | { kind: "all-day" }
+  | { kind: "same-day"; start: string; end: string }
+  | { kind: "cross-day"; start: string; end: string };
+
+/** Null when either end is not a clock time. */
+export function soundWindowShape(window: SoundWindow): SoundWindowShape | null {
+  if (!isValidTime(window.start) || !isValidTime(window.end)) return null;
+  if (window.start === window.end) return { kind: "all-day" };
   if (timeToMinutes(window.end) > timeToMinutes(window.start)) {
-    return `当天 ${window.start} – ${window.end}`;
+    return { kind: "same-day", start: window.start, end: window.end };
   }
-  return `跨天 ${window.start} – 次日 ${window.end}`;
+  return { kind: "cross-day", start: window.start, end: window.end };
 }
 
 /**

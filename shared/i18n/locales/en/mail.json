@@ -1,0 +1,17 @@
+{
+  "mail": {
+    "forward": {
+      "header": "---------- Forwarded message ----------",
+      "from": "From: {{name}} <{{address}}>",
+      "date": "Date: {{date}}",
+      "subject": "Subject: {{subject}}",
+      "to": "To: {{list}}"
+    },
+    "noSubject": "(no subject)",
+    "none": "(none)",
+    "bodyNotLoaded": "(The original message body was not loaded)",
+    "reply": {
+      "attribution": "On {{date}}, {{name}} wrote:"
+    }
+  }
+}

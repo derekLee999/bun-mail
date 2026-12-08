@@ -1,4 +1,5 @@
 import { KEYCHAIN_SERVICE } from "../config.ts";
+import { AppError } from "../errors.ts";
 import {
   MAX_CHUNKS,
   addGenericPasswordLine,
@@ -57,11 +58,14 @@ function describeFailure(code: number, stderr: Buffer): string {
   // diagnostic value, so drop them.
   const detail = stderr
     .toString("utf8")
-    .replace(/[0-9a-fA-F]{8,}/g, "[已隐去]")
+    .replace(/[0-9a-fA-F]{8,}/g, "[redacted]")
     .replace(/\s+/g, " ")
     .trim();
-  return detail ? `security 退出码 ${code}：${detail.slice(0, 200)}` : `security 退出码 ${code}`;
+  return detail ? `security exit code ${code}: ${detail.slice(0, 200)}` : `security exit code ${code}`;
 }
+
+/** What a keychain item holds; picks the wording of a write failure. */
+type KeychainItem = "password" | "tokens";
 
 /**
  * `security -w` prints printable data as is and anything else as hex, so a
@@ -110,11 +114,15 @@ export function createKeychain(service: string, options: KeychainOptions = {}): 
   const { keychain, run = runSecurity } = options;
   const target = keychain ? [keychain] : [];
 
-  async function add(account: string, data: Buffer, label: string): Promise<void> {
+  async function add(account: string, data: Buffer, item: KeychainItem): Promise<void> {
     const line = `${addGenericPasswordLine(service, account, data, keychain)}\n`;
     const result = await run(["-i"], line);
     if (result.code !== 0) {
-      throw new Error(`无法把${label}写入钥匙串：${describeFailure(result.code, result.stderr)}`);
+      throw new AppError(
+        item === "password" ? "keychain.password_write_failed" : "keychain.tokens_write_failed",
+        { detail: describeFailure(result.code, result.stderr) },
+        500,
+      );
     }
   }
 
@@ -163,21 +171,25 @@ export function createKeychain(service: string, options: KeychainOptions = {}): 
     }
   }
 
-  async function write(account: string, data: Buffer, label: string): Promise<void> {
+  async function write(account: string, data: Buffer, item: KeychainItem): Promise<void> {
     const plan = planWrite(service, account, data, keychain);
     // Chunks first, marker last, so an interrupted first write leaves no
     // entry rather than a half-written one. An interrupted update of an
     // existing chunked entry can leave it unreadable; the checksum in the
     // marker makes that show up as a missing credential, not a wrong one.
     for (const [index, chunk] of plan.chunks.entries()) {
-      await add(chunkAccount(account, index), chunk, label);
+      await add(chunkAccount(account, index), chunk, item);
     }
-    await add(account, plan.main, label);
+    await add(account, plan.main, item);
     await prune(account, plan.chunks.length);
 
     const stored = await read(account);
     if (!stored || !storedMatches(stored, data)) {
-      throw new Error(`${label}写入钥匙串后校验失败`);
+      throw new AppError(
+        item === "password" ? "keychain.password_verify_failed" : "keychain.tokens_verify_failed",
+        undefined,
+        500,
+      );
     }
   }
 
@@ -192,12 +204,12 @@ export function createKeychain(service: string, options: KeychainOptions = {}): 
 
   return {
     async savePassword(account, password) {
-      await write(account, Buffer.from(password, "utf8"), "密码");
+      await write(account, Buffer.from(password, "utf8"), "password");
     },
 
     async getPassword(account) {
       const data = await read(account);
-      if (!data) throw new Error(`钥匙串里找不到 ${account} 的密码`);
+      if (!data) throw new AppError("keychain.password_missing", { email: account }, 400);
       return data.toString("utf8");
     },
 
@@ -206,7 +218,7 @@ export function createKeychain(service: string, options: KeychainOptions = {}): 
     },
 
     async saveOAuthTokens(email, tokens) {
-      await write(oauthAccount(email), Buffer.from(JSON.stringify(tokens), "utf8"), "登录令牌");
+      await write(oauthAccount(email), Buffer.from(JSON.stringify(tokens), "utf8"), "tokens");
     },
 
     async getOAuthTokens(email) {

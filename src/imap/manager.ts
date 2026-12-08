@@ -1,6 +1,7 @@
 import { ImapFlow } from "imapflow";
 import type { ImapFlowOptions } from "imapflow";
 import { existsSync } from "node:fs";
+import type { Notice } from "../../shared/errors.ts";
 import type {
   BatchThreadResult,
   MailboxRole,
@@ -58,7 +59,6 @@ import { getPassword } from "../auth/keychain.ts";
 import {
   getMicrosoftAccessToken,
   MicrosoftOAuthError,
-  MicrosoftReauthRequiredError,
 } from "../auth/microsoft.ts";
 import {
   fetchAndStoreBody,
@@ -83,8 +83,18 @@ import {
   storeTextBody,
 } from "./prefetch.ts";
 import { attachmentParts } from "./structure.ts";
+import { AppError, toNotice } from "../errors.ts";
+import { t } from "../i18n.ts";
 import { errorMessage, log, makeSnippet, sleep, withTimeout } from "../util.ts";
 import { notifyNewMail } from "../notifications.ts";
+
+/**
+ * The API has always answered 500 for a failure raised inside the IMAP runtime
+ * (the route's own checks answer 404 / 400 first), so these errors say so.
+ */
+const RUNTIME_STATUS = 500;
+/** The attachment route reports a failed download as 502. */
+const DOWNLOAD_STATUS = 502;
 
 export type EventSink = (event: Record<string, unknown>) => void;
 
@@ -110,12 +120,15 @@ function storedReplyTo(json: string): Array<{ name?: string; address: string }> 
 /** Role keywords the UI can send instead of a folder path. */
 const MOVE_ROLE_KEYWORDS = new Set(["archive", "inbox", "spam", "trash"]);
 /** Created on servers that have no Archive folder of their own. */
-const ARCHIVE_FOLDER_NAME = "归档";
-const MOVE_ROLE_LABEL: Record<string, string> = {
-  archive: "归档",
-  inbox: "收件箱",
-  spam: "垃圾邮件",
-  trash: "已删除",
+function archiveFolderName(): string {
+  return t("server.mailbox.archive");
+}
+/** The i18n key each role keyword is named by in a message. */
+const MOVE_ROLE_KEY: Record<string, string> = {
+  archive: "@mailbox.role.archive",
+  inbox: "@mailbox.role.inbox",
+  spam: "@mailbox.role.spam",
+  trash: "@mailbox.role.trash",
 };
 
 export interface FlagPatch {
@@ -147,7 +160,7 @@ export interface SaveServerDraftInput {
 export interface SaveServerDraftResult {
   messageId: number;
   threadId: number;
-  warning?: string;
+  warning?: Notice;
 }
 
 export interface ImapCredentials {
@@ -205,22 +218,38 @@ export async function testImapConnection(input: {
   };
   const client = new ImapFlow(imapOptions(servers, credentials));
   try {
-    await withTimeout(client.connect(), 20_000, "连接超时，请检查网络或邮箱设置");
+    await withTimeout(
+      client.connect(),
+      20_000,
+      new AppError("imap.connect_timeout", undefined, RUNTIME_STATUS),
+    );
     const list = await client.list();
     return list.length;
   } catch (error) {
-    const message = errorMessage(error);
     const authFailed = Boolean((error as { authenticationFailed?: boolean })?.authenticationFailed);
-    if (authFailed || /auth|login|credential|invalid|password/i.test(message)) {
+    if (isAuthFailure(error, authFailed)) {
       if (input.accessToken) {
-        throw new Error("Microsoft 登录没有通过邮件服务器验证，请重新登录后再试");
+        throw new AppError("microsoft.imap_auth_failed", undefined, RUNTIME_STATUS);
       }
-      throw new Error("认证失败：请检查邮箱地址，以及应用专用密码/授权码是否有效");
+      throw new AppError("imap.auth_failed", undefined, RUNTIME_STATUS);
     }
     throw error;
   } finally {
     await client.logout().catch(() => {});
   }
+}
+
+/**
+ * Whether a connection failure is a sign-in problem. A Microsoft error always
+ * is; an imapflow failure is only classified by its own text.
+ */
+function isAuthFailure(error: unknown, authenticationFailed: boolean): boolean {
+  if (error instanceof MicrosoftOAuthError) return true;
+  if (error instanceof AppError) return error.code === "imap.auth_failed";
+  return (
+    authenticationFailed ||
+    /auth|login|credential|invalid|password/i.test(errorMessage(error))
+  );
 }
 
 export class AccountRuntime {
@@ -298,7 +327,8 @@ export class AccountRuntime {
       client.on("error", (error: Error) => {
         log("imap", `${this.account.email}: ${error.message}`);
         if (!this.stopped) {
-          this.setStatus({ state: "error", message: error.message });
+          // imapflow's own text; there is no code of ours for it.
+          this.setStatus({ state: "error", message: { code: "internal", message: error.message } });
         }
       });
 
@@ -340,22 +370,14 @@ export class AccountRuntime {
 
       if (BACKGROUND_SYNC) void this.syncSecondaryFolders();
     } catch (error) {
-      const message =
-        error instanceof MicrosoftReauthRequiredError
-          ? "Microsoft 登录已过期，请重新登录"
-          : errorMessage(error);
+      const message = errorMessage(error);
       log("imap", `${this.account.email} connect failed: ${message}`);
       const authFailed = Boolean(
         (error as { authenticationFailed?: boolean })?.authenticationFailed,
       );
       this.setStatus({
-        state:
-          error instanceof MicrosoftOAuthError ||
-          authFailed ||
-          /auth|login|credential|invalid|password|重新登录|配置/i.test(message)
-            ? "auth"
-            : "error",
-        message,
+        state: isAuthFailure(error, authFailed) ? "auth" : "error",
+        message: toNotice(error),
       });
       this.scheduleReconnect();
     }
@@ -586,7 +608,7 @@ export class AccountRuntime {
       const row = getMessageRow(messageId);
       const attachment = getAttachment(attachmentId);
       if (!row || !attachment || attachment.message_id !== messageId) {
-        throw new Error("附件不存在");
+        throw new AppError("attachment.not_found", undefined, DOWNLOAD_STATUS);
       }
       if (attachment.local_path && existsSync(attachment.local_path)) {
         return attachment.local_path;
@@ -600,7 +622,9 @@ export class AccountRuntime {
         lock.release();
       }
       await this.reselectInbox(client);
-      if (!content) throw new Error("服务器上找不到这个附件");
+      if (!content) {
+        throw new AppError("attachment.missing_on_server", undefined, DOWNLOAD_STATUS);
+      }
       return storeAttachmentPart(this.account.id, row, attachment, content);
     });
   }
@@ -621,7 +645,7 @@ export class AccountRuntime {
 
   private requireClient(): ImapFlow {
     if (!this.client) {
-      throw new Error("邮箱连接尚未就绪，请稍后重试或点击重新连接");
+      throw new AppError("imap.not_connected", undefined, RUNTIME_STATUS);
     }
     return this.client;
   }
@@ -678,8 +702,7 @@ export class AccountRuntime {
       }
       return { ...result, added };
     } catch (error) {
-      const message = errorMessage(error);
-      this.setStatus({ state: "error", message });
+      this.setStatus({ state: "error", message: toNotice(error) });
       throw error;
     }
   }
@@ -823,7 +846,7 @@ export class AccountRuntime {
   loadBody(messageId: number): Promise<{ html: string | null; text: string | null }> {
     return this.enqueue(async () => {
       const row = getMessageRow(messageId);
-      if (!row) throw new Error("邮件不存在");
+      if (!row) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
       if (row.body_state === 1) {
         const cached = getMessageBody(row.id);
         if (cached) return cached;
@@ -844,7 +867,7 @@ export class AccountRuntime {
   setFlags(messageId: number, flags: FlagPatch): Promise<void> {
     return this.enqueue(async () => {
       const row = getMessageRow(messageId);
-      if (!row) throw new Error("邮件不存在");
+      if (!row) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
       const client = this.requireClient();
       const lock = await client.getMailboxLock(row.mailbox_path);
       try {
@@ -886,9 +909,9 @@ export class AccountRuntime {
   setThreadFlags(threadId: number, flags: FlagPatch): Promise<void> {
     return this.enqueue(async () => {
       const messages = listMessagesByThread(threadId);
-      if (!messages.length) throw new Error("邮件不存在");
+      if (!messages.length) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
       if (messages.some((message) => message.account_id !== this.account.id)) {
-        throw new Error("邮件不属于该账号");
+        throw new AppError("message.wrong_account", undefined, RUNTIME_STATUS);
       }
 
       const pending = messages.filter((message) => {
@@ -981,7 +1004,7 @@ export class AccountRuntime {
         const serverValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
         if (rows.some((row) => Number(row.uid_validity) !== serverValidity)) {
           void this.syncMailbox(path).catch(() => {});
-          throw new Error("文件夹在服务器上已重建，正在重新同步，请稍后再试");
+          throw new AppError("mailbox.recreated", undefined, RUNTIME_STATUS);
         }
         for (let i = 0; i < rows.length; i += UID_STORE_BATCH) {
           const batch = rows.slice(i, i + UID_STORE_BATCH);
@@ -997,7 +1020,9 @@ export class AccountRuntime {
               uid: true,
               silent: true,
             });
-            if (!stored) throw new Error("服务器没有接受已读标记，请稍后重试");
+            if (!stored) {
+              throw new AppError("imap.flag_store_refused", undefined, RUNTIME_STATUS);
+            }
           }
           updated += markMessagesRead(batch.map((row) => row.id));
         }
@@ -1014,7 +1039,7 @@ export class AccountRuntime {
   deleteMessage(messageId: number): Promise<void> {
     return this.enqueue(async () => {
       const row = getMessageRow(messageId);
-      if (!row) throw new Error("邮件不存在");
+      if (!row) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
       const client = this.requireClient();
       const trash = listMailboxRows(this.account.id).find((box) => box.role === "trash");
       const lock = await client.getMailboxLock(row.mailbox_path);
@@ -1041,8 +1066,8 @@ export class AccountRuntime {
    * Normal messages move to the account's Trash folder so the action stays
    * reversible; drafts and messages that are already in Trash are removed
    * permanently. `options.permanent` skips the move entirely, which is what
-   * the "彻底删除" action in the Trash folder uses. `trashed` tells the UI
-   * which toast to show when the account has no Trash folder.
+   * the "delete permanently" action in the Trash folder uses. `trashed` tells
+   * the UI which toast to show when the account has no Trash folder.
    */
   deleteThread(
     threadId: number,
@@ -1050,9 +1075,9 @@ export class AccountRuntime {
   ): Promise<{ trashed: boolean }> {
     return this.enqueue(async () => {
       const messages = listMessagesByThread(threadId);
-      if (!messages.length) throw new Error("邮件不存在");
+      if (!messages.length) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
       if (messages.some((message) => message.account_id !== this.account.id)) {
-        throw new Error("邮件不属于该账号");
+        throw new AppError("message.wrong_account", undefined, RUNTIME_STATUS);
       }
 
       const permanently = Boolean(options?.permanent);
@@ -1119,7 +1144,9 @@ export class AccountRuntime {
     if (exact) return exact;
 
     const keyword = wanted.toLowerCase();
-    if (!MOVE_ROLE_KEYWORDS.has(keyword)) throw new Error(`找不到文件夹「${wanted}」`);
+    if (!MOVE_ROLE_KEYWORDS.has(keyword)) {
+      throw new AppError("mailbox.move_target_not_found", { name: wanted }, RUNTIME_STATUS);
+    }
     const byRole = boxes.find((box) => box.role === keyword);
     if (byRole) return byRole;
     if (keyword === "archive") {
@@ -1128,7 +1155,11 @@ export class AccountRuntime {
       const all = boxes.find((box) => box.role === "all");
       if (all) return all;
     }
-    throw new Error(`这个账号没有「${MOVE_ROLE_LABEL[keyword] ?? wanted}」文件夹`);
+    throw new AppError(
+      "mailbox.role_missing",
+      { role: MOVE_ROLE_KEY[keyword] ?? wanted },
+      RUNTIME_STATUS,
+    );
   }
 
   /**
@@ -1143,14 +1174,20 @@ export class AccountRuntime {
       if (target.trim().toLowerCase() !== "archive") throw error;
     }
     const client = this.requireClient();
-    const created = await client.mailboxCreate(ARCHIVE_FOLDER_NAME);
+    const created = await client.mailboxCreate(archiveFolderName());
     const list = await client.list();
     replaceMailboxes(this.account.id, toMailboxDescriptors(list));
     const boxes = listMailboxRows(this.account.id);
     const box =
       boxes.find((item) => item.path === created.path) ??
       boxes.find((item) => item.role === "archive");
-    if (!box) throw new Error("「归档」文件夹已创建，但服务器没有列出它，请稍后重试");
+    if (!box) {
+      throw new AppError(
+        "mailbox.archive_not_listed",
+        { role: "@mailbox.role.archive" },
+        RUNTIME_STATUS,
+      );
+    }
     log("imap", `${this.account.email} created archive folder ${box.path}`);
     return box;
   }
@@ -1197,7 +1234,9 @@ export class AccountRuntime {
       try {
         for (const row of group) {
           const result = await client.messageMove(row.uid, target.path, { uid: true });
-          if (!result) throw new Error(`服务器没有接受移动到「${target.name}」`);
+          if (!result) {
+            throw new AppError("imap.move_refused", { name: target.name }, RUNTIME_STATUS);
+          }
           // UIDPLUS reports the new UID; without it the copy is located below.
           const uid = Number(result.uidMap?.get(row.uid) ?? 0);
           const uidValidity = result.uidValidity ? Number(result.uidValidity) : 0;
@@ -1302,9 +1341,9 @@ export class AccountRuntime {
     let needsSync: string | null = null;
     return this.enqueue(async () => {
       const messages = listMessagesByThread(threadId);
-      if (!messages.length) throw new Error("邮件不存在");
+      if (!messages.length) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
       if (messages.some((message) => message.account_id !== this.account.id)) {
-        throw new Error("邮件不属于该账号");
+        throw new AppError("message.wrong_account", undefined, RUNTIME_STATUS);
       }
       const box = await this.resolveTargetMailbox(target);
       const sourcePaths = this.resolveSourcePaths(sources);
@@ -1336,9 +1375,13 @@ export class AccountRuntime {
     let needsSync: string | null = null;
     return this.enqueue(async () => {
       const row = getMessageRow(messageId);
-      if (!row) throw new Error("邮件不存在");
-      if (row.account_id !== this.account.id) throw new Error("邮件不属于该账号");
-      if (row.is_draft || row.role === "drafts") throw new Error("草稿不能移动");
+      if (!row) throw new AppError("message.not_found", undefined, RUNTIME_STATUS);
+      if (row.account_id !== this.account.id) {
+        throw new AppError("message.wrong_account", undefined, RUNTIME_STATUS);
+      }
+      if (row.is_draft || row.role === "drafts") {
+        throw new AppError("draft.not_movable", undefined, RUNTIME_STATUS);
+      }
       const box = await this.resolveTargetMailbox(target);
       const result = await this.moveRows([row], box);
       if (result.lost > 0) needsSync = box.path;
@@ -1362,9 +1405,13 @@ export class AccountRuntime {
   emptyMailbox(path: string): Promise<number> {
     return this.enqueue(async () => {
       const box = getMailboxRow(this.account.id, path);
-      if (!box) throw new Error("文件夹不存在");
+      if (!box) throw new AppError("mailbox.not_found", undefined, RUNTIME_STATUS);
       if (box.role !== "trash" && box.role !== "spam") {
-        throw new Error("只有「已删除」和「垃圾邮件」文件夹可以清空");
+        throw new AppError(
+          "mailbox.empty_unsupported",
+          { trash: "@mailbox.role.trash", spam: "@mailbox.role.spam" },
+          RUNTIME_STATUS,
+        );
       }
       const rows = listMessagesForMailbox(this.account.id, path);
       if (!rows.length) return 0;
@@ -1377,7 +1424,7 @@ export class AccountRuntime {
         // other mail, so refuse instead of deleting the wrong messages.
         const serverValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
         if (rows.some((row) => row.uid > 0 && Number(row.uid_validity) !== serverValidity)) {
-          throw new Error("文件夹在服务器上已重建，正在重新同步，请稍后再试");
+          throw new AppError("mailbox.recreated", undefined, RUNTIME_STATUS);
         }
         const uids = rows.map((row) => Number(row.uid)).filter((uid) => uid > 0);
         for (let index = 0; index < uids.length; index += UID_STORE_BATCH) {
@@ -1385,7 +1432,7 @@ export class AccountRuntime {
             uids.slice(index, index + UID_STORE_BATCH),
             { uid: true },
           );
-          if (!deleted) throw new Error("服务器没有接受删除操作，请稍后重试");
+          if (!deleted) throw new AppError("imap.delete_refused", undefined, RUNTIME_STATUS);
         }
       } finally {
         this.bulkFlagging = false;
@@ -1464,8 +1511,14 @@ export class AccountRuntime {
       const boxes = listMailboxRows(this.account.id);
       const drafts =
         boxes.find((box) => box.role === "drafts") ??
-        boxes.find((box) => /(^|[/.])(drafts|草稿|草稿箱)$/i.test(box.path));
-      if (!drafts) throw new Error("找不到“草稿箱”文件夹");
+        boxes.find((box) => mailboxRole(box.path) === "drafts");
+      if (!drafts) {
+        throw new AppError(
+          "mailbox.role_missing",
+          { role: "@mailbox.role.drafts" },
+          RUNTIME_STATUS,
+        );
+      }
 
       const previous = input.previousMessageId
         ? getMessageRow(input.previousMessageId)
@@ -1492,7 +1545,7 @@ export class AccountRuntime {
           [...flags],
           draftDate,
         );
-        if (!appended) throw new Error("服务器没有接受草稿");
+        if (!appended) throw new AppError("imap.append_refused", undefined, RUNTIME_STATUS);
         if (appended.uidValidity) {
           uidValidity = Number(appended.uidValidity) || uidValidity;
         }
@@ -1509,7 +1562,7 @@ export class AccountRuntime {
           }
         }
         if (!uid) {
-          throw new Error("草稿已上传，但服务器没有返回 UID，请稍后重新同步草稿箱");
+          throw new AppError("imap.append_uid_missing", undefined, RUNTIME_STATUS);
         }
         newId = ingestMessage({
           accountId: this.account.id,
@@ -1538,7 +1591,7 @@ export class AccountRuntime {
         lock.release();
       }
 
-      let warning: string | undefined;
+      let warning: Notice | undefined;
       if (replace && replace.id !== newId) {
         try {
           const previousLock = await client.getMailboxLock(replace.mailbox_path);
@@ -1548,7 +1601,10 @@ export class AccountRuntime {
             previousLock.release();
           }
         } catch (error) {
-          warning = `旧草稿未能从服务器移除：${errorMessage(error)}`;
+          warning = {
+            code: "draft.previous_copy_not_removed",
+            params: { detail: errorMessage(error) },
+          };
           log(
             "imap",
             `${this.account.email} delete previous draft failed: ${errorMessage(error)}`,
@@ -1572,9 +1628,13 @@ export class AccountRuntime {
   deleteDraftMessage(messageId: number): Promise<void> {
     return this.enqueue(async () => {
       const row = getMessageRow(messageId);
-      if (!row) throw new Error("草稿不存在");
-      if (row.account_id !== this.account.id) throw new Error("草稿不属于该账号");
-      if (!row.is_draft && row.role !== "drafts") throw new Error("这不是草稿");
+      if (!row) throw new AppError("draft.not_found", undefined, RUNTIME_STATUS);
+      if (row.account_id !== this.account.id) {
+        throw new AppError("draft.wrong_account", undefined, RUNTIME_STATUS);
+      }
+      if (!row.is_draft && row.role !== "drafts") {
+        throw new AppError("draft.not_a_draft", undefined, RUNTIME_STATUS);
+      }
       const client = this.requireClient();
       const lock = await client.getMailboxLock(row.mailbox_path);
       try {
@@ -1608,9 +1668,13 @@ export class AccountRuntime {
       const boxes = listMailboxRows(this.account.id);
       const sent =
         boxes.find((box) => box.role === "sent") ??
-        boxes.find((box) => /(^|[/.])(sent|sent mail|sent messages|sent items|已发送|已发送邮件)$/i.test(box.path));
+        boxes.find((box) => mailboxRole(box.path) === "sent");
       if (!sent) {
-        throw new Error("找不到“已发送”文件夹");
+        throw new AppError(
+          "mailbox.role_missing",
+          { role: "@mailbox.role.sent" },
+          RUNTIME_STATUS,
+        );
       }
       await client.append(sent.path, Buffer.from(raw, "utf8"), ["\\Seen"], new Date());
       return { path: sent.path };
@@ -1675,7 +1739,7 @@ export class AccountManager {
 
   private requireRuntime(accountId: string): AccountRuntime {
     const runtime = this.runtimes.get(accountId);
-    if (!runtime) throw new Error("账号未启动，请重新连接");
+    if (!runtime) throw new AppError("accounts.not_running", undefined, RUNTIME_STATUS);
     return runtime;
   }
 
@@ -1768,7 +1832,7 @@ export class AccountManager {
     for (const threadId of threadIds) {
       const thread = getThreadRow(threadId);
       if (!thread) {
-        results.push({ threadId, ok: false, error: "会话不存在" });
+        results.push({ threadId, ok: false, error: { code: "thread.not_found" } });
         continue;
       }
       try {
@@ -1784,7 +1848,9 @@ export class AccountManager {
             await runtime.moveThread(threadId, "inbox", options.sources);
             break;
           case "move":
-            if (!options.target) throw new Error("缺少目标文件夹");
+            if (!options.target) {
+              throw new AppError("mailbox.target_required", undefined, RUNTIME_STATUS);
+            }
             await runtime.moveThread(threadId, options.target, options.sources);
             break;
           case "delete":
@@ -1799,11 +1865,11 @@ export class AccountManager {
             await runtime.setThreadFlags(threadId, { isStarred: action === "star" });
             break;
           default:
-            throw new Error("不支持的操作");
+            throw new AppError("thread.action_unsupported", undefined, RUNTIME_STATUS);
         }
         results.push({ threadId, ok: true });
       } catch (error) {
-        results.push({ threadId, ok: false, error: errorMessage(error) });
+        results.push({ threadId, ok: false, error: toNotice(error) });
       }
     }
     return results;

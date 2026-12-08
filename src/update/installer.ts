@@ -11,9 +11,20 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import type { ErrorParams } from "../../shared/errors.ts";
+import { AppError } from "../errors.ts";
 import type { UpdateFeedDownload } from "./feed.ts";
 
-export class UpdateInstallError extends Error {}
+/**
+ * Downloading, verifying or installing the update failed. It only ever reaches
+ * the UI as `UpdateSnapshot.error`, so the HTTP status it carries is not used.
+ */
+export class UpdateInstallError extends AppError {
+  constructor(code: string, params?: ErrorParams) {
+    super(code, params);
+    this.name = "UpdateInstallError";
+  }
+}
 
 export interface DownloadProgress {
   received: number;
@@ -39,7 +50,10 @@ async function runTool(
   const code = await child.exited;
   if (code !== 0 && !options.allowFailure) {
     const detail = (stderr.trim() || stdout.trim()).split("\n")[0] ?? "";
-    throw new UpdateInstallError(`${command} 执行失败${detail ? `：${detail}` : `（退出码 ${code}）`}`);
+    throw new UpdateInstallError("update.command_failed", {
+      command,
+      detail: detail || `exit code ${code}`,
+    });
   }
   return { code, stdout, stderr };
 }
@@ -61,13 +75,13 @@ export async function downloadUpdate(
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new UpdateInstallError(`下载安装包失败：${reason}`);
+    throw new UpdateInstallError("update.download_failed", { detail: reason });
   }
   if (!response.ok) {
-    throw new UpdateInstallError(`下载安装包失败（HTTP ${response.status}）`);
+    throw new UpdateInstallError("update.download_http_error", { status: response.status });
   }
   if (!response.body) {
-    throw new UpdateInstallError("下载安装包失败：服务器返回了空内容");
+    throw new UpdateInstallError("update.download_empty");
   }
 
   const headerTotal = Number(response.headers.get("content-length") ?? "");
@@ -98,7 +112,7 @@ export async function downloadUpdate(
     }
     rmSync(destination, { force: true });
     const reason = error instanceof Error ? error.message : String(error);
-    throw new UpdateInstallError(`下载安装包失败：${reason}`);
+    throw new UpdateInstallError("update.download_failed", { detail: reason });
   }
 
   onProgress?.({ received, total: total ?? received });
@@ -132,9 +146,9 @@ export async function verifyNotarizedDmg(dmgPath: string): Promise<void> {
   );
   if (result.code !== 0) {
     const detail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-1)[0] ?? "";
-    throw new UpdateInstallError(
-      `安装包未通过 Apple 公证校验，已停止安装${detail ? `（${detail}）` : ""}`,
-    );
+    throw new UpdateInstallError("update.notarization_failed", {
+      detail: detail || `exit code ${result.code}`,
+    });
   }
 }
 
@@ -145,7 +159,7 @@ async function verifyMountedApp(appPath: string): Promise<void> {
     { allowFailure: true },
   );
   if (result.code !== 0) {
-    throw new UpdateInstallError("安装包里的 App 未通过 Gatekeeper 校验，已停止安装");
+    throw new UpdateInstallError("update.gatekeeper_failed");
   }
 }
 
@@ -171,15 +185,16 @@ export async function installDmg(
 
     const apps = readdirSync(mountPoint).filter((entry) => entry.endsWith(".app"));
     if (!apps.length) {
-      throw new UpdateInstallError("安装包里没有找到 .app");
+      throw new UpdateInstallError("update.app_not_found");
     }
     const mountedApp = join(mountPoint, apps[0]);
 
     const mountedVersion = await readBundleVersion(mountedApp);
     if (options.expectedVersion && mountedVersion && mountedVersion !== options.expectedVersion) {
-      throw new UpdateInstallError(
-        `安装包版本（${mountedVersion}）与更新信息（${options.expectedVersion}）不一致`,
-      );
+      throw new UpdateInstallError("update.version_mismatch", {
+        installed: mountedVersion,
+        expected: options.expectedVersion,
+      });
     }
     if (verify) await verifyMountedApp(mountedApp);
 
@@ -194,10 +209,15 @@ export async function installDmg(
     try {
       await runTool("/usr/bin/ditto", [mountedApp, staging]);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new UpdateInstallError(
-        `无法写入应用所在目录，请手动安装新版本（${reason}）`,
-      );
+      // The copy step's own failure keeps its raw tool output as the detail;
+      // an `UpdateInstallError`'s message is only its code.
+      const reason =
+        error instanceof UpdateInstallError && typeof error.params?.detail === "string"
+          ? error.params.detail
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      throw new UpdateInstallError("update.install_dir_unwritable", { detail: reason });
     }
     await runTool("/usr/bin/xattr", ["-dr", "com.apple.quarantine", staging], {
       allowFailure: true,
@@ -218,7 +238,7 @@ export async function installDmg(
 
     const installedVersion = await readBundleVersion(targetAppPath);
     if (options.expectedVersion && installedVersion !== options.expectedVersion) {
-      throw new UpdateInstallError("安装后版本校验失败，请手动安装新版本");
+      throw new UpdateInstallError("update.install_verify_failed");
     }
   } finally {
     await runTool("/usr/bin/hdiutil", ["detach", mountPoint], { allowFailure: true });

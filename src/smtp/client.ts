@@ -4,6 +4,8 @@
 
 import { createConnection, isIP, type Socket } from "node:net";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
+import type { ErrorParams } from "../../shared/errors.ts";
+import { AppError } from "../errors.ts";
 
 export type SmtpAuth =
   | { user: string; pass: string }
@@ -41,17 +43,18 @@ type Stage =
   | "quit"
   | "unknown";
 
-export class SmtpError extends Error {
-  readonly stage: Stage;
-  readonly code?: number;
-  readonly detail?: string;
-
-  constructor(message: string, stage: Stage, code?: number, detail?: string) {
-    super(message);
+export class SmtpError extends AppError {
+  constructor(
+    code: string,
+    params: ErrorParams | undefined,
+    readonly stage: Stage,
+    /** The SMTP reply code, when the failure came from a server response. */
+    readonly responseCode?: number,
+    /** The server's own text; the user sees it through `params.detail`. */
+    readonly detail?: string,
+  ) {
+    super(code, params, 502);
     this.name = "SmtpError";
-    this.stage = stage;
-    this.code = code;
-    this.detail = detail;
   }
 }
 
@@ -70,66 +73,50 @@ function responseText(lines: string[]): string {
 
 function smtpFailure(stage: Stage, response: SmtpResponse): SmtpError {
   const server = responseText(response.lines);
+  // Every translation embeds `detail`, so the reply code stands in for a
+  // response that carried no text of its own.
+  const detail = server || `SMTP ${response.code}`;
   if (stage === "auth" || [530, 534, 535, 538].includes(response.code)) {
-    return new SmtpError(
-      `发件服务器认证失败：请检查应用专用密码/授权码是否有效${server ? `（${server}）` : ""}`,
-      "auth",
-      response.code,
-      server,
-    );
+    return new SmtpError("smtp.auth_failed", { detail }, "auth", response.code, server);
   }
   if (response.code === 552 || response.code === 452) {
-    return new SmtpError(
-      `邮件或附件太大，发件服务器拒绝了本次发送${server ? `（${server}）` : ""}`,
-      stage,
-      response.code,
-      server,
-    );
+    return new SmtpError("smtp.message_too_large", { detail }, stage, response.code, server);
   }
   if (stage === "rcpt") {
-    return new SmtpError(
-      `发件服务器拒绝了收件地址${server ? `：${server}` : ""}`,
-      stage,
-      response.code,
-      server,
-    );
+    return new SmtpError("smtp.recipient_rejected", { detail }, stage, response.code, server);
   }
   if (stage === "data") {
-    return new SmtpError(
-      `发件服务器拒收了这封邮件${server ? `：${server}` : ""}`,
-      stage,
-      response.code,
-      server,
-    );
+    return new SmtpError("smtp.message_rejected", { detail }, stage, response.code, server);
   }
-  const label = stage === "greeting" ? "连接" : stage === "mail" ? "发件人" : "服务器";
-  return new SmtpError(
-    `${label}响应异常（${response.code}）${server ? `：${server}` : ""}`,
-    stage,
-    response.code,
-    server,
-  );
+  const code =
+    stage === "greeting"
+      ? "smtp.greeting_rejected"
+      : stage === "mail"
+        ? "smtp.mail_from_rejected"
+        : "smtp.server_response_invalid";
+  const reply = server ? `${response.code}: ${server}` : `${response.code}`;
+  return new SmtpError(code, { detail: reply }, stage, response.code, server);
 }
 
 function networkFailure(stage: Stage, error: unknown, host: string, port: number): SmtpError {
   const code = (error as NodeJS.ErrnoException)?.code ?? "";
   const message = error instanceof Error ? error.message : String(error);
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
-    return new SmtpError(`找不到发件服务器 ${host}，请检查网络连接`, stage);
+    return new SmtpError("smtp.host_not_found", { host }, stage);
   }
   if (code === "ECONNREFUSED") {
-    return new SmtpError(`发件服务器 ${host}:${port} 拒绝连接`, stage);
+    return new SmtpError("smtp.connection_refused", { host, port }, stage);
   }
   if (code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT") {
-    return new SmtpError(`连接发件服务器 ${host} 超时，请稍后重试`, stage);
+    return new SmtpError("smtp.connect_timeout", { host }, stage);
   }
   if (
     /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|EPROTO/i.test(code) ||
     /certificate|tls|ssl/i.test(message)
   ) {
-    return new SmtpError(`发件服务器的 TLS 证书校验失败：${message}`, stage);
+    return new SmtpError("smtp.tls_failed", { detail: message }, stage);
   }
-  return new SmtpError(`发件失败：${message}`, stage);
+  return new SmtpError("send.failed", { detail: message }, stage);
 }
 
 class SmtpConnection {
@@ -188,7 +175,7 @@ class SmtpConnection {
    */
   async upgradeToTls(rejectUnauthorized: boolean): Promise<void> {
     const plain = this.socket;
-    if (!plain) throw new SmtpError("尚未连接发件服务器", "connect");
+    if (!plain) throw new SmtpError("smtp.not_connected", undefined, "connect");
     plain.removeAllListeners("data");
     plain.removeAllListeners("error");
     plain.removeAllListeners("close");
@@ -227,7 +214,7 @@ class SmtpConnection {
     );
     socket.on("close", () => {
       this.closed = true;
-      this.failPending(new SmtpError("发件服务器提前关闭了连接", "unknown"));
+      this.failPending(new SmtpError("smtp.connection_closed", undefined, "unknown"));
     });
   }
 
@@ -282,7 +269,7 @@ class SmtpConnection {
     const queued = this.lines.shift();
     if (queued) return Promise.resolve(queued);
     if (this.closed) {
-      return Promise.reject(new SmtpError("发件服务器关闭了连接", stage));
+      return Promise.reject(new SmtpError("smtp.connection_closed", undefined, stage));
     }
     return new Promise<SmtpResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -290,7 +277,8 @@ class SmtpConnection {
         this.waiter = null;
         reject(
           new SmtpError(
-            `等待发件服务器响应超时（${Math.round(this.timeoutMs / 1000)} 秒）`,
+            "smtp.response_timeout",
+            { seconds: Math.round(this.timeoutMs / 1000) },
             stage,
           ),
         );
@@ -302,7 +290,7 @@ class SmtpConnection {
 
   async command(line: string, stage: Stage): Promise<SmtpResponse> {
     const socket = this.socket;
-    if (!socket) throw new SmtpError("尚未连接发件服务器", "connect");
+    if (!socket) throw new SmtpError("smtp.not_connected", undefined, "connect");
     await new Promise<void>((resolve, reject) => {
       socket.write(`${line}\r\n`, (error) => {
         if (error) reject(networkFailure(stage, error, this.host, this.port));
@@ -314,7 +302,7 @@ class SmtpConnection {
 
   async writeData(message: string): Promise<SmtpResponse> {
     const socket = this.socket;
-    if (!socket) throw new SmtpError("尚未连接发件服务器", "connect");
+    if (!socket) throw new SmtpError("smtp.not_connected", undefined, "connect");
     const normalized = message.replace(/\r?\n/g, "\r\n").replace(/\r\n$/, "");
     const stuffed = normalized
       .split("\r\n")
@@ -339,7 +327,7 @@ class SmtpConnection {
     } catch {
       // ignore
     }
-    this.failPending(new SmtpError("连接已关闭", "unknown"));
+    this.failPending(new SmtpError("smtp.connection_closed", undefined, "unknown"));
   }
 
   destroy(): void {
@@ -362,18 +350,14 @@ async function authenticate(
 ): Promise<void> {
   if ("accessToken" in auth) {
     if (!capabilities.has("XOAUTH2")) {
-      throw new SmtpError("发件服务器没有提供 XOAUTH2 登录方式", "auth");
+      throw new SmtpError("smtp.xoauth2_unsupported", undefined, "auth");
     }
     const token = xoauth2Token(auth.user, auth.accessToken);
     const response = await connection.command(`AUTH XOAUTH2 ${token}`, "auth");
     if (response.code === 334) {
       // The server sent a base64 error challenge; an empty line terminates it.
       await connection.command("", "auth").catch(() => {});
-      throw new SmtpError(
-        "Microsoft 登录没有通过发件服务器验证，请重新登录后再试",
-        "auth",
-        response.code,
-      );
+      throw new SmtpError("smtp.microsoft_auth_rejected", undefined, "auth", response.code);
     }
     if ([235, 503].includes(response.code)) return;
     throw smtpFailure("auth", response);
@@ -381,7 +365,7 @@ async function authenticate(
   const login = capabilities.has("LOGIN");
   const plain = capabilities.has("PLAIN");
   if (!login && !plain) {
-    throw new SmtpError("发件服务器没有提供支持的登录方式", "auth");
+    throw new SmtpError("smtp.auth_mechanism_unsupported", undefined, "auth");
   }
   if (login) {
     let response = await connection.command("AUTH LOGIN", "auth");
@@ -439,7 +423,7 @@ export async function sendSmtp(options: SmtpOptions): Promise<SmtpResult> {
 
     if (options.starttls && options.secure === false) {
       if (!capabilities.has("STARTTLS")) {
-        throw new SmtpError("发件服务器不支持 STARTTLS 加密连接", "ehlo");
+        throw new SmtpError("smtp.starttls_unsupported", undefined, "ehlo");
       }
       response = await connection.command("STARTTLS", "ehlo");
       if (response.code !== 220) throw smtpFailure("ehlo", response);
@@ -470,7 +454,11 @@ export async function sendSmtp(options: SmtpOptions): Promise<SmtpResult> {
       const first = rejected[0];
       const error = smtpFailure("rcpt", first.response);
       throw new SmtpError(
-        `以下收件地址被拒绝：${rejected.map((item) => item.address).join("、")}${error.detail ? `（${error.detail}）` : ""}`,
+        "smtp.recipients_rejected",
+        {
+          addresses: rejected.map((item) => item.address).join(", "),
+          detail: error.detail || `SMTP ${first.response.code}`,
+        },
         "rcpt",
         first.response.code,
         error.detail,

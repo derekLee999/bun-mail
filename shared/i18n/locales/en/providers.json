@@ -1,0 +1,99 @@
+{
+  "providers": {
+    "fields": {
+      "imapHost": "incoming server",
+      "imapPort": "incoming port",
+      "imapSecurity": "incoming server",
+      "smtpHost": "outgoing server",
+      "smtpPort": "outgoing port",
+      "smtpSecurity": "outgoing server"
+    },
+    "gmail": {
+      "name": "Gmail",
+      "authLabel": "App password",
+      "authHint": "Use an app password, not your Google account password",
+      "help": "Gmail does not accept your regular password. Turn on 2-Step Verification under Google account → Security, then create an “App password” and paste the 16-character password here.",
+      "steps": [
+        {
+          "text": "Turn on 2-Step Verification in your Google account",
+          "action": "Open settings"
+        },
+        {
+          "text": "Create a 16-character app password",
+          "action": "Create one"
+        }
+      ]
+    },
+    "outlook": {
+      "name": "Outlook",
+      "authLabel": "Microsoft sign-in",
+      "authHint": "Sign in with your Microsoft account; no password needed",
+      "help": "Outlook, Hotmail and Microsoft 365 accounts all sign in through Microsoft. Personal and work or school accounts use the same entry point; if your administrator blocks third-party mail clients, the consent page says so.",
+      "steps": [
+        {
+          "text": "Sign in to the Microsoft account you want to add on the page that opens",
+          "action": "Open sign-in page"
+        },
+        {
+          "text": "Allow Bun Mail to read, organize and send mail",
+          "action": "About permissions"
+        }
+      ]
+    },
+    "icloud": {
+      "name": "iCloud Mail",
+      "authLabel": "App-specific password",
+      "authHint": "Use an app-specific password from your Apple account, not your login password",
+      "help": "iCloud Mail needs two-factor authentication turned on first. Then create an “App-specific password” on your Apple account page. If Mail is not enabled for the account, turn on “iCloud Mail” in iPhone/iPad Settings or on iCloud.com first.",
+      "steps": [
+        {
+          "text": "Sign in to your Apple account and open “Sign-In and Security”",
+          "action": "Open Apple account"
+        },
+        {
+          "text": "Create an app-specific password (looks like xxxx-xxxx-xxxx-xxxx)",
+          "action": "Create one"
+        }
+      ]
+    },
+    "qq": {
+      "name": "QQ Mail",
+      "authLabel": "Authorization code",
+      "authHint": "Use the authorization code, not your QQ login password",
+      "help": "In QQ Mail → Settings → Account and Security → POP3/IMAP Service, turn on IMAP and generate an “authorization code”, then use it instead of your login password. The code has 16 letters and can be generated again if you forget it.",
+      "steps": [
+        {
+          "text": "Turn on the IMAP/SMTP service in QQ Mail settings",
+          "action": "Open settings"
+        },
+        {
+          "text": "Send the text message as prompted to get a 16-character authorization code",
+          "action": "Get one"
+        }
+      ]
+    },
+    "163": {
+      "name": "163 Mail",
+      "authLabel": "Authorization code",
+      "authHint": "Use the authorization code, not your mail login password",
+      "help": "In 163 Mail → Settings → POP3/SMTP/IMAP, turn on the IMAP service and generate an “authorization code”. The first time you may also have to confirm the IMAP login on the web; the code is shown only once.",
+      "steps": [
+        {
+          "text": "Turn on the IMAP/SMTP service in 163 Mail settings",
+          "action": "Open settings"
+        },
+        {
+          "text": "Scan the QR code to verify, then generate a client authorization code",
+          "action": "Get one"
+        }
+      ]
+    },
+    "imap": {
+      "name": "Other (IMAP)",
+      "authLabel": "Password or authorization code",
+      "authHint": "Enter the IMAP / SMTP servers manually",
+      "help": "Enter the IMAP and SMTP settings from your mail provider. The username is usually your full email address; if the provider requires an app password or authorization code, put it in the password field. When unsure, search the provider's help center for “IMAP settings”.",
+      "steps": []
+    }
+  }
+}

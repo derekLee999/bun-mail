@@ -1,0 +1,111 @@
+{
+  "app": {
+    "filter": {
+      "all": "全部",
+      "unread": "未读"
+    },
+    "title": {
+      "search": "搜索：{{query}}",
+      "unified": "统一收件箱",
+      "sent": "已发送",
+      "flagged": "红旗邮件",
+      "inbox": "收件箱",
+      "folder": "文件夹"
+    },
+    "toast": {
+      "markedUnread": "已标记为未读",
+      "markedRead": "已标记为已读",
+      "markAllPartial_other": "部分账号未能标为已读：{{failed}}（{{error}}）",
+      "markedAllRead_other": "已将 {{count}} 封邮件标为已读",
+      "noUnread": "没有未读邮件",
+      "permanentlyDeleted": "邮件已彻底删除",
+      "movedToTrash": "邮件已移到「{{folder}}」",
+      "deleted": "邮件已删除",
+      "draftDeleted": "草稿已删除",
+      "attachmentsSkipped_other": "部分附件超过大小限制，已跳过 {{count}} 个",
+      "attachmentsFailed": "部分附件未能加载",
+      "movedTo": "已移动到「{{folder}}」",
+      "emptied_other": "已清空 {{count}} 封邮件",
+      "draftNotFound": "找不到草稿",
+      "nothingToExport": "还没有可导出的账号",
+      "imported_other": "已导入 {{count}} 个账号",
+      "accountAdded": "已添加 {{email}}",
+      "reconnecting": "正在重新连接 {{email}}",
+      "copied": "已复制 {{email}}",
+      "copyFailed": "复制失败，请手动选择账号地址",
+      "avatarUpdated": "已更新 {{email}} 的头像",
+      "accountRemoved": "已移除 {{email}}",
+      "archived": "邮件已归档",
+      "notSpamRestored": "这不是垃圾邮件，已移回收件箱",
+      "markedSpam": "已标记为垃圾邮件",
+      "restoredInbox": "已恢复到收件箱",
+      "sentTo": "邮件已发送给 {{names}}",
+      "sentToMore_other": " 等 {{count}} 人",
+      "sent": "邮件已发送",
+      "accountRenamed": "账号名称已更新",
+      "reauthUpdated": "已更新 {{email}} 的登录授权，正在重新连接"
+    },
+    "confirm": {
+      "delete": "删除",
+      "permanentDeleteTitle": "彻底删除邮件",
+      "permanentDeleteMessage": "彻底删除后无法恢复。",
+      "permanentDeleteConfirm": "彻底删除",
+      "permanentDeleteThreads_other": "彻底删除选中的 {{count}} 个会话？删除后无法恢复。",
+      "deleteDraftTitle": "删除草稿",
+      "deleteDraftMessage": "删除后无法恢复。",
+      "deleteDraftConfirm": "删除草稿",
+      "deleteMessageTitle": "删除邮件",
+      "deleteMessageMessage": "邮件会移动到垃圾箱。",
+      "emptyTrashTitle": "清空垃圾箱",
+      "emptyTrashMessage": "垃圾箱里的邮件会被永久删除，无法恢复。",
+      "emptyTrashConfirm": "清空",
+      "removeAccountTitle": "移除账号",
+      "removeAccountMessage": "移除 {{email}}？本地缓存的邮件也会删除。",
+      "removeAccountConfirm": "移除"
+    },
+    "empty": {
+      "noMatchUnread": "没有匹配的未读邮件",
+      "noMatch": "没有匹配的邮件",
+      "noUnread": "没有未读邮件",
+      "inboxEmpty": "收件箱是空的",
+      "noFlagged": "没有红旗邮件",
+      "empty": "这里还没有邮件",
+      "hintSearch": "换个关键词试试。",
+      "hintUnread": "再点一次筛选按钮可以查看全部邮件。",
+      "hintFlagged": "在邮件上点红旗，即可把收件箱里的邮件设为红旗。",
+      "hintDefault": "新邮件会在后台自动同步到这里。"
+    },
+    "list": {
+      "markAllRead": "全部标为已读",
+      "emptyTrash": "清空垃圾箱",
+      "searchPlaceholder": "搜索邮件（/ 聚焦）",
+      "clear": "清除",
+      "filterAria": "邮件筛选：{{label}}",
+      "filterTitle": "点击切换：全部 ↔ 未读"
+    },
+    "batch": {
+      "toolbar": "批量操作",
+      "selected_other": "已选 {{count}} 项",
+      "selectAll": "全选本页",
+      "clear": "取消选择",
+      "archive": "归档",
+      "moveTo": "移动到…",
+      "notSpam": "这不是垃圾",
+      "spam": "标记为垃圾",
+      "restore": "恢复到收件箱",
+      "markRead": "标为已读",
+      "markUnread": "标为未读",
+      "star": "星标",
+      "deletePermanent": "彻底删除",
+      "delete": "删除"
+    },
+    "backendError": "无法连接本地服务：{{error}}",
+    "retry": "重试",
+    "welcome": {
+      "title": "你的本地邮箱",
+      "subtitle": "多账号收信、离线可读、全文搜索，也可以直接写信、发信。",
+      "addAccount": "添加邮箱账号",
+      "credentials": "凭据保存在 macOS 钥匙串；邮件只缓存在本机。"
+    }
+  }
+}

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { join, resolve } from "node:path";
+import { NO_SUBJECT_SENTINEL } from "../shared/types.ts";
 import type {
   Account,
   CreateAccountInput,
@@ -86,30 +87,24 @@ import {
   getMicrosoftAccessToken,
   getMicrosoftOAuthConfig,
   MicrosoftOAuthError,
-  MicrosoftReauthRequiredError,
   pollDeviceFlow,
   saveMicrosoftTokens,
   setMicrosoftClientId,
   startDeviceFlow,
 } from "./auth/microsoft.ts";
 import { AccountManager, testImapConnection, type FlagPatch } from "./imap/manager.ts";
-import { markAllRead, MarkAllReadError } from "./imap/read-all.ts";
-import {
-  BmailError,
-} from "./accounts/bmail.ts";
+import { markAllRead } from "./imap/read-all.ts";
 import {
   exportAccountBackup,
   importAccountBackup,
 } from "./accounts/transfer.ts";
 import { UpdateManager } from "./update/manager.ts";
 import {
-  AutostartError,
   getAutostartStatus,
   setAutostartEnabled,
 } from "./autostart.ts";
 import {
   getNotificationSettings,
-  NotificationSettingsError,
   refreshDockBadge,
   saveNotificationSettings,
   sendTestNotification,
@@ -125,15 +120,18 @@ import {
 } from "./imap/providers.ts";
 import { buildMessage, parseRecipientList } from "./smtp/mime.ts";
 import { sendSmtp, SmtpError } from "./smtp/client.ts";
+import { AppError, toNotice } from "./errors.ts";
 import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from "./util.ts";
 import { ByteLruCache } from "./util/lru-cache.ts";
 import { closeDb, getDb, initDb } from "./db/index.ts";
 import { idleForMs, shouldSuspendSync, shouldTrimCaches, type IdleWindow } from "./idle.ts";
 import { isTranslateTarget, type AiConfigInput } from "../shared/translate.ts";
+import type { ErrorParams, Notice } from "../shared/errors.ts";
+import { isLocale } from "../shared/i18n/index.ts";
+import { serverLocale, setServerLocale } from "./i18n.ts";
 import { BMAIL_MAX_FILE_BYTES } from "../shared/bmail.ts";
 import { senderNameFor as resolveSenderName } from "../shared/account.ts";
 import {
-  AiConfigError,
   clearAi,
   disableAi,
   getAiStatus,
@@ -145,7 +143,6 @@ import {
   translateSegments,
 } from "./translate/index.ts";
 import {
-  SignatureError,
   createSignature,
   deleteSignature,
   setSignatureBelowQuote,
@@ -215,8 +212,41 @@ function json(data: unknown, status = 200, extra: Record<string, string> = {}): 
   });
 }
 
-function fail(message: string, status = 400, extra: Record<string, string> = {}): Response {
-  return json({ error: message }, status, extra);
+/**
+ * A failed response: a code the UI phrases through `errors.<code>`, plus the
+ * values it interpolates. `message` is only for untranslatable detail.
+ */
+function fail(
+  code: string,
+  status = 400,
+  extra: Record<string, string> = {},
+  params?: ErrorParams,
+  message?: string,
+): Response {
+  const error: Notice = { code };
+  if (params) error.params = params;
+  if (message) error.message = message;
+  return json({ error }, status, extra);
+}
+
+/**
+ * Turns anything a route caught into a response. An `AppError` keeps its own
+ * code and status; everything else (an imapflow / SMTP / TLS failure, a bug) is
+ * `internal` with the raw text kept in `message`.
+ */
+function failFromError(
+  error: unknown,
+  cors: Record<string, string>,
+  status = 500,
+): Response {
+  const notice = toNotice(error);
+  return fail(
+    notice.code,
+    error instanceof AppError ? error.status : status,
+    cors,
+    notice.params,
+    notice.message,
+  );
 }
 
 /** The From name recipients will see; an unset sender name follows the label. */
@@ -442,7 +472,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       accountEmail: row.account_email,
       accountColor: row.account_color,
       accountProvider: row.account_provider as ProviderId,
-      subject: row.subject || "(无主题)",
+      subject: row.subject || NO_SUBJECT_SENTINEL,
       snippet: row.snippet,
       participants: visibleParticipants.length ? visibleParticipants : participants,
       lastDate: row.last_date,
@@ -531,7 +561,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (method === "POST" || method === "PATCH" || method === "DELETE") {
         const origin = request.headers.get("origin");
         if (origin && !CORS_ORIGINS.has(origin)) {
-          return fail("forbidden origin", 403, cors);
+          return fail("request.forbidden_origin", 403, cors);
         }
         if (method !== "DELETE") {
           const length = request.headers.get("content-length") ?? "0";
@@ -540,7 +570,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             Boolean(request.headers.get("transfer-encoding"));
           const type = (request.headers.get("content-type") ?? "").toLowerCase();
           if (hasBody && !type.startsWith("application/json")) {
-            return fail("content-type must be application/json", 415, cors);
+            return fail("request.json_required", 415, cors);
           }
         }
       }
@@ -560,10 +590,25 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           visible?: unknown;
         } | null;
         if (typeof body?.visible !== "boolean") {
-          return fail("visible 必须是布尔值", 400, cors);
+          return fail("request.visible_invalid", 400, cors);
         }
         setWindowVisible(body.visible);
         return json({ ok: true, idle: idleSnapshot() }, 200, cors);
+      }
+
+      // The web layer reports the language it resolved (system or chosen), so
+      // the sidecar phrases its own texts and the shell's menu agree with it.
+      if (pathname === "/api/locale" && method === "GET") {
+        return json({ locale: serverLocale() }, 200, cors);
+      }
+
+      if (pathname === "/api/locale" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          locale?: unknown;
+        } | null;
+        if (!isLocale(body?.locale)) return fail("locale.invalid", 400, cors);
+        setServerLocale(body.locale);
+        return json({ ok: true, locale: serverLocale() }, 200, cors);
       }
 
       if (pathname === "/api/events" && method === "GET") {
@@ -600,13 +645,12 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           enabled?: unknown;
         } | null;
         if (typeof body?.enabled !== "boolean") {
-          return fail("enabled 必须是布尔值", 400, cors);
+          return fail("request.enabled_invalid", 400, cors);
         }
         try {
           return json(setAutostartEnabled(body.enabled, autostartOptions), 200, cors);
         } catch (error) {
-          if (error instanceof AutostartError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -621,8 +665,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           refreshDockBadge();
           return json(saved, 200, cors);
         } catch (error) {
-          if (error instanceof NotificationSettingsError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -648,8 +691,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           createSignature(body ?? {});
           return json(signatureState(), 201, cors);
         } catch (error) {
-          if (error instanceof SignatureError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -660,7 +702,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           signatureId?: unknown;
         } | null;
         const kind = body?.kind === "new" || body?.kind === "reply" ? body.kind : null;
-        if (!kind) return fail("kind 必须是 new 或 reply", 400, cors);
+        if (!kind) return fail("signature.kind_invalid", 400, cors);
         const signatureId =
           body?.signatureId === null || body?.signatureId === undefined
             ? null
@@ -669,8 +711,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           setSignatureDefault(String(body?.accountId ?? ""), kind, signatureId);
           return json(signatureState(), 200, cors);
         } catch (error) {
-          if (error instanceof SignatureError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -679,7 +720,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           belowQuote?: unknown;
         } | null;
         if (typeof body?.belowQuote !== "boolean") {
-          return fail("belowQuote 必须是布尔值", 400, cors);
+          return fail("request.below_quote_invalid", 400, cors);
         }
         setSignatureBelowQuote(body.belowQuote);
         return json(signatureState(), 200, cors);
@@ -695,8 +736,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           updateSignature(decodeURIComponent(signatureMatch[1]), body ?? {});
           return json(signatureState(), 200, cors);
         } catch (error) {
-          if (error instanceof SignatureError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -705,15 +745,14 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           deleteSignature(decodeURIComponent(signatureMatch[1]));
           return json(signatureState(), 200, cors);
         } catch (error) {
-          if (error instanceof SignatureError) return fail(error.message, 404, cors);
-          throw error;
+          return failFromError(error, cors, 404);
         }
       }
 
       if (!pathname.startsWith("/api/")) {
         const staticResponse = serveStatic(pathname);
         if (staticResponse) return staticResponse;
-        return fail("not found", 404, cors);
+        return fail("request.not_found", 404, cors);
       }
 
       // ---------------------------------------------------------- accounts
@@ -728,15 +767,15 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const password = body.password ?? "";
         const provider = body.provider as ProviderId;
         if (!PROVIDER_ORDER.includes(provider)) {
-          return fail("暂不支持该邮箱服务商", 400, cors);
+          return fail("accounts.provider_unsupported", 400, cors);
         }
         if (isOAuthProvider(provider)) {
-          return fail("Outlook 账号请使用「使用 Microsoft 登录」添加", 400, cors);
+          return fail("accounts.oauth_required", 400, cors);
         }
-        if (!email.includes("@")) return fail("请输入有效邮箱地址", 400, cors);
-        if (!password) return fail("请输入密码或授权码", 400, cors);
+        if (!email.includes("@")) return fail("accounts.email_invalid", 400, cors);
+        if (!password) return fail("accounts.password_required", 400, cors);
         if (listAccountRows().some((account) => account.email === email)) {
-          return fail("这个邮箱已经添加过了", 409, cors);
+          return fail("accounts.already_exists", 409, cors);
         }
 
         let servers: ServerSettings | undefined;
@@ -744,7 +783,9 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           try {
             servers = normalizeCustomServers(body.servers, email);
           } catch (error) {
-            if (error instanceof ServerSettingsError) return fail(error.message, 400, cors);
+            if (error instanceof ServerSettingsError) {
+              return fail(error.code, 400, cors, error.params);
+            }
             throw error;
           }
         }
@@ -754,16 +795,16 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           avatar &&
           (avatar.length > MAX_ACCOUNT_AVATAR_CHARS || !ACCOUNT_AVATAR_PATTERN.test(avatar))
         ) {
-          return fail("头像格式无效，请重新选择图片", 400, cors);
+          return fail("accounts.avatar_invalid", 400, cors);
         }
 
         const displayName = (body.displayName ?? "").trim() || email.split("@")[0];
         const senderName = typeof body.senderName === "string" ? body.senderName.trim() : "";
         if (displayName.length > 60) {
-          return fail("显示名称不能超过 60 个字符", 400, cors);
+          return fail("accounts.display_name_too_long", 400, cors, { max: 60 });
         }
         if (senderName.length > 60) {
-          return fail("发件人名称不能超过 60 个字符", 400, cors);
+          return fail("accounts.sender_name_too_long", 400, cors, { max: 60 });
         }
 
         await testImapConnection({ email, provider, password, servers });
@@ -812,14 +853,13 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           password?: unknown;
         } | null;
         if (typeof body?.password !== "string") {
-          return fail("请设置备份密码", 400, cors);
+          return fail("bmail.password_required", 400, cors);
         }
         try {
           const result = await exportAccountBackup(listAccountRows(), body.password);
           return json(result, 200, cors);
         } catch (error) {
-          if (error instanceof BmailError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -829,13 +869,15 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           password?: unknown;
         } | null;
         if (typeof body?.content !== "string" || !body.content) {
-          return fail("请选择 .bmail 备份文件", 400, cors);
+          return fail("bmail.file_required", 400, cors);
         }
         if (Buffer.byteLength(body.content) > BMAIL_MAX_FILE_BYTES) {
-          return fail("备份文件超过 32 MB，无法导入", 400, cors);
+          return fail("bmail.file_too_large", 400, cors, {
+            max: BMAIL_MAX_FILE_BYTES / 1024 / 1024,
+          });
         }
         if (typeof body.password !== "string" || !body.password) {
-          return fail("请输入备份密码", 400, cors);
+          return fail("bmail.open_password_required", 400, cors);
         }
         try {
           const result = await importAccountBackup(
@@ -845,8 +887,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           );
           return json(result, 200, cors);
         } catch (error) {
-          if (error instanceof BmailError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -854,7 +895,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (accountMatch && method === "DELETE") {
         const id = accountMatch[1];
         const row = getAccountRow(id);
-        if (!row) return fail("账号不存在", 404, cors);
+        if (!row) return fail("accounts.not_found", 404, cors);
         manager.stop(id);
         await deletePassword(row.email).catch(() => {});
         await deleteOAuthTokens(row.email).catch(() => {});
@@ -867,7 +908,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (reconnectMatch && method === "POST") {
         const id = reconnectMatch[1];
         const row = getAccountRow(id);
-        if (!row) return fail("账号不存在", 404, cors);
+        if (!row) return fail("accounts.not_found", 404, cors);
         manager.start(row);
         return json({ ok: true }, 200, cors);
       }
@@ -876,14 +917,14 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (passwordMatch && method === "POST") {
         const id = passwordMatch[1];
         const row = getAccountRow(id);
-        if (!row) return fail("账号不存在", 404, cors);
+        if (!row) return fail("accounts.not_found", 404, cors);
         const provider = row.provider as ProviderId;
         if (isOAuthProvider(provider)) {
-          return fail("Outlook 账号请使用「重新登录 Microsoft」更新授权", 400, cors);
+          return fail("accounts.oauth_reauth_required", 400, cors);
         }
         const body = (await request.json()) as { password?: string };
         const password = body.password ?? "";
-        if (!password) return fail("请输入密码或授权码", 400, cors);
+        if (!password) return fail("accounts.password_required", 400, cors);
         await testImapConnection({
           email: row.email,
           password,
@@ -909,8 +950,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             cors,
           );
         } catch (error) {
-          if (error instanceof MicrosoftOAuthError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
       }
 
@@ -927,9 +967,9 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         if (mode === "reauth") {
           const accountId = typeof body.accountId === "string" ? body.accountId : "";
           account = getAccountRow(accountId);
-          if (!account) return fail("账号不存在", 404, cors);
+          if (!account) return fail("accounts.not_found", 404, cors);
           if (account.provider !== "outlook") {
-            return fail("这个账号不需要 Microsoft 登录", 400, cors);
+            return fail("accounts.microsoft_not_needed", 400, cors);
           }
         }
         const avatar = typeof body.avatar === "string" ? body.avatar.trim() : "";
@@ -937,20 +977,23 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           avatar &&
           (avatar.length > MAX_ACCOUNT_AVATAR_CHARS || !ACCOUNT_AVATAR_PATTERN.test(avatar))
         ) {
-          return fail("头像格式无效，请重新选择图片", 400, cors);
+          return fail("accounts.avatar_invalid", 400, cors);
         }
         const displayName =
           typeof body.displayName === "string" ? body.displayName.trim() : "";
         const senderName = typeof body.senderName === "string" ? body.senderName.trim() : "";
-        if (displayName.length > 60) return fail("显示名称不能超过 60 个字符", 400, cors);
-        if (senderName.length > 60) return fail("发件人名称不能超过 60 个字符", 400, cors);
+        if (displayName.length > 60) {
+          return fail("accounts.display_name_too_long", 400, cors, { max: 60 });
+        }
+        if (senderName.length > 60) {
+          return fail("accounts.sender_name_too_long", 400, cors, { max: 60 });
+        }
 
         let flow: Awaited<ReturnType<typeof startDeviceFlow>>;
         try {
           flow = await startDeviceFlow();
         } catch (error) {
-          if (error instanceof MicrosoftOAuthError) return fail(error.message, 400, cors);
-          throw error;
+          return failFromError(error, cors, 400);
         }
         pruneOAuthFlows();
         const flowId = crypto.randomUUID();
@@ -982,10 +1025,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const body = (await request.json()) as { flowId?: unknown };
         const flowId = typeof body.flowId === "string" ? body.flowId : "";
         const flow = pendingOAuthFlows.get(flowId);
-        if (!flow) return fail("登录会话已失效，请重新开始", 410, cors);
+        if (!flow) return fail("microsoft.flow_expired", 410, cors);
         if (Date.now() >= flow.expiresAt) {
           pendingOAuthFlows.delete(flowId);
-          return fail("登录码已过期，请重新开始", 410, cors);
+          return fail("microsoft.device_code_expired", 410, cors);
         }
         if (Date.now() < flow.nextPollAt) {
           return json(
@@ -1003,12 +1046,11 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           result = await pollDeviceFlow(flow.deviceCode);
         } catch (error) {
           if (error instanceof MicrosoftOAuthError) {
-            if (error.code === "expired_token" || error.code === "access_denied") {
+            if (error.kind === "expired_token" || error.kind === "access_denied") {
               pendingOAuthFlows.delete(flowId);
             }
-            return fail(error.message, 400, cors);
           }
-          throw error;
+          return failFromError(error, cors, 400);
         }
         if (result.status === "pending") {
           flow.nextPollAt = Date.now() + flow.intervalMs;
@@ -1033,13 +1075,9 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
         if (flow.mode === "reauth" && flow.accountId) {
           const account = getAccountRow(flow.accountId);
-          if (!account) return fail("账号不存在", 404, cors);
+          if (!account) return fail("accounts.not_found", 404, cors);
           if (identity.email !== account.email) {
-            return fail(
-              `请使用 ${account.email} 对应的 Microsoft 账号登录`,
-              400,
-              cors,
-            );
+            return fail("microsoft.account_mismatch", 400, cors, { email: account.email });
           }
           try {
             await testImapConnection({
@@ -1048,11 +1086,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
               accessToken: tokens.accessToken,
             });
           } catch (error) {
-            return fail(
-              `Microsoft 登录成功，但邮箱连接失败：${errorMessage(error)}`,
-              502,
-              cors,
-            );
+            return fail("microsoft.connect_failed", 502, cors, { detail: errorMessage(error) });
           }
           await saveMicrosoftTokens(account.email, tokens);
           manager.stop(account.id);
@@ -1062,7 +1096,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
         const email = identity.email;
         if (listAccountRows().some((item) => item.email === email)) {
-          return fail("这个邮箱已经添加过了", 409, cors);
+          return fail("accounts.already_exists", 409, cors);
         }
         try {
           await testImapConnection({
@@ -1071,11 +1105,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             accessToken: tokens.accessToken,
           });
         } catch (error) {
-          return fail(
-            `Microsoft 登录成功，但邮箱连接失败：${errorMessage(error)}`,
-            502,
-            cors,
-          );
+          return fail("microsoft.connect_failed", 502, cors, { detail: errorMessage(error) });
         }
         const row: AccountRow = {
           id: crypto.randomUUID(),
@@ -1112,21 +1142,23 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (nameMatch && method === "POST") {
         const id = nameMatch[1];
         const row = getAccountRow(id);
-        if (!row) return fail("账号不存在", 404, cors);
+        if (!row) return fail("accounts.not_found", 404, cors);
         const body = (await request.json()) as {
           displayName?: string;
           senderName?: unknown;
         };
         const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
-        if (!displayName) return fail("显示名称不能为空", 400, cors);
-        if (displayName.length > 60) return fail("显示名称不能超过 60 个字符", 400, cors);
+        if (!displayName) return fail("accounts.display_name_required", 400, cors);
+        if (displayName.length > 60) {
+          return fail("accounts.display_name_too_long", 400, cors, { max: 60 });
+        }
         // An omitted senderName keeps the current value; an explicit empty
         // string clears it so the display name is used again.
         let senderName = row.sender_name;
         if (typeof body.senderName === "string") {
           senderName = body.senderName.trim();
           if (senderName.length > 60) {
-            return fail("发件人名称不能超过 60 个字符", 400, cors);
+            return fail("accounts.sender_name_too_long", 400, cors, { max: 60 });
           }
         }
         updateAccountNames(id, displayName, senderName);
@@ -1141,14 +1173,14 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (avatarMatch && method === "POST") {
         const id = avatarMatch[1];
         const row = getAccountRow(id);
-        if (!row) return fail("账号不存在", 404, cors);
+        if (!row) return fail("accounts.not_found", 404, cors);
         const body = (await request.json()) as { avatar?: string };
         const avatar = typeof body.avatar === "string" ? body.avatar.trim() : "";
         if (
           avatar &&
           (avatar.length > MAX_ACCOUNT_AVATAR_CHARS || !ACCOUNT_AVATAR_PATTERN.test(avatar))
         ) {
-          return fail("头像格式无效，请重新选择图片", 400, cors);
+          return fail("accounts.avatar_invalid", 400, cors);
         }
         updateAccountAvatar(id, avatar);
         return json(accountView({ ...row, avatar }), 200, cors);
@@ -1197,8 +1229,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           );
           return json({ ok: true, ...result }, 200, cors);
         } catch (error) {
-          if (error instanceof MarkAllReadError) return fail(error.message, error.status, cors);
-          throw error;
+          return failFromError(error, cors);
         }
       }
 
@@ -1210,8 +1241,8 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         } | null;
         const accountId = typeof body?.accountId === "string" ? body.accountId : "";
         const path = typeof body?.path === "string" ? body.path : "";
-        if (!accountId || !path) return fail("缺少账号或文件夹", 400, cors);
-        if (!getMailboxRow(accountId, path)) return fail("文件夹不存在", 404, cors);
+        if (!accountId || !path) return fail("mailbox.account_or_path_required", 400, cors);
+        if (!getMailboxRow(accountId, path)) return fail("mailbox.not_found", 404, cors);
         const deleted = await manager.emptyMailbox(accountId, path);
         return json({ ok: true, deleted }, 200, cors);
       }
@@ -1250,7 +1281,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (threadMatch && method === "GET") {
         const threadId = Number(threadMatch[1]);
         const thread = getThreadRow(threadId);
-        if (!thread) return fail("会话不存在", 404, cors);
+        if (!thread) return fail("thread.not_found", 404, cors);
         const messages = listMessagesByThread(threadId).map(messageView);
         const detail: ThreadDetail = { thread: threadView(thread), messages };
         return json(detail, 200, cors);
@@ -1262,7 +1293,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (threadFlagsMatch && method === "POST") {
         const threadId = Number(threadFlagsMatch[1]);
         const thread = getThreadRow(threadId);
-        if (!thread) return fail("会话不存在", 404, cors);
+        if (!thread) return fail("thread.not_found", 404, cors);
         const patch = (await request.json()) as FlagPatch;
         await manager.setThreadFlags(thread.account_id, threadId, patch);
         return json({ ok: true }, 200, cors);
@@ -1272,7 +1303,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (threadDeleteMatch && method === "POST") {
         const threadId = Number(threadDeleteMatch[1]);
         const thread = getThreadRow(threadId);
-        if (!thread) return fail("会话不存在", 404, cors);
+        if (!thread) return fail("thread.not_found", 404, cors);
         const body = (await request.json().catch(() => ({}))) as {
           permanent?: boolean;
         };
@@ -1286,13 +1317,13 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (threadMoveMatch && method === "POST") {
         const threadId = Number(threadMoveMatch[1]);
         const thread = getThreadRow(threadId);
-        if (!thread) return fail("会话不存在", 404, cors);
+        if (!thread) return fail("thread.not_found", 404, cors);
         const body = (await request.json().catch(() => null)) as {
           target?: unknown;
           sources?: unknown;
         } | null;
         const target = typeof body?.target === "string" ? body.target.trim() : "";
-        if (!target) return fail("缺少目标文件夹", 400, cors);
+        if (!target) return fail("mailbox.target_required", 400, cors);
         const result = await manager.moveThread(
           thread.account_id,
           threadId,
@@ -1321,10 +1352,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
               ),
             ].slice(0, 200)
           : [];
-        if (!threadIds.length) return fail("没有选中任何会话", 400, cors);
+        if (!threadIds.length) return fail("thread.none_selected", 400, cors);
         const action = typeof body?.action === "string" ? body.action : "";
         if (!THREAD_ACTIONS.has(action as ThreadAction)) {
-          return fail("不支持的操作", 400, cors);
+          return fail("thread.action_unsupported", 400, cors);
         }
         const results = await manager.batchThreads(threadIds, action as ThreadAction, {
           target: typeof body?.target === "string" ? body.target : undefined,
@@ -1341,10 +1372,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         try {
           target = new URL(raw);
         } catch {
-          return fail("无效链接", 400, cors);
+          return fail("link.invalid", 400, cors);
         }
         if (raw.length > 4096 || !/^https?:$/.test(target.protocol)) {
-          return fail("仅支持 http/https 链接", 400, cors);
+          return fail("link.scheme_unsupported", 400, cors);
         }
         try {
           Bun.spawn(["open", target.toString()], {
@@ -1353,14 +1384,14 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           });
           return json({ ok: true }, 200, cors);
         } catch (error) {
-          return fail(`无法打开链接：${errorMessage(error)}`, 500, cors);
+          return fail("link.open_failed", 500, cors, { detail: errorMessage(error) });
         }
       }
 
       // ------------------------------------------------------------ avatars
       if (pathname === "/api/avatar" && method === "GET") {
         const domain = normalizeDomain(url.searchParams.get("domain") ?? "");
-        if (!domain) return fail("无效域名", 400, cors);
+        if (!domain) return fail("avatar.domain_invalid", 400, cors);
         const avatar = await loadAvatar(domain);
         if (!avatar) {
           return new Response(null, {
@@ -1381,7 +1412,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (pathname === "/api/image" && method === "GET") {
         const rawUrl = url.searchParams.get("url") ?? "";
         if (!rawUrl || rawUrl.length > 4096) {
-          return fail("缺少图片地址", 400, cors);
+          return fail("image.url_required", 400, cors);
         }
         try {
           const image = await singleFlight(imageLoads, rawUrl, () =>
@@ -1396,7 +1427,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           });
         } catch (error) {
           log("api", `image proxy failed: ${errorMessage(error)}`);
-          return fail("图片加载失败", 502, cors);
+          return fail("image.load_failed", 502, cors);
         }
       }
 
@@ -1412,9 +1443,8 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           clearTranslationCache();
           return json(result, 200, cors);
         } catch (error) {
-          const status = error instanceof AiConfigError ? 400 : 502;
           log("api", `AI test failed: ${errorMessage(error)}`);
-          return fail(`AI 测试失败：${errorMessage(error)}`, status, cors);
+          return failFromError(error, cors, 502);
         }
       }
 
@@ -1437,26 +1467,26 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           format?: unknown;
         };
         if (!isTranslateTarget(body.target)) {
-          return fail("不支持的翻译目标语言", 400, cors);
+          return fail("translate.target_unsupported", 400, cors);
         }
         if (
           !Array.isArray(body.segments) ||
           body.segments.length === 0 ||
           body.segments.length > 64
         ) {
-          return fail("一次需要翻译 1 到 64 个段落", 400, cors);
+          return fail("translate.segment_count", 400, cors, { min: 1, max: 64 });
         }
         const segments: string[] = [];
         let totalChars = 0;
         for (const value of body.segments) {
           if (typeof value !== "string" || value.length > 12_000) {
-            return fail("翻译段落格式不正确", 400, cors);
+            return fail("translate.segment_invalid", 400, cors);
           }
           totalChars += value.length;
           segments.push(value);
         }
         if (totalChars > 120_000) {
-          return fail("一次翻译的内容过长", 413, cors);
+          return fail("translate.too_long", 413, cors);
         }
 
         const format = body.format === "html" ? "html" : "text";
@@ -1465,7 +1495,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           return json(result, 200, cors);
         } catch (error) {
           log("api", `translate failed: ${errorMessage(error)}`);
-          return fail(`翻译失败：${errorMessage(error)}`, 502, cors);
+          return failFromError(error, cors, 502);
         }
       }
 
@@ -1541,7 +1571,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (bodyMatch && method === "POST") {
         const messageId = Number(bodyMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("邮件不存在", 404, cors);
+        if (!row) return fail("message.not_found", 404, cors);
         const cached = getMessageBody(messageId);
         if (cached) return json(cached, 200, cors);
         const body = await manager.loadBody(row.account_id, messageId);
@@ -1552,9 +1582,9 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (draftContentMatch && method === "POST") {
         const messageId = Number(draftContentMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("草稿不存在", 404, cors);
+        if (!row) return fail("draft.not_found", 404, cors);
         if (!row.is_draft && row.role !== "drafts") {
-          return fail("这不是草稿", 400, cors);
+          return fail("draft.not_a_draft", 400, cors);
         }
         // Drafts written here have a richer local working copy (data-URL
         // images, original attachments, Bcc). Prefer it so reopening works
@@ -1618,7 +1648,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           to: parseAddressList(safeJson(row.to_json)).map((person) => person.address),
           cc: parseAddressList(safeJson(row.cc_json)).map((person) => person.address),
           bcc,
-          subject: row.subject === "(无主题)" ? "" : row.subject,
+          subject: row.subject === NO_SUBJECT_SENTINEL ? "" : row.subject,
           html,
           text: stored?.text ?? "",
           attachments,
@@ -1634,7 +1664,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (replyToMatch && method === "GET") {
         const messageId = Number(replyToMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("邮件不存在", 404, cors);
+        if (!row) return fail("message.not_found", 404, cors);
         const stored = safeJson(row.reply_to_json);
         if (stored.length || row.reply_to_checked) {
           return json({ replyTo: stored }, 200, cors);
@@ -1652,7 +1682,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (flagsMatch && method === "POST") {
         const messageId = Number(flagsMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("邮件不存在", 404, cors);
+        if (!row) return fail("message.not_found", 404, cors);
         const patch = (await request.json()) as FlagPatch;
         await manager.setFlags(row.account_id, messageId, patch);
         return json({ ok: true }, 200, cors);
@@ -1662,7 +1692,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (imagesMatch && method === "POST") {
         const messageId = Number(imagesMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("邮件不存在", 404, cors);
+        if (!row) return fail("message.not_found", 404, cors);
         const body = (await request.json()) as { show?: boolean };
         setMessageShowImages(messageId, Boolean(body.show));
         return json({ ok: true }, 200, cors);
@@ -1672,7 +1702,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (deleteMatch && method === "POST") {
         const messageId = Number(deleteMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("邮件不存在", 404, cors);
+        if (!row) return fail("message.not_found", 404, cors);
         await manager.deleteMessage(row.account_id, messageId);
         return json({ ok: true }, 200, cors);
       }
@@ -1681,10 +1711,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (messageMoveMatch && method === "POST") {
         const messageId = Number(messageMoveMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("邮件不存在", 404, cors);
+        if (!row) return fail("message.not_found", 404, cors);
         const body = (await request.json().catch(() => null)) as { target?: unknown } | null;
         const target = typeof body?.target === "string" ? body.target.trim() : "";
-        if (!target) return fail("缺少目标文件夹", 400, cors);
+        if (!target) return fail("mailbox.target_required", 400, cors);
         const result = await manager.moveMessage(row.account_id, messageId, target);
         return json({ ok: true, ...result }, 200, cors);
       }
@@ -1693,9 +1723,9 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       if (discardDraftMatch && method === "POST") {
         const messageId = Number(discardDraftMatch[1]);
         const row = getMessageRow(messageId);
-        if (!row) return fail("草稿不存在", 404, cors);
+        if (!row) return fail("draft.not_found", 404, cors);
         if (!row.is_draft && row.role !== "drafts") {
-          return fail("这不是草稿", 400, cors);
+          return fail("draft.not_a_draft", 400, cors);
         }
         const account = getAccountRow(row.account_id);
         if (!account || account.disabled) {
@@ -1716,17 +1746,17 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       const attachmentMatch = pathname.match(/^\/api\/attachments\/(\d+)$/);
       if (attachmentMatch && method === "GET") {
         const attachment = getAttachment(Number(attachmentMatch[1]));
-        if (!attachment) return fail("附件不存在", 404, cors);
+        if (!attachment) return fail("attachment.not_found", 404, cors);
         let localPath = attachment.local_path;
         if (!localPath || !existsSync(localPath)) {
           // A prefetched body comes without its files, so this one part is
           // downloaded now instead of the whole message having been fetched.
           const row = getMessageRow(attachment.message_id);
-          if (!row) return fail("附件不存在", 404, cors);
+          if (!row) return fail("attachment.not_found", 404, cors);
           try {
             localPath = await manager.downloadAttachment(row.account_id, row.id, attachment.id);
           } catch (error) {
-            return fail(`附件下载失败：${errorMessage(error)}`, 502, cors);
+            return failFromError(error, cors, 502);
           }
         }
         const file = Bun.file(localPath);
@@ -1772,7 +1802,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             attachments = existing ? storedAttachments(existing.attachments_json) : [];
           }
         } catch (error) {
-          return fail(errorMessage(error), 400, cors);
+          return failFromError(error, cors, 400);
         }
         const html = typeof body.html === "string" ? body.html.slice(0, 30 * 1024 * 1024) : "";
         const text =
@@ -1861,7 +1891,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           if (!previous) return;
           const now = new Date().toISOString();
           updateDraftMessageSummary(previous.id, {
-            subject: subject || "(无主题)",
+            subject: subject || NO_SUBJECT_SENTINEL,
             to: toPeople,
             cc: ccPeople,
             snippet: makeSnippet(text, html),
@@ -1888,12 +1918,12 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         };
         if (!account) {
           updateLocalPreview();
-          result.warning = "草稿已保存到本地";
+          result.warning = { code: "draft.saved_locally" };
           return json(result, 200, cors);
         }
         if (!manager.isRunning(account.id)) {
           updateLocalPreview();
-          result.warning = "账号未连接，草稿只保存在本地";
+          result.warning = { code: "draft.account_offline" };
           return json(result, 200, cors);
         }
 
@@ -1942,7 +1972,10 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           };
         } catch (error) {
           updateLocalPreview();
-          result.warning = `草稿已保存到本地，但未能同步到服务器：${errorMessage(error)}`;
+          result.warning = {
+            code: "draft.sync_failed",
+            params: { detail: errorMessage(error) },
+          };
           log("draft", `${account.email} save failed: ${errorMessage(error)}`);
         }
         return json(result, 200, cors);
@@ -1951,7 +1984,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       const draftMatch = pathname.match(/^\/api\/drafts\/([^/]+)$/);
       if (draftMatch && method === "GET") {
         const row = getDraft(decodeURIComponent(draftMatch[1]));
-        if (!row) return fail("草稿不存在", 404, cors);
+        if (!row) return fail("draft.not_found", 404, cors);
         return json(draftView(row, true), 200, cors);
       }
       if (draftMatch && method === "DELETE") {
@@ -1964,30 +1997,32 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const body = (await request.json()) as SendMessageInput;
         const accountId = typeof body.accountId === "string" ? body.accountId : "";
         const account = getAccountRow(accountId);
-        if (!account) return fail("账号不存在", 404, cors);
+        if (!account) return fail("accounts.not_found", 404, cors);
 
         const to = parseRecipientList(body.to as unknown as string | string[]);
         const cc = parseRecipientList(body.cc as unknown as string | string[]);
         const bcc = parseRecipientList(body.bcc as unknown as string | string[]);
         const invalid = [...to.invalid, ...cc.invalid, ...bcc.invalid];
         if (invalid.length) {
-          return fail(`收件地址无效：${invalid.slice(0, 3).join("、")}`, 400, cors);
+          return fail("send.recipient_invalid", 400, cors, {
+            addresses: invalid.slice(0, 3).join(", "),
+          });
         }
         if (!to.valid.length && !cc.valid.length && !bcc.valid.length) {
-          return fail("请至少填写一个收件人", 400, cors);
+          return fail("send.recipient_required", 400, cors);
         }
 
         let attachments: OutgoingAttachment[];
         try {
           attachments = normalizeOutgoingAttachments(body.attachments);
         } catch (error) {
-          return fail(errorMessage(error), 400, cors);
+          return failFromError(error, cors, 400);
         }
 
         const html = typeof body.html === "string" ? body.html : "";
         const text = typeof body.text === "string" ? body.text : "";
         if (Buffer.byteLength(html, "utf8") > 30 * 1024 * 1024) {
-          return fail("正文过大", 413, cors);
+          return fail("send.body_too_large", 413, cors);
         }
 
         const subject = typeof body.subject === "string" ? body.subject : "";
@@ -2000,23 +2035,13 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           try {
             accessToken = await getMicrosoftAccessToken(account.email);
           } catch (error) {
-            return fail(
-              error instanceof MicrosoftReauthRequiredError
-                ? "Microsoft 登录已过期，请先在账号菜单里重新登录"
-                : `无法获取 Microsoft 登录令牌：${errorMessage(error)}`,
-              400,
-              cors,
-            );
+            return failFromError(error, cors, 400);
           }
         } else {
           try {
             password = await getPassword(account.email);
-          } catch {
-            return fail(
-              `钥匙串里找不到 ${account.email} 的密码，请先在账号菜单里更新授权码`,
-              400,
-              cors,
-            );
+          } catch (error) {
+            return failFromError(error, cors, 400);
           }
         }
 
@@ -2038,7 +2063,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             references,
           });
         } catch (error) {
-          return fail(errorMessage(error), 400, cors);
+          return failFromError(error, cors, 400);
         }
 
         try {
@@ -2055,21 +2080,21 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
             message: built.raw,
           });
         } catch (error) {
-          if (error instanceof SmtpError) {
-            log("smtp", `${account.email} send failed: ${error.message}`);
-            return fail(error.message, 502, cors);
-          }
           log("smtp", `${account.email} send failed: ${errorMessage(error)}`);
-          return fail(`发件失败：${errorMessage(error)}`, 502, cors);
+          if (error instanceof SmtpError) return failFromError(error, cors, 502);
+          return fail("send.failed", 502, cors, { detail: errorMessage(error) });
         }
 
         let sentMailbox: string | null = null;
-        let warning: string | undefined;
+        let warning: Notice | undefined;
         try {
           const appended = await manager.appendSent(account.id, built.raw);
           sentMailbox = appended.path;
         } catch (error) {
-          warning = `邮件已发送，但没有保存到“已发送”：${errorMessage(error)}`;
+          warning = {
+            code: "send.sent_copy_failed",
+            params: { detail: errorMessage(error) },
+          };
           log("smtp", `${account.email} append sent failed: ${errorMessage(error)}`);
         }
 
@@ -2098,7 +2123,14 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           try {
             await manager.deleteDraftMessage(account.id, draftMessageId);
           } catch (error) {
-            warning = `${warning ? `${warning}；` : ""}草稿未能从服务器删除：${errorMessage(error)}`;
+            // The result carries one warning: a missing Sent copy is the one
+            // the user has to know about, so a second failure is only logged.
+            if (!warning) {
+              warning = {
+                code: "send.draft_delete_failed",
+                params: { detail: errorMessage(error) },
+              };
+            }
             log("smtp", `${account.email} delete sent draft failed: ${errorMessage(error)}`);
           }
         }
@@ -2131,7 +2163,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       // -------------------------------------------------------------- sync
       if (pathname === "/api/sync" && method === "POST") {
         const body = (await request.json()) as { accountId?: string; mailbox?: string };
-        if (!body.accountId) return fail("缺少 accountId", 400, cors);
+        if (!body.accountId) return fail("request.account_id_required", 400, cors);
         // A refresh the user asked for also catches up on flags and expunges.
         const result = await manager.syncMailbox(body.accountId, body.mailbox || "INBOX", {
           reconcile: true,
@@ -2140,11 +2172,11 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         return json(result, 200, cors);
       }
 
-      return fail("not found", 404, cors);
+      return fail("request.not_found", 404, cors);
     } catch (error) {
       const message = errorMessage(error);
       console.error("[api]", request.method, pathname, message);
-      return fail(message, 500, cors);
+      return failFromError(error, cors, 500);
     }
   }
 
@@ -2538,23 +2570,31 @@ function headerValueFromText(headers: string, name: string): string {
 
 function normalizeOutgoingAttachments(input: unknown): OutgoingAttachment[] {
   if (input == null) return [];
-  if (!Array.isArray(input)) throw new Error("附件格式无效");
-  if (input.length > 20) throw new Error("附件数量不能超过 20 个");
+  if (!Array.isArray(input)) throw new AppError("attachment.invalid");
+  if (input.length > 20) throw new AppError("attachment.too_many", { max: 20 });
   let total = 0;
   const out: OutgoingAttachment[] = [];
   for (const item of input) {
-    if (!item || typeof item !== "object") throw new Error("附件格式无效");
+    if (!item || typeof item !== "object") throw new AppError("attachment.invalid");
     const row = item as Record<string, unknown>;
     const data = String(row.dataBase64 ?? "")
       .replace(/^data:[^;]+;base64,/, "")
       .replace(/\s+/g, "");
-    if (!data) throw new Error("附件内容为空");
-    if (data.length > 28 * 1024 * 1024) throw new Error("单个附件不能超过 20 MB");
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error("附件编码无效");
+    if (!data) throw new AppError("attachment.empty");
+    if (data.length > 28 * 1024 * 1024) {
+      throw new AppError("attachment.single_too_large", { max: 20 });
+    }
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+      throw new AppError("attachment.encoding_invalid");
+    }
     const bytes = Buffer.from(data, "base64");
-    if (bytes.byteLength > 20 * 1024 * 1024) throw new Error("单个附件不能超过 20 MB");
+    if (bytes.byteLength > 20 * 1024 * 1024) {
+      throw new AppError("attachment.single_too_large", { max: 20 });
+    }
     total += bytes.byteLength;
-    if (total > 25 * 1024 * 1024) throw new Error("附件总大小不能超过 25 MB");
+    if (total > 25 * 1024 * 1024) {
+      throw new AppError("attachment.total_too_large", { max: 25 });
+    }
     out.push({
       filename:
         typeof row.filename === "string" && row.filename.trim()

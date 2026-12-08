@@ -1,3 +1,4 @@
+import type { Notice } from "../../shared/errors.ts";
 import {
   getAccountRow,
   getMailboxRow,
@@ -5,6 +6,7 @@ import {
   listMailboxRows,
   markMailboxMessagesRead,
 } from "../db/repo.ts";
+import { AppError, toNotice } from "../errors.ts";
 import { errorMessage, log } from "../util.ts";
 import type { AccountManager } from "./manager.ts";
 
@@ -25,16 +27,13 @@ export interface MarkAllReadResult {
   /** How many messages were marked read across every folder reached. */
   updated: number;
   /** Folders that could not be reached; the others still ran. */
-  failures: Array<{ accountId: string; path: string; error: string }>;
+  failures: Array<{ accountId: string; path: string; error: Notice }>;
 }
 
 /** The request itself is wrong, so nothing ran. */
-export class MarkAllReadError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
+export class MarkAllReadError extends AppError {
+  constructor(code: string, status: number) {
+    super(code, undefined, status);
     this.name = "MarkAllReadError";
   }
 }
@@ -57,19 +56,19 @@ export async function markAllRead(
 ): Promise<MarkAllReadResult> {
   const accountId = input.accountId ?? "";
   const path = input.path ?? "";
-  if (!accountId && path) throw new MarkAllReadError("缺少账号", 400);
+  if (!accountId && path) throw new MarkAllReadError("mailbox.account_required", 400);
 
   const targets: Array<{ accountId: string; path: string }> = [];
   if (accountId && path) {
     const box = getMailboxRow(accountId, path);
-    if (!box) throw new MarkAllReadError("文件夹不存在", 404);
+    if (!box) throw new MarkAllReadError("mailbox.not_found", 404);
     if (!READ_ALL_ROLES.has(box.role)) {
-      throw new MarkAllReadError("只有收件箱和垃圾邮件箱可以全部标为已读", 400);
+      throw new MarkAllReadError("mailbox.read_all_unsupported", 400);
     }
     targets.push({ accountId, path });
   } else {
     const accounts = accountId ? [getAccountRow(accountId)] : listAccountRows();
-    if (accountId && !accounts[0]) throw new MarkAllReadError("账号不存在", 404);
+    if (accountId && !accounts[0]) throw new MarkAllReadError("accounts.not_found", 404);
     for (const account of accounts) {
       if (!account) continue;
       for (const box of listMailboxRows(account.id)) {
@@ -95,8 +94,17 @@ export async function markAllRead(
       }
     } catch (error) {
       const message = errorMessage(error);
-      failures.push({ ...target, error: message });
       log("api", `mark all read failed for ${account.email} ${target.path}: ${message}`);
+      // A known failure keeps its own code; raw server text (imapflow, TLS, an
+      // OS error) is reported as `mailbox.mark_read_failed` with the detail.
+      const notice = toNotice(error);
+      failures.push({
+        ...target,
+        error:
+          notice.code === "internal"
+            ? { code: "mailbox.mark_read_failed", params: { detail: notice.message ?? "" } }
+            : notice,
+      });
     }
   }
   return { updated, failures };

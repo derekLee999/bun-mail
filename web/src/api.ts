@@ -31,6 +31,8 @@ import type {
   TranslateTarget,
 } from "@shared/translate";
 
+import { isNotice, type Notice } from "@shared/errors.ts";
+import { ApiError } from "./lib/errors.ts";
 import { isTauri } from "./lib/native.ts";
 
 export { isTauri };
@@ -58,17 +60,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!response.ok) {
-    const message =
+    const body =
       payload && typeof payload === "object" && "error" in payload
-        ? String((payload as { error: unknown }).error)
-        : `请求失败 (${response.status})`;
-    throw new Error(message);
+        ? (payload as { error: unknown }).error
+        : null;
+    if (isNotice(body)) {
+      throw new ApiError(body.code, body.params, body.message, response.status);
+    }
+    // Not our JSON (a proxy error page, a crashed sidecar): keep the raw text.
+    const detail = typeof body === "string" ? body : text.trim();
+    throw new ApiError("internal", undefined, detail || undefined, response.status);
   }
   return payload as T;
 }
 
 export const api = {
   accounts: () => request<Account[]>("/api/accounts"),
+
+  /** Tells the sidecar which language to phrase its own texts in. */
+  setLocale: (locale: string) =>
+    request<{ ok: true; locale: string }>("/api/locale", {
+      method: "POST",
+      body: JSON.stringify({ locale }),
+    }),
 
   createAccount: (input: CreateAccountInput) =>
     request<Account>("/api/accounts", {
@@ -223,7 +237,7 @@ export const api = {
     request<{
       ok: true;
       updated: number;
-      failures: Array<{ accountId: string; path: string; error: string }>;
+      failures: Array<{ accountId: string; path: string; error: Notice }>;
     }>("/api/mailboxes/read-all", {
       method: "POST",
       body: JSON.stringify(input),

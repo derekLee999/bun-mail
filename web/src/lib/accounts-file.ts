@@ -7,7 +7,9 @@
  * download so the feature also works during Vite development.
  */
 
+import i18next from "i18next";
 import { BMAIL_MAX_FILE_BYTES } from "@shared/bmail";
+import { toApiError } from "./errors.ts";
 import { tauriInvoke } from "./native.ts";
 
 export interface PickedAccountsFile {
@@ -24,14 +26,19 @@ export interface SavedAccountsFile {
 
 function checkSize(size: number): void {
   if (size > BMAIL_MAX_FILE_BYTES) {
-    throw new Error("备份文件超过 32 MB，无法处理");
+    throw new Error(i18next.t("accounts.backup.tooLarge"));
   }
 }
 
 export async function pickAccountsFile(): Promise<PickedAccountsFile | null> {
   const invoke = tauriInvoke();
   if (invoke) {
-    const picked = (await invoke("pick_accounts_file")) as PickedAccountsFile | null;
+    let picked: PickedAccountsFile | null;
+    try {
+      picked = (await invoke("pick_accounts_file")) as PickedAccountsFile | null;
+    } catch (error) {
+      throw toApiError(error);
+    }
     if (!picked) return null;
     checkSize(picked.size);
     return picked;
@@ -53,7 +60,7 @@ export async function pickAccountsFile(): Promise<PickedAccountsFile | null> {
         return;
       }
       if (file.size > BMAIL_MAX_FILE_BYTES) {
-        reject(new Error("备份文件超过 32 MB，无法导入"));
+        reject(new Error(i18next.t("accounts.backup.tooLargeImport")));
         return;
       }
       void file
@@ -74,10 +81,14 @@ export async function saveAccountsFile(
 ): Promise<SavedAccountsFile | null> {
   const invoke = tauriInvoke();
   if (invoke) {
-    return (await invoke("save_accounts_file", {
-      defaultName,
-      content,
-    })) as SavedAccountsFile | null;
+    try {
+      return (await invoke("save_accounts_file", {
+        defaultName,
+        content,
+      })) as SavedAccountsFile | null;
+    } catch (error) {
+      throw toApiError(error);
+    }
   }
 
   const blob = new Blob([content], { type: "application/json" });

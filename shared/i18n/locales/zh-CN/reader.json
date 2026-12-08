@@ -1,0 +1,57 @@
+{
+  "reader": {
+    "translate": {
+      "segmentMismatch": "翻译服务返回的段落数量不一致",
+      "partial": "部分段落未能翻译，已保留原文",
+      "failed": "翻译失败，已显示原文",
+      "failedWith": "翻译失败：{{error}}",
+      "subjectFailedWith": "主题翻译失败：{{error}}",
+      "incomplete": "翻译未完成，已保留原文",
+      "showOriginal": "显示原文",
+      "to": "翻译为{{language}}"
+    },
+    "loading": "正在加载会话…",
+    "placeholder": {
+      "title": "选择一封邮件",
+      "hint": "邮件会缓存在本地，断网也能查看。"
+    },
+    "thread": {
+      "messages_other": "{{count}} 封邮件"
+    },
+    "draft": {
+      "delete": "删除草稿"
+    },
+    "body": {
+      "loadFailed": "正文加载失败",
+      "loading": "正在从服务器加载正文…",
+      "empty": "（无正文）"
+    },
+    "images": {
+      "blocked_other": "已阻止 {{count}} 张远程图片",
+      "show": "显示图片"
+    },
+    "selection": {
+      "openInBrowser": "用默认浏览器打开",
+      "copy": "复制"
+    },
+    "message": {
+      "to": "收件人：{{list}}",
+      "cc": " · 抄送：{{list}}",
+      "answered": "已回复",
+      "reply": "回复",
+      "replyAll": "全部回复",
+      "forward": "转发",
+      "loadingBody": "正在加载正文…",
+      "expandBody": "展开正文",
+      "attachments_other": "{{count}} 个附件"
+    },
+    "flag": {
+      "remove": "取消红旗",
+      "set": "设为红旗"
+    },
+    "star": {
+      "remove": "取消星标",
+      "add": "加星标"
+    }
+  }
+}

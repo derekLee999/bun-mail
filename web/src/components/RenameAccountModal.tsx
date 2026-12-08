@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { Account } from "@shared/types";
 import { api } from "../api.ts";
+import { i18n } from "../i18n.ts";
+import { describeError } from "../lib/errors.ts";
 import { useModalFocus } from "../lib/modal-focus.ts";
 import { CloseIcon, EditIcon } from "./Icons.tsx";
 
@@ -15,6 +18,7 @@ export default function RenameAccountModal({
   onClose,
   onDone,
 }: RenameAccountModalProps) {
+  const { t } = useTranslation();
   const [name, setName] = useState(account.displayName);
   const [senderName, setSenderName] = useState(account.senderName);
   const [busy, setBusy] = useState(false);
@@ -35,7 +39,7 @@ export default function RenameAccountModal({
 
   const submit = async () => {
     if (!trimmedName) {
-      setError("显示名称不能为空");
+      setError(i18n.t("accounts.rename.nameRequired"));
       return;
     }
     if (trimmedName === account.displayName && trimmedSenderName === account.senderName) {
@@ -51,7 +55,7 @@ export default function RenameAccountModal({
       });
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -65,15 +69,20 @@ export default function RenameAccountModal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="modal rename" role="dialog" aria-modal="true" aria-label="修改名称">
+      <div
+        className="modal rename"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("accounts.rename.title")}
+      >
         <header className="modal-header">
           <div className="modal-title">
             <span className="rename-mark">
               <EditIcon size={16} />
             </span>
-            <h2>修改名称</h2>
+            <h2>{t("accounts.rename.title")}</h2>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} title="关闭">
+          <button type="button" className="icon-button" onClick={onClose} title={t("common.close")}>
             <CloseIcon size={18} />
           </button>
         </header>
@@ -83,12 +92,12 @@ export default function RenameAccountModal({
         <div className="name-fields">
           <div className="field-row">
             <label className="field">
-              <span>显示名称</span>
+              <span>{t("accounts.add.displayName")}</span>
               <input
                 type="text"
                 autoFocus
                 maxLength={60}
-                placeholder="例如：工作邮箱"
+                placeholder={t("accounts.add.displayNamePlaceholder")}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 onKeyDown={(event) => {
@@ -98,11 +107,11 @@ export default function RenameAccountModal({
             </label>
 
             <label className="field">
-              <span>发件人名称</span>
+              <span>{t("accounts.add.senderName")}</span>
               <input
                 type="text"
                 maxLength={60}
-                placeholder={trimmedName || "默认使用显示名称"}
+                placeholder={trimmedName || t("accounts.rename.senderPlaceholder")}
                 value={senderName}
                 onChange={(event) => setSenderName(event.target.value)}
                 onKeyDown={(event) => {
@@ -113,10 +122,12 @@ export default function RenameAccountModal({
           </div>
 
           <p className="field-hint">
-            显示名称用于账号列表和写信窗口；发件人名称只作为收件人看到的发件人。
+            {t("accounts.rename.hint")}
             {trimmedSenderName
-              ? "留空保存则跟随显示名称。"
-              : `留空时使用显示名称「${effectiveSenderName || "显示名称"}」。`}
+              ? t("accounts.rename.followHint")
+              : t("accounts.rename.usesHint", {
+                  name: effectiveSenderName || t("accounts.add.displayName"),
+                })}
           </p>
         </div>
 
@@ -126,11 +137,11 @@ export default function RenameAccountModal({
           <span className="privacy-note"></span>
           <div className="modal-buttons">
             <button type="button" className="secondary" onClick={onClose} disabled={busy}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="button" className="primary" onClick={submit} disabled={busy}>
               {busy ? <span className="spinner" /> : null}
-              {busy ? "保存中…" : "保存"}
+              {t(busy ? "common.saving" : "common.save")}
             </button>
           </div>
         </footer>

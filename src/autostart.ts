@@ -14,7 +14,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { ErrorParams, Notice } from "../shared/errors.ts";
 import type { AutostartStatus } from "../shared/types.ts";
+import { AppError } from "./errors.ts";
 
 export type { AutostartStatus };
 
@@ -22,7 +24,12 @@ export type { AutostartStatus };
 export const AUTOSTART_LABEL = "com.bunmail.desktop";
 export const AUTOSTART_PLIST_NAME = `${AUTOSTART_LABEL}.plist`;
 
-export class AutostartError extends Error {}
+export class AutostartError extends AppError {
+  constructor(code: string, params?: ErrorParams) {
+    super(code, params, 400);
+    this.name = "AutostartError";
+  }
+}
 
 export interface AutostartOptions {
   /** Home directory that owns the LaunchAgents folder. */
@@ -37,7 +44,7 @@ export interface AutostartOptions {
 
 interface SupportCheck {
   supported: boolean;
-  reason: string | null;
+  reason: Notice | null;
   bundlePath: string | null;
 }
 
@@ -48,14 +55,14 @@ export function autostartPlistPath(homeDir: string = homedir()): string {
 function checkSupport(options: AutostartOptions): SupportCheck {
   const platform = options.platform ?? process.platform;
   if (platform !== "darwin") {
-    return { supported: false, reason: "只有 macOS 支持开机自启", bundlePath: null };
+    return { supported: false, reason: { code: "autostart.macos_only" }, bundlePath: null };
   }
   const rawBundlePath = (options.appBundlePath ?? "").trim();
   const bundlePath = rawBundlePath ? resolve(rawBundlePath) : null;
   if (!bundlePath || !bundlePath.endsWith(".app") || !existsSync(bundlePath)) {
     return {
       supported: false,
-      reason: "只有安装后的 Bun Mail.app 才能设置开机自启",
+      reason: { code: "autostart.bundle_required" },
       bundlePath: null,
     };
   }
@@ -122,10 +129,10 @@ function validatePlist(path: string): void {
     timeout: 5_000,
   });
   if (result.error || result.status !== 0) {
-    const detail = (result.stderr || result.stdout || "").trim();
-    throw new AutostartError(
-      `开机自启配置校验失败${detail ? `：${detail.split("\n")[0]}` : ""}`,
-    );
+    const detail = (result.stderr || result.stdout || "").trim().split("\n")[0];
+    throw new AutostartError("autostart.plist_invalid", {
+      detail: detail || `exit code ${result.status ?? "unknown"}`,
+    });
   }
 }
 
@@ -166,7 +173,7 @@ export function setAutostartEnabled(
 
   const support = checkSupport(options);
   if (!support.supported || !support.bundlePath) {
-    throw new AutostartError(support.reason ?? "当前环境不支持开机自启");
+    throw new AutostartError(support.reason?.code ?? "autostart.unsupported");
   }
 
   const launchAgentsDir = dirname(plistPath);
@@ -183,9 +190,9 @@ export function setAutostartEnabled(
     rmSync(tempPath, { force: true });
     throw error instanceof AutostartError
       ? error
-      : new AutostartError(
-          `写入开机自启配置失败：${error instanceof Error ? error.message : String(error)}`,
-        );
+      : new AutostartError("autostart.write_failed", {
+          detail: error instanceof Error ? error.message : String(error),
+        });
   }
 
   return {

@@ -1,0 +1,60 @@
+{
+  "reader": {
+    "translate": {
+      "segmentMismatch": "The translation service returned a different number of segments.",
+      "partial": "Some paragraphs could not be translated and were left as they were",
+      "failed": "Translation failed. Showing the original.",
+      "failedWith": "Translation failed: {{error}}",
+      "subjectFailedWith": "Subject translation failed: {{error}}",
+      "incomplete": "Translation incomplete. The original is shown.",
+      "showOriginal": "Show original",
+      "to": "Translate to {{language}}"
+    },
+    "loading": "Loading the conversation…",
+    "placeholder": {
+      "title": "Select a message",
+      "hint": "Mail is cached locally, so you can read it offline."
+    },
+    "thread": {
+      "messages_one": "{{count}} message",
+      "messages_other": "{{count}} messages"
+    },
+    "draft": {
+      "delete": "Delete draft"
+    },
+    "body": {
+      "loadFailed": "Could not load the message body",
+      "loading": "Loading the message body from the server…",
+      "empty": "(No content)"
+    },
+    "images": {
+      "blocked_one": "Blocked {{count}} remote image",
+      "blocked_other": "Blocked {{count}} remote images",
+      "show": "Show images"
+    },
+    "selection": {
+      "openInBrowser": "Open in the default browser",
+      "copy": "Copy"
+    },
+    "message": {
+      "to": "To: {{list}}",
+      "cc": " · Cc: {{list}}",
+      "answered": "Replied",
+      "reply": "Reply",
+      "replyAll": "Reply all",
+      "forward": "Forward",
+      "loadingBody": "Loading the message body…",
+      "expandBody": "Show the message body",
+      "attachments_one": "{{count}} attachment",
+      "attachments_other": "{{count}} attachments"
+    },
+    "flag": {
+      "remove": "Remove flag",
+      "set": "Flag"
+    },
+    "star": {
+      "remove": "Remove star",
+      "add": "Star"
+    }
+  }
+}

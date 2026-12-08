@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, initDb } from "../src/db/index.ts";
 import { kvSet, type MessageRow } from "../src/db/repo.ts";
+import { t } from "../src/i18n.ts";
 import {
   ALL_DAY_WINDOW,
   DEFAULT_NOTIFICATION_SETTINGS,
-  describeSoundWindow,
+  soundWindowShape,
   isWithinSoundWindow,
   parseNotificationSettings,
   soundWindowMinutes,
@@ -63,7 +64,7 @@ describe("sound window validation", () => {
     for (const value of ["24:00", "8:00", "08:60", "", "08:00:00", 800, null, undefined]) {
       const result = validateSoundWindow({ start: value, end: "18:00" });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error).toBe("请选择开始和结束时间");
+      if (!result.ok) expect(result.code).toBe("notify.sound_window_invalid");
     }
     expect(validateSoundWindow({ start: "08:00" }).ok).toBe(false);
     expect(validateSoundWindow(null).ok).toBe(false);
@@ -78,12 +79,20 @@ describe("sound window reading", () => {
     expect(soundWindowMinutes({ start: "00:00", end: "00:00" })).toBe(24 * 60);
   });
 
-  test("describes the pairing in words", () => {
-    expect(describeSoundWindow({ start: "00:00", end: "00:00" })).toBe("全天播放");
-    expect(describeSoundWindow({ start: "22:00", end: "22:00" })).toBe("全天播放");
-    expect(describeSoundWindow({ start: "06:00", end: "18:00" })).toBe("当天 06:00 – 18:00");
-    expect(describeSoundWindow({ start: "20:00", end: "03:00" })).toBe("跨天 20:00 – 次日 03:00");
-    expect(describeSoundWindow({ start: "", end: "18:00" })).toBe("");
+  test("classifies the pairing for the settings page", () => {
+    expect(soundWindowShape({ start: "00:00", end: "00:00" })).toEqual({ kind: "all-day" });
+    expect(soundWindowShape({ start: "22:00", end: "22:00" })).toEqual({ kind: "all-day" });
+    expect(soundWindowShape({ start: "06:00", end: "18:00" })).toEqual({
+      kind: "same-day",
+      start: "06:00",
+      end: "18:00",
+    });
+    expect(soundWindowShape({ start: "20:00", end: "03:00" })).toEqual({
+      kind: "cross-day",
+      start: "20:00",
+      end: "03:00",
+    });
+    expect(soundWindowShape({ start: "", end: "18:00" })).toBeNull();
   });
 });
 
@@ -181,8 +190,18 @@ describe("new mail notification", () => {
       message({ from_name: "赵六", subject: "不在前三封里" }),
     ];
     const result = buildNewMailNotification(rows, 4, { ...on }, at(9));
-    expect(result?.title).toBe("4 封新邮件");
-    expect(result?.body).toBe("张三：项目进度\nlisi@example.com：(无主题)\n王五：周报");
+    // The banner is phrased in the sidecar's language, so the expectation is
+    // built from the same keys instead of hard-coding one language.
+    const line = (sender: string, subject: string) =>
+      t("server.notify.summaryLine", { sender, subject });
+    expect(result?.title).toBe(t("server.notify.newMailCount", { count: 4 }));
+    expect(result?.body).toBe(
+      [
+        line("张三", "项目进度"),
+        line("lisi@example.com", t("server.notify.noSubject")),
+        line("王五", "周报"),
+      ].join("\n"),
+    );
   });
 
   test("the banner ignores the sound window while the sound honours it", () => {

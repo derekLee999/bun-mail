@@ -1,3 +1,5 @@
+import type { ErrorParams } from "../shared/errors.ts";
+import { NO_SUBJECT_SENTINEL } from "../shared/types.ts";
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   isWithinSoundWindow,
@@ -6,6 +8,8 @@ import {
   type NotificationSettings,
 } from "../shared/notify.ts";
 import { kvGet, kvSet, unifiedInboxUnreadCount, type MessageRow } from "./db/repo.ts";
+import { AppError } from "./errors.ts";
+import { t } from "./i18n.ts";
 
 const KV_KEY = "notifications";
 
@@ -17,7 +21,12 @@ const SOUND_COOLDOWN_MS = 2_000;
 
 const MAX_BODY_CHARS = 180;
 
-export class NotificationSettingsError extends Error {}
+export class NotificationSettingsError extends AppError {
+  constructor(code: string, params?: ErrorParams) {
+    super(code, params, 400);
+    this.name = "NotificationSettingsError";
+  }
+}
 
 export function getNotificationSettings(): NotificationSettings {
   const stored = kvGet(KV_KEY);
@@ -34,12 +43,12 @@ export function saveNotificationSettings(input: unknown): NotificationSettings {
     string,
     unknown
   > | null;
-  if (!raw) throw new NotificationSettingsError("设置格式无效");
+  if (!raw) throw new NotificationSettingsError("notify.settings_invalid");
   if (typeof raw.notify !== "boolean" || typeof raw.sound !== "boolean") {
-    throw new NotificationSettingsError("notify 和 sound 必须是布尔值");
+    throw new NotificationSettingsError("notify.flags_invalid");
   }
   const window = validateSoundWindow(raw.soundWindow);
-  if (!window.ok) throw new NotificationSettingsError(window.error);
+  if (!window.ok) throw new NotificationSettingsError(window.code);
   const settings: NotificationSettings = {
     notify: raw.notify,
     sound: raw.sound,
@@ -74,11 +83,13 @@ export function emitShellNotification(payload: ShellNotification): void {
 }
 
 function senderLabel(row: MessageRow): string {
-  return row.from_name?.trim() || row.from_address?.trim() || "未知发件人";
+  return row.from_name?.trim() || row.from_address?.trim() || t("server.notify.unknownSender");
 }
 
 function subjectLabel(row: MessageRow): string {
-  return row.subject?.trim() || "(无主题)";
+  // Display only: the no-subject sentinel stored in SQLite is left as it is.
+  const subject = row.subject?.trim();
+  return !subject || subject === NO_SUBJECT_SENTINEL ? t("server.notify.noSubject") : subject;
 }
 
 function truncate(value: string): string {
@@ -107,9 +118,11 @@ export function buildNewMailNotification(
     const body = snippet ? `${subjectLabel(row)} — ${snippet}` : subjectLabel(row);
     return { title: senderLabel(row), body: truncate(body), sound };
   }
-  const lines = newest.map((row) => `${senderLabel(row)}：${subjectLabel(row)}`);
+  const lines = newest.map((row) =>
+    t("server.notify.summaryLine", { sender: senderLabel(row), subject: subjectLabel(row) }),
+  );
   return {
-    title: `${Math.max(added, newest.length)} 封新邮件`,
+    title: t("server.notify.newMailCount", { count: Math.max(added, newest.length) }),
     body: truncate(lines.join("\n")),
     sound,
   };
@@ -129,7 +142,7 @@ export function notifyNewMail(rows: MessageRow[], added: number, now = new Date(
 
 /** Banner plus sound, whatever the settings say, to check the OS permission. */
 export function sendTestNotification(): void {
-  emitShellNotification({ title: "Bun Mail", body: "这是一条测试通知", sound: true });
+  emitShellNotification({ title: "Bun Mail", body: t("server.notify.test"), sound: true });
 }
 
 /** Second stdout line prefix the Tauri shell reads: the Dock icon's badge. */
