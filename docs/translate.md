@@ -15,17 +15,17 @@ Bun Mail 的翻译是阅读器里的一个按需动作：打开外文会话时�
 
 | 层 | 文件 | 作用 |
 |---|---|---|
-| 共享目标 | `shared/translate.ts` | 目标语言、Google 代码映射、AI 协议与状态类型 |
+| 共享目标 | `shared/translate.ts` | 目标语言、Google 代码映射、AI 协议 / 供应商预设 / 思考模式与状态类型 |
 | 语言判定 | `web/src/lib/translate/language.ts` | 脚本比例、简繁标记、`needsTranslation` |
 | 段落翻译 | `web/src/lib/translate/html.ts` | 离屏 DOM 切段、占位符、重建 |
 | 客户端缓存 | `web/src/lib/translate/client.ts` | HTML / 文本译文的内存缓存 |
 | 客户端请求 | `web/src/lib/translate/transport.ts` | 调用 `/api/translate` 并校验数量 |
 | 设置 | `web/src/lib/translate/settings.ts` | 目标语言的 localStorage 与系统默认值 |
-| AI 翻译 | `src/translate/ai.ts` | 配置、测试、提示词、三种协议、响应校验 |
+| AI 翻译 | `src/translate/ai.ts` | 多供应商配置与迁移、测试、提示词、三种协议、思考模式、响应校验 |
 | 提供方编排 | `src/translate/index.ts` | AI / Google 选择、去重、内存与 SQLite 缓存 |
 | Google | `src/translate/google.ts` | 请求、批处理、响应解析 |
 | API | `src/main.ts` | `POST /api/translate`、`/api/translate/ai/*` |
-| UI | `Reader.tsx`、`TranslateIcon.tsx`、`TranslateSettingsModal.tsx` | 按钮、提示、设置窗口 |
+| UI | `Reader.tsx`、`TranslateIcon.tsx`、`SettingsModal.tsx`、`AiSettings.tsx` | 按钮、提示、设置窗口、AI 供应商卡片 |
 
 ## 数据流
 
@@ -169,8 +169,8 @@ HTML 属性或样式。
 
 `translateSegments()` 每次先取 `getVerifiedAi()`：
 
-- 配置已通过测试且钥匙串里有 Key → 使用 AI；
-- 没有配置、未验证或 Key 已被删除 → 使用 Google。
+- 当前使用的供应商已通过测试且钥匙串里有它自己的 Key → 使用 AI；
+- 没有配置、没有当前使用项、已停用或 Key 已被删除 → 使用 Google。
 
 一次请求内的相同段落会先按缓存 key 去重，只翻译一次，再回填到所有出现的位置。
 
@@ -178,8 +178,8 @@ HTML 属性或样式。
 
 - AI 请求失败（网络、超时、HTTP 错误、JSON 不合法、占位符不一致）→ 本次请求整体改用
   Google，结果写入 Google 的缓存命名空间；同请求里还在进行的其他批次会被取消；
-- AI 返回 401 / 403 / 404 → 认为配置失效，把 `verified` 置为 false，后续请求直接走
-  Google，直到在设置里重新测试；
+- AI 返回 401 / 403 / 404 → 认为该供应商的配置失效，把它的 `verified` 置为 false 并清空
+  当前使用项，后续请求直接走 Google，直到在设置里重新测试或改用另一个已验证的供应商；
 - Google 也失败 → `/api/translate` 返回 502，客户端保留原文并提示重试。
 
 AI 与 Google 使用不同的缓存命名空间，启用 AI 后不会误用旧的 Google 译文。
@@ -212,7 +212,27 @@ BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 
 ## 5. AI 提供方
 
-### 5.1 协议与端点
+### 5.1 供应商槽位
+
+设置里最多有 3 个供应商槽位，每个槽位有自己的协议、Base URL、模型 ID、思考模式和 API Key，
+同一时间只有一个是「当前使用」的：
+
+| 槽位 | 预设 | 说明 |
+|---|---|---|
+| `deepseek` | 协议 `openai-chat`、Base URL `https://api.deepseek.com`、模型 `deepseek-flash`、思考「关闭」 | 点图标即填好，只需输入 API Key |
+| `minimax` | 协议 `anthropic`、Base URL `https://api.minimax.cn/anthropic`、模型 `MiniMax-M3.1-Flash`、思考「低」 | MiniMax M Plan 的 Anthropic 兼容端点；填订阅 Key |
+| `custom` | 无 | 自行填写协议、模型 ID、Base URL、思考模式和 Key |
+
+- 切换槽位只改变表单显示的内容：已保存的配置和密钥不会动，已输入但还没保存的内容也按槽位
+  留着，切回来还在；
+- 「测试并启用」测试并保存当前槽位，通过后它成为当前使用项。当前使用中的槽位在没有任何
+  改动时按钮是禁用的；改了任何一项，或者这个槽位还没启用，就可以点；
+- 模型 ID 可以手填，也可以点「读取模型」让端点列出模型，从下拉里选（读不到时仍可手填）；
+  改协议、Base URL 或 Key 后读到的列表作废，下拉变回输入框；
+- 「停用 AI」只把当前槽位的 `verified` 置为 false，配置和 Key 保留；「清除配置」只删除当前
+  槽位的配置和 Key；两者都不影响其他槽位。
+
+### 5.2 协议与端点
 
 | 协议 | 端点 | 认证 | 请求体要点 |
 |---|---|---|---|
@@ -220,10 +240,18 @@ BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 | `openai-responses` | `Base URL` + `/v1/responses` | `Authorization: Bearer` | `instructions`、`input`、`max_output_tokens`、`reasoning` |
 | `anthropic` | `Base URL` + `/v1/messages` | `x-api-key` + `anthropic-version: 2023-06-01` | `system`、`messages`、`thinking` |
 
-每次请求都会关闭模型的思考模式：`openai-chat` 和 `anthropic` 发送 `{"thinking": {"type": "disabled"}}`，
-`openai-responses` 发送 `{"reasoning": {"effort": "none"}}`。推理模型（例如 `deepseek-flash`）
-默认开启思考，会在译文之前先输出一段思维链，对翻译只是额外的等待和输出 token。端点不接受
-该参数时（HTTP 400 / 422）自动去掉重发，并记住这个端点后续不再发送；重新「测试并启用」
+**思考模式**。推理模型会在译文之前先输出一段思维链，对翻译只是额外的等待和输出 token，
+所以每个槽位都带一个思考模式：
+
+| 模式 | `openai-chat` | `openai-responses` | `anthropic` |
+|---|---|---|---|
+| 关闭（`off`） | `{"thinking": {"type": "disabled"}}` | `{"reasoning": {"effort": "none"}}` | `{"thinking": {"type": "disabled"}}` |
+| 低（`low`） | `{"reasoning_effort": "low"}` | `{"reasoning": {"effort": "low"}}` | `{"output_config": {"effort": "low"}}` |
+
+MiniMax 的 Anthropic 兼容端点对 `MiniMax-M3.1-Flash` 强制开启思考，传 `thinking.disabled`
+会返回 400，只能用 `output_config.effort` 调深度（`low` / `medium` / `high` / `xhigh` / `max`，
+省略时默认 `max`），因此 MiniMax 槽位预设「低」。端点不接受某个字段时（HTTP 400 / 422）
+自动去掉重发，并按「端点 + 模型 + 模式」记住这个结果，后续不再发送；重新「测试并启用」
 后会重新探测。实测（2026-12-07，`deepseek-flash`，一批 8 段）：不带该字段时单批 4.5 秒，
 输出 1016 token 里有 840 是推理；关闭后单批 1.0–1.7 秒。
 
@@ -231,20 +259,32 @@ Base URL 可以填版本根路径（`https://api.deepseek.com`、`https://api.op
 也可以填完整端点。`aiEndpoint()` 会自动补全路径，并拒绝「端点与协议不匹配」的组合。
 Base URL 只允许 http/https、不能带用户名密码、查询参数或锚点，长度不超过 500。
 
-### 5.2 配置与凭据
+「读取模型」问的是模型列表端点（`modelsEndpoint()`）：OpenAI 形状用 `Base URL` + `/models`，
+Anthropic 形状用 `Base URL`（去掉多余的 `/v1`）+ `/v1/models?limit=1000`；Base URL 填成完整
+端点时先去掉端点后缀。响应接受数组、`{ data: [...] }`、`{ models: [...] }` 三种形状，
+取每行的 `id` / `name` / `model`，去重后按名称排序，最多 500 个。
 
-- 配置（协议、Base URL、模型、`verified`）存在 SQLite 的 `kv` 表，key 为
-  `translate.ai.config`；
-- API Key 存在 macOS 钥匙串，service `com.bunmail.desktop`，account `translate:ai`；
-- `GET /api/translate/ai` 只返回 `protocol`、`baseUrl`、`model`、`verified`、`hasKey`
-  和 `sk-…abcd` 形式的提示，从不返回完整 Key；
-- 只有「测试并启用」成功后才写入 `verified: true`。测试会用
-  `Hello <b i=0>world</b>.` 翻译成简体中文，要求返回内容包含汉字且保留 `i=0`
-  占位符，超时 45 秒；
-- 「停用 AI」保留配置和 Key，只关闭 `verified`；「清除配置」删除 Key 和配置。两者都会
-  清空翻译缓存。
+### 5.3 配置与凭据
 
-### 5.3 提示词
+- 配置存在 SQLite 的 `kv` 表，key 为 `translate.ai.providers`，内容是
+  `{ active, providers: { deepseek?, minimax?, custom? } }`，每个槽位记录协议、Base URL、模型、
+  思考模式和 `verified`；
+- API Key 存在 macOS 钥匙串，service `com.bunmail.desktop`，每个槽位一个 account：
+  `translate:ai:deepseek`、`translate:ai:minimax`、`translate:ai:custom`；
+- 升级迁移：旧版本只有一条 `translate.ai.config` 和一个 `translate:ai` 账户。首次读取设置时
+  把它移进与预设完全相同的槽位（DeepSeek / MiniMax），否则放进 `custom`，然后删除旧记录；
+  钥匙串写入失败时保留旧记录，下次再试；
+- `GET /api/translate/ai` 返回当前使用项和每个槽位的 `protocol`、`baseUrl`、`model`、
+  `thinking`、`configured`、`verified`、`hasKey` 以及 `sk-…abcd` 形式的提示，从不返回完整 Key；
+  没配置过的槽位返回预设值；
+- 其余接口：`POST /api/translate/ai/test`（测试并保存 `{provider, protocol, baseUrl, model,
+  thinking, apiKey?}`，成功即成为当前使用项）、`POST /api/translate/ai/models`
+  （`{provider, protocol, baseUrl, apiKey?}`，返回 `{ models: string[] }`，不保存任何内容）、
+  `POST /api/translate/ai/disable`（`{provider}`）、`DELETE /api/translate/ai?provider=<id>`；
+- 测试会用 `Hello <b i=0>world</b>.` 翻译成简体中文，要求返回内容包含汉字且保留 `i=0`
+  占位符，超时 45 秒；只有测试成功才写入 `verified: true` 和 Key。
+
+### 5.4 提示词
 
 `systemPrompt()` 按目标语言和格式生成提示词，关键约束：
 
@@ -258,7 +298,7 @@ Base URL 只允许 http/https、不能带用户名密码、查询参数或锚点
    目标语言的段落原样返回；
 7. 附一个带 `<b i=0>` / `<a i=1>` 的 few-shot 示例。
 
-### 5.4 批处理与响应校验
+### 5.5 批处理与响应校验
 
 - 每批最多 8 段、4000 字符；`/api/translate` 最多接收 64 段，`translateWithAi()` 会先分批；
 - 同一请求内的批次并行发送，全进程最多 4 个 AI 请求同时进行（一个会话里的多封正文共用
@@ -271,19 +311,32 @@ Base URL 只允许 http/https、不能带用户名密码、查询参数或锚点
 - 校验：数组长度与输入一致；每段非空；不允许 `<script>` / `<style>`；提取原文和译文的
   全部 `i` 编号并排序，两边必须完全相同。任何一项不通过都抛错，本次请求回退 Google。
 
-### 5.5 重建安全
+### 5.6 重建安全
 
 模型返回的 HTML 只用来确定「翻译后的文字怎么放」。最终 DOM 的标签、属性、链接和图片
 全部来自原始邮件的节点克隆，模型加的标签会被拍平、加的属性会被忽略，因此不会把
 不可信标记注入阅读器。
 
-### 5.6 DeepSeek 示例
+### 5.7 预设示例
+
+DeepSeek（OpenAI 兼容）：
 
 ```text
 协议      OpenAI 兼容 (/v1/chat/completions)
 Base URL  https://api.deepseek.com
 模型 ID   deepseek-flash
+思考模式  关闭
 API Key   你的 DeepSeek API Key
+```
+
+MiniMax M Plan（Anthropic 兼容）：
+
+```text
+协议      Anthropic Messages (/v1/messages)
+Base URL  https://api.minimax.cn/anthropic
+模型 ID   MiniMax-M3.1-Flash
+思考模式  低
+API Key   你的 M Plan 订阅 Key
 ```
 
 ## 6. 缓存
@@ -302,21 +355,23 @@ API Key   你的 DeepSeek API Key
 - 内存缓存：最多 400 条，单条译文不超过 8 KB；
 - SQLite 表 `translation_cache`：保存 key、目标语言、格式、译文和创建时间，约保留最近
   5000 条，每 200 次写入清理一次；
-- key = `sha256(CACHE_VERSION + provider + 端点 + target + format + 原文)`；
-  Google 使用实际端点、AI 使用固定标记 `ai`；不同提供方、端点、目标语言和格式都互不命中；
+- key = `sha256(CACHE_VERSION + provider + 来源 + target + format + 原文)`；
+  Google 的来源是实际端点，AI 的来源是「供应商槽位 + 模型」，所以不同供应商和模型互不命中；
 - 只保存译文，不保存原文。
 
 ### 6.3 失效
 
-测试并启用 AI、停用 AI、清除配置都会同时清空服务端内存缓存、SQLite 表和客户端缓存。
-删除数据目录会移除整个 SQLite 缓存。
+测试并启用、停用 AI、清除配置都会清空服务端内存缓存和 SQLite 表；当前
+使用的供应商发生变化时，客户端缓存也会清空并递增 `translationRevision`。删除数据目录会
+移除整个 SQLite 缓存。
 
 ## 7. 设置与安全
 
 ![翻译设置](screenshot-translate-settings.png)
 
 - 目标语言下拉框在侧栏底部「翻译设置」中，选择立即生效并持久化；
-- AI 配置在同一窗口：协议、模型 ID、Base URL、API Key；「测试并启用」通过后才生效；
+- AI 配置在同一窗口：3 个供应商图标 + 当前槽位的协议、思考模式、Base URL、API Key、模型 ID；
+  「测试并启用」通过后才生效；
 - 渲染进程不直接访问 Google 或 AI 服务，所有请求都经过本地 Bun 服务，便于统一做参数
   校验、超时、缓存、回退和密钥隔离；
 - 翻译会把对应段落发送给 Google 或你配置的 AI 服务，这是翻译功能唯一的外部数据传输；
@@ -341,8 +396,10 @@ API Key   你的 DeepSeek API Key
 | `tests/translate-language.test.ts` | 主要脚本识别、是否需要翻译、简繁区分、主题/摘要判定、系统语言映射 |
 | `tests/translate-html.test.ts` | 链接/强调/图片位置、已是目标语言、双换行分段、失败保留原文、隐藏文本、裸网址、纯文本、每批完成后的进度 |
 | `tests/translate-google.test.ts` | 重复 `q` 的响应解析、嵌套行、批处理切分 |
-| `tests/translate-ai.test.ts` | Base URL 端点拼装、协议不匹配、围栏 JSON、占位符/危险标签校验、连接测试响应、思考模式开关与 400 回退、批次切分、并发上限、失败取消 |
+| `tests/translate-ai.test.ts` | Base URL 端点拼装、协议不匹配、供应商预设、供应商存储解析与旧配置归槽、围栏 JSON、占位符/危险标签校验、连接测试响应、思考模式（关闭 / 低）与 400 回退、模型列表端点与解析、批次切分、并发上限、失败取消 |
 
 另外做过端到端验证：真实请求 Google 端点把英文邮件翻译成简体中文，链接和粗体保留；
 用 DeepSeek `deepseek-flash` 通过设置页测试并启用，正文和主题改走 AI；清除配置后回退
-Google，钥匙串中的 key 被删除。
+Google，钥匙串中的 key 被删除。多供应商改版后用本地假端点验证过：预设自动填充、切换
+供应商不丢已保存和已输入的内容、测试 / 停用 / 清除、每个供应商各用各的
+钥匙串 Key。

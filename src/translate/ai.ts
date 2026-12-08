@@ -7,22 +7,34 @@ import {
 import { kvDelete, kvGet, kvSet } from "../db/repo.ts";
 import { AppError } from "../errors.ts";
 import {
+  AI_PROVIDERS,
   isAiProtocol,
+  isAiProviderId,
+  isAiThinking,
   targetLanguageName,
   type AiConfigInput,
+  type AiModelListInput,
   type AiProtocol,
+  type AiProviderId,
+  type AiProviderStatus,
   type AiTestResult,
+  type AiThinking,
   type AiTranslationConfig,
   type TranslateFormat,
   type TranslateTarget,
 } from "../../shared/translate.ts";
 
-// The key lives in the macOS Keychain, never in SQLite and never in an API
-// response. Everything else is a small JSON record in the existing kv table.
-const CONFIG_KEY = "translate.ai.config";
-const KEYCHAIN_ACCOUNT = "translate:ai";
+// The keys live in the macOS Keychain, never in SQLite and never in an API
+// response, one item per provider. Everything else is a small JSON record in
+// the existing kv table.
+const STORE_KEY = "translate.ai.providers";
+const LEGACY_CONFIG_KEY = "translate.ai.config";
+const LEGACY_KEYCHAIN_ACCOUNT = "translate:ai";
+const KEYCHAIN_ACCOUNT_PREFIX = "translate:ai:";
 const TEST_TIMEOUT_MS = 45_000;
 const TRANSLATE_TIMEOUT_MS = 60_000;
+const LIST_TIMEOUT_MS = 15_000;
+const MAX_LIST_MODELS = 500;
 const MAX_BATCH_SEGMENTS = 8;
 const MAX_BATCH_CHARS = 4_000;
 const MAX_TOKENS = 4_096;
@@ -33,17 +45,62 @@ const MAX_CONCURRENT_AI = 4;
 
 const HAN = /\p{Script=Han}/u;
 
-interface StoredAiConfig {
+/** What the kv record keeps for one provider. */
+export interface StoredAiProvider {
   protocol: AiProtocol;
   baseUrl: string;
   model: string;
+  thinking: AiThinking;
   verified: boolean;
+}
+
+/** Every configured provider, and the one translation uses. */
+export interface AiStore {
+  active: AiProviderId | null;
+  providers: Partial<Record<AiProviderId, StoredAiProvider>>;
 }
 
 interface AiEndpointConfig {
   protocol: AiProtocol;
   baseUrl: string;
   model: string;
+  thinking: AiThinking;
+}
+
+/**
+ * Where the configuration and the keys live. Tests replace it with fakes, so
+ * nothing in a test touches the real kv table or the login Keychain.
+ */
+export interface AiStorage {
+  read(key: string): string | null;
+  write(key: string, value: string): void;
+  remove(key: string): void;
+  getKey(account: string): Promise<string>;
+  saveKey(account: string, key: string): Promise<void>;
+  deleteKey(account: string): Promise<void>;
+}
+
+const realStorage: AiStorage = {
+  read: kvGet,
+  write: kvSet,
+  remove: kvDelete,
+  getKey: getPassword,
+  saveKey: savePassword,
+  deleteKey: deletePassword,
+};
+
+let storage: AiStorage = realStorage;
+let legacyMigration: Promise<void> | null = null;
+let verifiedCache: {
+  expires: number;
+  value: { provider: AiProviderId; config: AiEndpointConfig; apiKey: string } | null;
+} | null = null;
+
+/** Used by tests; `null` puts the kv table and the Keychain back. */
+export function setAiStorage(override: AiStorage | null): void {
+  storage = override ?? realStorage;
+  legacyMigration = null;
+  verifiedCache = null;
 }
 
 /** The AI settings are wrong; the API answers 400. */
@@ -97,63 +154,187 @@ function normalizeBaseUrl(value: string): string {
   return url.toString().replace(/\/+$/, "");
 }
 
-function readStored(): StoredAiConfig | null {
-  const raw = kvGet(CONFIG_KEY);
-  if (!raw) return null;
+function parseProvider(
+  value: unknown,
+  defaultThinking?: AiThinking,
+): StoredAiProvider | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Partial<StoredAiProvider>;
+  const thinking = item.thinking === undefined ? defaultThinking : item.thinking;
+  if (
+    !isAiProtocol(item.protocol) ||
+    typeof item.baseUrl !== "string" ||
+    typeof item.model !== "string" ||
+    typeof item.verified !== "boolean" ||
+    !isAiThinking(thinking)
+  ) {
+    return null;
+  }
   try {
-    const value = JSON.parse(raw) as Partial<StoredAiConfig>;
-    if (
-      !isAiProtocol(value.protocol) ||
-      typeof value.baseUrl !== "string" ||
-      typeof value.model !== "string" ||
-      typeof value.verified !== "boolean"
-    ) {
-      return null;
-    }
     return {
-      protocol: value.protocol,
-      baseUrl: normalizeBaseUrl(value.baseUrl),
-      model: value.model,
-      verified: value.verified,
+      protocol: item.protocol,
+      baseUrl: normalizeBaseUrl(item.baseUrl),
+      model: item.model,
+      thinking,
+      verified: item.verified,
     };
   } catch {
     return null;
   }
 }
 
-function writeStored(config: StoredAiConfig): void {
-  kvSet(CONFIG_KEY, JSON.stringify(config));
+/** The stored providers; anything unreadable reads as nothing configured. */
+export function parseAiStore(raw: string | null): AiStore {
+  const store: AiStore = { active: null, providers: {} };
+  if (!raw) return store;
+  try {
+    const value = JSON.parse(raw) as { active?: unknown; providers?: unknown };
+    if (!value || typeof value !== "object" || !value.providers || typeof value.providers !== "object") {
+      return store;
+    }
+    const providers = value.providers as Record<string, unknown>;
+    for (const preset of AI_PROVIDERS) {
+      const provider = parseProvider(providers[preset.id]);
+      if (provider) store.providers[preset.id] = provider;
+    }
+    if (isAiProviderId(value.active) && store.providers[value.active]) {
+      store.active = value.active;
+    }
+    return store;
+  } catch {
+    return store;
+  }
 }
 
-async function readKey(): Promise<string | null> {
+/**
+ * The slot a configuration written before providers existed belongs in: the
+ * preset it equals, or the free-form one.
+ */
+export function legacyAiProvider(config: {
+  protocol: AiProtocol;
+  baseUrl: string;
+  model: string;
+}): AiProviderId {
+  const match = AI_PROVIDERS.find(
+    (preset) =>
+      preset.protocol === config.protocol &&
+      preset.baseUrl === config.baseUrl &&
+      preset.model === config.model,
+  );
+  return match?.id ?? "custom";
+}
+
+function readStore(): AiStore {
+  return parseAiStore(storage.read(STORE_KEY));
+}
+
+function writeStore(store: AiStore): void {
+  storage.write(STORE_KEY, JSON.stringify(store));
+}
+
+function keychainAccount(provider: AiProviderId): string {
+  return `${KEYCHAIN_ACCOUNT_PREFIX}${provider}`;
+}
+
+async function readKey(account: string): Promise<string | null> {
   try {
-    const key = (await getPassword(KEYCHAIN_ACCOUNT)).trim();
+    const key = (await storage.getKey(account)).trim();
     return key || null;
   } catch {
     return null;
   }
 }
 
+/**
+ * Earlier versions kept one configuration and one key. The first call moves
+ * them into the slot of the preset they equal, so an existing setup keeps
+ * working without the user touching it. Concurrent callers share one run, so
+ * a slower one cannot overwrite the store the first one wrote.
+ */
+function migrateLegacy(): Promise<void> {
+  legacyMigration ??= runLegacyMigration().finally(() => {
+    legacyMigration = null;
+  });
+  return legacyMigration;
+}
+
+async function runLegacyMigration(): Promise<void> {
+  if (storage.read(STORE_KEY)) return;
+  const raw = storage.read(LEGACY_CONFIG_KEY);
+  if (!raw) return;
+
+  let legacy: StoredAiProvider | null = null;
+  try {
+    // The old record had no thinking mode; it always asked for thinking off.
+    legacy = parseProvider(JSON.parse(raw), "off");
+  } catch {
+    legacy = null;
+  }
+  if (!legacy) {
+    storage.remove(LEGACY_CONFIG_KEY);
+    return;
+  }
+
+  const id = legacyAiProvider(legacy);
+  const key = await readKey(LEGACY_KEYCHAIN_ACCOUNT);
+  if (key) {
+    try {
+      await storage.saveKey(keychainAccount(id), key);
+    } catch {
+      // Keychain refused the write. Leave the old records alone and try again
+      // on the next call rather than losing the key.
+      return;
+    }
+  }
+  const verified = legacy.verified && Boolean(key);
+  writeStore({
+    active: verified ? id : null,
+    providers: { [id]: { ...legacy, verified } },
+  });
+  if (key) await storage.deleteKey(LEGACY_KEYCHAIN_ACCOUNT).catch(() => {});
+  storage.remove(LEGACY_CONFIG_KEY);
+}
+
 export async function getAiStatus(): Promise<AiTranslationConfig> {
-  const stored = readStored();
-  const key = await readKey();
-  const hasKey = Boolean(key);
-  return {
-    protocol: stored?.protocol ?? "openai-chat",
-    baseUrl: stored?.baseUrl ?? "",
-    model: stored?.model ?? "",
-    verified: Boolean(stored?.verified && hasKey),
-    hasKey,
-    keyHint: key ? maskKey(key) : undefined,
-  };
+  await migrateLegacy();
+  const store = readStore();
+  const providers = await Promise.all(
+    AI_PROVIDERS.map(async (preset): Promise<AiProviderStatus> => {
+      const stored = store.providers[preset.id];
+      const key = await readKey(keychainAccount(preset.id));
+      return {
+        id: preset.id,
+        protocol: stored?.protocol ?? preset.protocol ?? "openai-chat",
+        baseUrl: stored?.baseUrl ?? preset.baseUrl,
+        model: stored?.model ?? preset.model,
+        thinking: stored?.thinking ?? preset.thinking,
+        configured: Boolean(stored),
+        verified: Boolean(stored?.verified && key),
+        hasKey: Boolean(key),
+        keyHint: key ? maskKey(key) : undefined,
+      };
+    }),
+  );
+  // A key deleted from the Keychain by hand leaves a stale active slot.
+  const active = store.active
+    ? (providers.find((provider) => provider.id === store.active)?.verified
+        ? store.active
+        : null)
+    : null;
+  return { active, providers };
 }
 
 function validateInput(input: AiConfigInput): {
+  provider: AiProviderId;
   protocol: AiProtocol;
   baseUrl: string;
   model: string;
+  thinking: AiThinking;
   apiKey: string;
 } {
+  if (!isAiProviderId(input.provider)) {
+    throw new AiConfigError("ai.provider_required");
+  }
   if (!isAiProtocol(input.protocol)) {
     throw new AiConfigError("ai.protocol_required");
   }
@@ -161,9 +342,19 @@ function validateInput(input: AiConfigInput): {
   const model = input.model.trim();
   if (!model) throw new AiConfigError("ai.model_required");
   if (model.length > 200) throw new AiConfigError("ai.model_too_long");
+  if (!isAiThinking(input.thinking)) {
+    throw new AiConfigError("ai.thinking_invalid");
+  }
   const apiKey = (input.apiKey ?? "").trim();
   if (apiKey.length > 1000) throw new AiConfigError("ai.api_key_too_long");
-  return { protocol: input.protocol, baseUrl, model, apiKey };
+  return {
+    provider: input.provider,
+    protocol: input.protocol,
+    baseUrl,
+    model,
+    thinking: input.thinking,
+    apiKey,
+  };
 }
 
 export function aiEndpoint(protocol: AiProtocol, baseUrl: string): string {
@@ -197,6 +388,28 @@ export function aiEndpoint(protocol: AiProtocol, baseUrl: string): string {
   return url.toString();
 }
 
+/**
+ * The endpoint that lists the models a provider offers, beside the one that
+ * answers messages. A Base URL that already names the messages endpoint lists
+ * its models next to it.
+ */
+export function modelsEndpoint(protocol: AiProtocol, baseUrl: string): string {
+  const url = new URL(baseUrl);
+  let path = url.pathname.replace(/\/+$/, "");
+  // `/v1/chat/completions` leaves `/v1` as the root; `/chat/completions` leaves none.
+  const endpoint = /\/(?:chat\/completions|responses|messages)$/.exec(path);
+  if (endpoint) path = path.slice(0, -endpoint[0].length);
+  if (protocol === "anthropic") {
+    // The Anthropic root is published with and without `/v1`; both spellings
+    // have to end at exactly one `/v1/models`.
+    url.pathname = path.endsWith("/v1") ? `${path}/models` : `${path}/v1/models`;
+    url.searchParams.set("limit", "1000");
+  } else {
+    url.pathname = `${path}/models`;
+  }
+  return url.toString();
+}
+
 function contentToString(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -213,6 +426,27 @@ function contentToString(content: unknown): string {
       .join("");
   }
   return "";
+}
+
+/** What a failed response says, in at most 300 characters. */
+function errorDetail(raw: string): string {
+  let detail = raw.slice(0, 300);
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: { message?: unknown };
+      message?: unknown;
+    };
+    const message =
+      typeof parsed.error?.message === "string"
+        ? parsed.error.message
+        : typeof parsed.message === "string"
+          ? parsed.message
+          : "";
+    if (message) detail = message.slice(0, 300);
+  } catch {
+    // keep the short raw body
+  }
+  return detail;
 }
 
 function responseText(protocol: AiProtocol, data: unknown): string {
@@ -268,12 +502,24 @@ function responseText(protocol: AiProtocol, data: unknown): string {
 /**
  * Reasoning models think before they answer. For a mechanical translation that
  * adds seconds and output tokens to every batch without making it better, and
- * several providers enable it by default. Each request therefore turns thinking
- * off. An endpoint that rejects the switch answers with a client error; the
- * first such answer per endpoint and model is remembered, so later batches go
+ * several providers enable it by default, so a request normally turns thinking
+ * off. Models that refuse the switch (MiniMax's always think and answer 400 to
+ * `thinking.disabled`) get the lowest depth their endpoint offers instead. An
+ * endpoint that rejects either field answers with a client error; the first
+ * such answer per endpoint, model and mode is remembered, so later batches go
  * straight to the plain request body.
  */
-function thinkingField(protocol: AiProtocol): Record<string, unknown> {
+function thinkingField(
+  protocol: AiProtocol,
+  thinking: AiThinking,
+): Record<string, unknown> {
+  if (thinking === "low") {
+    return protocol === "anthropic"
+      ? { output_config: { effort: "low" } }
+      : protocol === "openai-responses"
+        ? { reasoning: { effort: "low" } }
+        : { reasoning_effort: "low" };
+  }
   return protocol === "openai-responses"
     ? { reasoning: { effort: "none" } }
     : { thinking: { type: "disabled" } };
@@ -282,7 +528,7 @@ function thinkingField(protocol: AiProtocol): Record<string, unknown> {
 const thinkingRejected = new Set<string>();
 
 function probeKey(config: AiEndpointConfig): string {
-  return `${config.protocol}\0${aiEndpoint(config.protocol, config.baseUrl)}\0${config.model}`;
+  return `${config.protocol}\0${aiEndpoint(config.protocol, config.baseUrl)}\0${config.model}\0${config.thinking}`;
 }
 
 /** Used by tests; forgets which endpoints rejected the thinking switch. */
@@ -323,7 +569,7 @@ async function sendAi(
   user: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,
-  disableThinking: boolean,
+  withThinking: boolean,
 ): Promise<string> {
   const endpoint = aiEndpoint(config.protocol, config.baseUrl);
   const headers: Record<string, string> = {
@@ -363,7 +609,9 @@ async function sendAi(
       stream: false,
     };
   }
-  if (disableThinking) Object.assign(body, thinkingField(config.protocol));
+  if (withThinking) {
+    Object.assign(body, thinkingField(config.protocol, config.thinking));
+  }
 
   const controller = new AbortController();
   let timedOut = false;
@@ -387,25 +635,12 @@ async function sendAi(
     // armed until the body has been read as well.
     const raw = await response.text();
     if (!response.ok) {
-      let detail = raw.slice(0, 300);
-      try {
-        const parsed = JSON.parse(raw) as {
-          error?: { message?: unknown };
-          message?: unknown;
-        };
-        const message =
-          typeof parsed.error?.message === "string"
-            ? parsed.error.message
-            : typeof parsed.message === "string"
-              ? parsed.message
-              : "";
-        if (message) detail = message.slice(0, 300);
-      } catch {
-        // keep the short raw body
-      }
       throw new AiRequestError(
         "ai.http_error",
-        { status: response.status, detail: detail || `HTTP ${response.status}` },
+        {
+          status: response.status,
+          detail: errorDetail(raw) || `HTTP ${response.status}`,
+        },
         response.status,
       );
     }
@@ -553,8 +788,10 @@ export async function testAiConnection(
 }
 
 export async function testAndSaveAi(input: AiConfigInput): Promise<AiTestResult> {
+  await migrateLegacy();
   const validated = validateInput(input);
-  const storedKey = await readKey();
+  const account = keychainAccount(validated.provider);
+  const storedKey = await readKey(account);
   const apiKey = validated.apiKey || storedKey;
   if (!apiKey) throw new AiConfigError("ai.api_key_required");
 
@@ -564,45 +801,145 @@ export async function testAndSaveAi(input: AiConfigInput): Promise<AiTestResult>
       protocol: validated.protocol,
       baseUrl: validated.baseUrl,
       model: validated.model,
+      thinking: validated.thinking,
     },
     apiKey,
   );
 
-  await savePassword(KEYCHAIN_ACCOUNT, apiKey);
-  writeStored({
+  // Only this provider's record and key change; the other slots keep theirs.
+  await storage.saveKey(account, apiKey);
+  const store = readStore();
+  store.providers[validated.provider] = {
     protocol: validated.protocol,
     baseUrl: validated.baseUrl,
     model: validated.model,
+    thinking: validated.thinking,
     verified: true,
-  });
+  };
+  store.active = validated.provider;
+  writeStore(store);
   invalidateVerifiedCache();
 
   return {
     status: await getAiStatus(),
+    provider: validated.provider,
     model: validated.model,
     latencyMs: Date.now() - started,
     sample,
   };
 }
 
-export async function disableAi(): Promise<AiTranslationConfig> {
-  const stored = readStored();
-  if (stored) writeStored({ ...stored, verified: false });
+/** The IDs in a model listing: a bare array, `{ data: [...] }` or `{ models: [...] }`. */
+function modelIds(data: unknown): string[] {
+  const value = data as { data?: unknown; models?: unknown } | null;
+  const rows = Array.isArray(data)
+    ? data
+    : Array.isArray(value?.data)
+      ? value.data
+      : Array.isArray(value?.models)
+        ? value.models
+        : [];
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const item = row as { id?: unknown; name?: unknown; model?: unknown } | null;
+    const id = [item?.id, item?.name, item?.model].find(
+      (candidate): candidate is string => typeof candidate === "string" && candidate.trim() !== "",
+    );
+    if (id) ids.add(id.trim());
+    if (ids.size >= MAX_LIST_MODELS) break;
+  }
+  return [...ids].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The models the endpoint lists for the values typed into the form, sorted.
+ * Nothing is saved: a listing is only there to pick a model ID from.
+ */
+export async function listAiModels(input: AiModelListInput): Promise<string[]> {
+  await migrateLegacy();
+  if (!isAiProviderId(input.provider)) {
+    throw new AiConfigError("ai.provider_required");
+  }
+  if (!isAiProtocol(input.protocol)) {
+    throw new AiConfigError("ai.protocol_required");
+  }
+  const baseUrl = normalizeBaseUrl(input.baseUrl);
+  const typed = (input.apiKey ?? "").trim();
+  if (typed.length > 1000) throw new AiConfigError("ai.api_key_too_long");
+  const apiKey = typed || (await readKey(keychainAccount(input.provider)));
+  if (!apiKey) throw new AiConfigError("ai.api_key_required");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIST_TIMEOUT_MS);
+  try {
+    const response = await fetch(modelsEndpoint(input.protocol, baseUrl), {
+      method: "GET",
+      headers:
+        input.protocol === "anthropic"
+          ? { accept: "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
+          : { accept: "application/json", authorization: `Bearer ${apiKey}` },
+      // A redirect could hand the key to another origin.
+      redirect: "error",
+      signal: controller.signal,
+    });
+    const raw = await response.text();
+    if (!response.ok) {
+      throw new AiRequestError(
+        "ai.http_error",
+        { status: response.status, detail: errorDetail(raw) || `HTTP ${response.status}` },
+        response.status,
+      );
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new AiRequestError("ai.response_not_json");
+    }
+    if (!data || typeof data !== "object") {
+      throw new AiRequestError("ai.response_invalid");
+    }
+    return modelIds(data);
+  } catch (error) {
+    if (error instanceof AiRequestError) throw error;
+    if (controller.signal.aborted) throw new AiRequestError("ai.request_timeout");
+    throw new AiRequestError("ai.network_error", {
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Turns one provider off, keeping its configuration and key. Without a
+ * provider it is the active one.
+ */
+export async function disableAi(provider?: AiProviderId): Promise<AiTranslationConfig> {
+  await migrateLegacy();
+  const store = readStore();
+  const id = provider ?? store.active;
+  if (!id || !isAiProviderId(id)) throw new AiConfigError("ai.provider_required");
+  const stored = store.providers[id];
+  if (stored) stored.verified = false;
+  if (store.active === id) store.active = null;
+  writeStore(store);
   invalidateVerifiedCache();
   return getAiStatus();
 }
 
-export async function clearAi(): Promise<AiTranslationConfig> {
-  await deletePassword(KEYCHAIN_ACCOUNT);
-  kvDelete(CONFIG_KEY);
+/** Removes one provider's configuration and key, leaving the others alone. */
+export async function clearAi(provider: AiProviderId): Promise<AiTranslationConfig> {
+  await migrateLegacy();
+  if (!isAiProviderId(provider)) throw new AiConfigError("ai.provider_required");
+  await storage.deleteKey(keychainAccount(provider));
+  const store = readStore();
+  delete store.providers[provider];
+  if (store.active === provider) store.active = null;
+  writeStore(store);
   invalidateVerifiedCache();
   return getAiStatus();
 }
-
-let verifiedCache: {
-  expires: number;
-  value: { config: AiEndpointConfig; apiKey: string } | null;
-} | null = null;
 
 function invalidateVerifiedCache(): void {
   verifiedCache = null;
@@ -611,8 +948,9 @@ function invalidateVerifiedCache(): void {
   resetAiProbe();
 }
 
-/** The verified config and key, or null when AI is not active. */
+/** The active provider's verified config and key, or null when AI is off. */
 export async function getVerifiedAi(): Promise<{
+  provider: AiProviderId;
   config: AiEndpointConfig;
   apiKey: string;
 } | null> {
@@ -620,15 +958,20 @@ export async function getVerifiedAi(): Promise<{
     return verifiedCache.value;
   }
 
-  const stored = readStored();
-  const apiKey = stored?.verified ? await readKey() : null;
+  await migrateLegacy();
+  const store = readStore();
+  const id = store.active;
+  const stored = id ? store.providers[id] : undefined;
+  const apiKey = id && stored?.verified ? await readKey(keychainAccount(id)) : null;
   const value =
-    stored?.verified && apiKey
+    id && stored && apiKey
       ? {
+          provider: id,
           config: {
             protocol: stored.protocol,
             baseUrl: stored.baseUrl,
             model: stored.model,
+            thinking: stored.thinking,
           },
           apiKey,
         }
@@ -637,9 +980,16 @@ export async function getVerifiedAi(): Promise<{
   return value;
 }
 
+/** The active provider answered as if its key or model were gone. */
 export async function markAiUnverified(): Promise<void> {
-  const stored = readStored();
-  if (stored?.verified) writeStored({ ...stored, verified: false });
+  await migrateLegacy();
+  const store = readStore();
+  const id = store.active;
+  const stored = id ? store.providers[id] : undefined;
+  if (!id || !stored) return;
+  stored.verified = false;
+  store.active = null;
+  writeStore(store);
   invalidateVerifiedCache();
 }
 

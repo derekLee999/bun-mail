@@ -70,7 +70,7 @@ FTS5 建中文全文索引，断网也能翻已缓存的邮件。三栏界面管
 
 - **按需出现**：用主题 + 摘要判断语言，正文还没下载就能提示；`T` 翻译，再按恢复原文
 - **保留结构**：按段落翻译，链接、粗体、颜色、图片都留在原位
-- **可选 AI**：OpenAI / Anthropic 协议，失败自动回退 Google；译文落 SQLite 缓存
+- **可选 AI**：最多 3 个供应商（DeepSeek / MiniMax 预设 + 1 个自定义），各存各的配置和密钥，选一个使用；失败自动回退 Google；译文落 SQLite 缓存
 
 ### 设置与外观
 
@@ -279,14 +279,24 @@ Gmail 走 `smtp.gmail.com:465`，Outlook / iCloud 走 587 端口的 STARTTLS，Q
 
 - 目标语言：侧栏底部「翻译设置」中的下拉框，可选简体中文 / 繁體中文 / 英语 / 日语 /
   韩语 / 法语 / 德语 / 西班牙语；默认跟随系统首选语言（优先非英语，回退英语）
-- AI 翻译（可选）：在同一设置中填协议、Base URL、模型 ID、API Key，点「测试并启用」；
-  测试通过后优先使用 AI，未启用、调用失败或返回格式不合法时自动回退 Google。支持
-  OpenAI 兼容 `/v1/chat/completions`、OpenAI Responses `/v1/responses`、Anthropic
+- AI 翻译（可选）：在「设置 › 翻译设置 › AI 翻译」里配置，最多 3 个供应商，各有各的协议、
+  Base URL、模型 ID 和 API Key，选其中一个使用。点供应商图标切换；点 DeepSeek 或 MiniMax
+  预设会自动填好模型 ID 和 Base URL，只需输入 API Key 再点「测试并启用」。测试通过后该
+  供应商成为当前使用项并优先用于翻译；未启用、调用失败或返回格式不合法时自动回退 Google。
+  支持 OpenAI 兼容 `/v1/chat/completions`、OpenAI Responses `/v1/responses`、Anthropic
   Messages `/v1/messages`。API Key 存在 macOS 钥匙串，不返回给界面、不写入邮件数据库
-- AI 翻译的速度：翻译请求会关闭模型的思考模式（端点不支持时自动回退），并把批次并行
-  发送（最多 4 个同时进行）；任一批次失败时整个请求回退 Google
-- DeepSeek 示例：协议「OpenAI 兼容」，Base URL `https://api.deepseek.com`，模型
-  `deepseek-flash`
+- 模型 ID：手填，或点「读取模型」让端点列出模型后从下拉里选（读不到时仍可手填，下拉里选
+  「手动输入」切回输入框）；改协议、Base URL 或 Key 后列表作废
+- 「测试并启用」：当前使用中的供应商在没有任何改动时不可点；改了任何一项，或该供应商还没
+  启用，就可以点
+- AI 翻译的速度：翻译请求会关闭模型的思考模式，关不掉的模型（MiniMax）改用最低思考深度
+  「低」（端点不支持时自动回退），并把批次并行发送（最多 4 个同时进行）；任一批次失败时
+  整个请求回退 Google
+- 预设：DeepSeek 用协议「OpenAI 兼容」、Base URL `https://api.deepseek.com`、模型
+  `deepseek-flash`；MiniMax（M Plan）用协议「Anthropic Messages」、Base URL
+  `https://api.minimax.cn/anthropic`、模型 `MiniMax-M3.1-Flash`、思考模式「低」
+- 切换供应商不会清除任何已保存或已输入的内容；「停用 AI」保留该供应商的配置和密钥，
+  「清除配置」只删除当前供应商的配置和密钥
 - 语言判定：脚本比例 + 简繁标记，零运行时依赖；置信度低时也会提供按钮
 - 缓存：段落译文写入 `translation_cache` 表，按 `provider + target + format + sha256(源文)`
   分开缓存；同一段签名/引用只请求一次，重启后仍有效
@@ -310,8 +320,9 @@ BUN_MAIL_GOOGLE_TRANSLATE_URL=https://your-proxy.example/translate_a/t
 - 更新包：`~/Library/Application Support/BunMail/updates/`
 - 账号凭据：macOS 钥匙串，service = `com.bunmail.desktop`，account = 邮箱地址
 - 账号备份：只写入用户在保存面板里选择的 `.bmail` 路径；加密密码不保存。文件包含登录凭据，请和邮箱密码一样妥善保管
-- AI Key：同一 service，account = `translate:ai`；删除：
-  `security delete-generic-password -s com.bunmail.desktop -a translate:ai`
+- AI Key：同一 service，每个供应商一个 account：`translate:ai:deepseek`、`translate:ai:minimax`、
+  `translate:ai:custom`；删除：`security delete-generic-password -s com.bunmail.desktop -a translate:ai:deepseek`。
+  升级前只有一个 `translate:ai`，首次读取设置时自动迁到它对应的供应商槽位
 - 通知设置：存在 `mail.db` 的 `kv` 表里（key = `notifications`），只有开关和时段，不含任何凭据
 
 重置某个账号：

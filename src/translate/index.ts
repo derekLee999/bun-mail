@@ -51,10 +51,15 @@ function memorySet(key: string, value: string): void {
 
 const CACHE_VERSION = "2";
 
+/**
+ * `source` names what produced the translation: Google's endpoint, or the
+ * provider and model that answered. Two providers never share an entry.
+ */
 function cacheKey(
   target: TranslateTarget,
   format: TranslateFormat,
   provider: TranslationProvider,
+  source: string,
   text: string,
 ): string {
   return createHash("sha256")
@@ -62,7 +67,7 @@ function cacheKey(
     .update("\0")
     .update(provider)
     .update("\0")
-    .update(provider === "google" ? googleTranslateEndpoint : "ai")
+    .update(source)
     .update("\0")
     .update(target)
     .update("\0")
@@ -117,6 +122,7 @@ export async function translateSegments(
 ): Promise<TranslateOutcome> {
   const ai = await getVerifiedAi();
   const cacheProvider: TranslationProvider = ai ? "ai" : "google";
+  const aiSource = ai ? `${ai.provider}:${ai.config.model}` : "ai";
   const results = new Array<string>(segments.length);
   const missing = new Map<
     string,
@@ -130,7 +136,7 @@ export async function translateSegments(
       continue;
     }
 
-    const key = cacheKey(target, format, cacheProvider, text);
+    const key = cacheKey(target, format, cacheProvider, aiSource, text);
     const cached = memoryGet(key) ?? sqliteGet(key);
     if (cached !== null) {
       memorySet(key, cached);
@@ -144,7 +150,7 @@ export async function translateSegments(
       missing.set(key, {
         text,
         indexes: [index],
-        googleKey: cacheKey(target, format, "google", text),
+        googleKey: cacheKey(target, format, "google", googleTranslateEndpoint, text),
       });
     }
   }

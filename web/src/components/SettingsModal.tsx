@@ -9,14 +9,7 @@ import type {
   SignatureKind,
   SignatureState,
 } from "@shared/types";
-import {
-  AI_PROTOCOLS,
-  TRANSLATE_TARGETS,
-  type AiProtocol,
-  type AiTestResult,
-  type AiTranslationConfig,
-  type TranslateTarget,
-} from "@shared/translate";
+import { TRANSLATE_TARGETS, type TranslateTarget } from "@shared/translate";
 import {
   ALL_DAY_WINDOW,
   soundWindowShape,
@@ -44,6 +37,7 @@ import {
   UserIcon,
 } from "./Icons.tsx";
 import TranslateIcon from "./TranslateIcon.tsx";
+import AiSettings from "./AiSettings.tsx";
 import { THEME_OPTIONS, type ThemePreference } from "../lib/theme.ts";
 
 type SettingsSection = "appearance" | "signatures" | "translate" | "accounts";
@@ -56,7 +50,7 @@ interface SettingsModalProps {
   target: TranslateTarget;
   onChange: (target: TranslateTarget) => void;
   onClose: () => void;
-  /** Called after AI is enabled, disabled or cleared, so open threads refresh. */
+  /** Called after the AI provider in use changed, so open threads refresh. */
   onAiChanged?: () => void;
 }
 
@@ -124,15 +118,6 @@ export default function SettingsModal({
   const [section, setSection] = useState<SettingsSection>("appearance");
   const overlayRef = useRef<HTMLDivElement>(null);
   useModalFocus(overlayRef);
-  const [ai, setAi] = useState<AiTranslationConfig | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [protocol, setProtocol] = useState<AiProtocol>("openai-chat");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [tested, setTested] = useState<AiTestResult | null>(null);
   const [oauth, setOauth] = useState<MicrosoftOAuthConfig | null>(null);
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthSaving, setOauthSaving] = useState(false);
@@ -161,29 +146,10 @@ export default function SettingsModal({
   const [newSignatureName, setNewSignatureName] = useState("");
   const [signatureDraft, setSignatureDraft] = useState<SignatureDraft | null>(null);
   /** The destructive action waiting for an answer in the confirmation on top. */
-  const [confirm, setConfirm] = useState<{ kind: "signature"; signature: Signature } | { kind: "ai" } | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: "signature"; signature: Signature } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setAiLoading(true);
-    setAiError(null);
-    void api
-      .aiStatus()
-      .then((status) => {
-        if (cancelled) return;
-        setAi(status);
-        setProtocol(status.protocol);
-        setBaseUrl(status.baseUrl);
-        setModel(status.model);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setAiError(i18n.t("settings.ai.loadFailed", { error: describeError(error) }));
-      })
-      .finally(() => {
-        if (!cancelled) setAiLoading(false);
-      });
-
     void api
       .microsoftOAuth()
       .then((config) => {
@@ -455,88 +421,12 @@ export default function SettingsModal({
     }
   };
 
-  const dirty = Boolean(
-    ai &&
-      (protocol !== ai.protocol ||
-        baseUrl.trim() !== ai.baseUrl ||
-        model.trim() !== ai.model ||
-        apiKey.trim().length > 0),
-  );
-  const canTest =
-    !testing && !aiLoading && baseUrl.trim().length > 0 && model.trim().length > 0;
-
-  const test = async () => {
-    if (!canTest) return;
-    setTesting(true);
-    setAiError(null);
-    setTested(null);
-    try {
-      const result = await api.testAi({
-        protocol,
-        baseUrl: baseUrl.trim(),
-        model: model.trim(),
-        apiKey: apiKey.trim() || undefined,
-      });
-      setAi(result.status);
-      setProtocol(result.status.protocol);
-      setBaseUrl(result.status.baseUrl);
-      setModel(result.status.model);
-      setApiKey("");
-      setTested(result);
-      onAiChanged?.();
-    } catch (error) {
-      setAiError(describeError(error));
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const disable = async () => {
-    setTesting(true);
-    setAiError(null);
-    setTested(null);
-    try {
-      setAi(await api.disableAi());
-      onAiChanged?.();
-    } catch (error) {
-      setAiError(describeError(error));
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const clear = async () => {
-    setTesting(true);
-    setAiError(null);
-    setTested(null);
-    try {
-      const status = await api.clearAi();
-      setAi(status);
-      setProtocol(status.protocol);
-      setBaseUrl("");
-      setModel("");
-      setApiKey("");
-      onAiChanged?.();
-    } catch (error) {
-      setAiError(describeError(error));
-    } finally {
-      setTesting(false);
-    }
-  };
-
   /** Answers the confirmation on top: runs what it asked about, then closes it. */
   const runConfirm = () => {
     const pending = confirm;
     setConfirm(null);
     if (pending?.kind === "signature") void removeSignature(pending.signature);
-    if (pending?.kind === "ai") void clear();
   };
-
-  const statusLabel = ai?.verified
-    ? t("settings.ai.statusEnabled")
-    : ai?.hasKey
-      ? t("settings.ai.statusKeySaved")
-      : t("settings.ai.statusOff");
 
   const windowShape = soundWindowShape(windowDraft);
   const windowReading = !windowShape
@@ -566,12 +456,6 @@ export default function SettingsModal({
       <Glass className="settings-group-glass">{children}</Glass>
     </div>
   );
-  const field = (label: string, children: ReactNode, wide = false) => (
-    <label className={`settings-field ${wide ? "ai-wide" : ""}`}>
-      <span>{label}</span>
-      {children}
-    </label>
-  );
   const localeItems = LOCALE_OPTIONS.map((option) => ({
     value: option.value,
     label: option.labelKey ? t(option.labelKey) : (option.label ?? ""),
@@ -581,7 +465,6 @@ export default function SettingsModal({
     value: item.code,
     label: t("settings.translate.targetOption", { label: t(item.label), code: item.code }),
   }));
-  const protocolItems = AI_PROTOCOLS.map((item) => ({ value: item.id, label: t(item.label) }));
   const signatureItems = [
     { value: "", label: t("common.none") },
     ...(signatures?.signatures ?? []).map((signature) => ({ value: signature.id, label: signature.name })),
@@ -1010,106 +893,7 @@ export default function SettingsModal({
 
                 <div className="translate-divider" />
 
-                <Glass className="settings-group-glass settings-ai">
-                  <div className="ai-settings-head">
-                    <div>
-                      <h3>{t("settings.ai.title")}</h3>
-                      <p>{t("settings.ai.hint")}</p>
-                    </div>
-                    <span className={`ai-status ${ai?.verified ? "on" : ""}`}>
-                      <span className="ai-status-dot" />
-                      {statusLabel}
-                    </span>
-                  </div>
-
-                  <div className="settings-form-grid">
-                    {field(
-                      t("settings.ai.protocol"),
-                      <Select
-                        items={protocolItems}
-                        value={protocol}
-                        onValueChange={(value) => setProtocol(value as AiProtocol)}
-                      />,
-                    )}
-                    {field(
-                      t("settings.ai.model"),
-                      <Input
-                        value={model}
-                        onValueChange={setModel}
-                        placeholder={t("settings.ai.modelPlaceholder")}
-                        spellCheck={false}
-                        autoComplete="off"
-                      />,
-                    )}
-                    {field(
-                      "Base URL",
-                      <Input
-                        value={baseUrl}
-                        onValueChange={setBaseUrl}
-                        placeholder="https://api.example.com/v1"
-                        spellCheck={false}
-                        autoComplete="off"
-                      />,
-                      true,
-                    )}
-                    {field(
-                      "API Key",
-                      <Input
-                        type="password"
-                        value={apiKey}
-                        onValueChange={setApiKey}
-                        placeholder={
-                          ai?.hasKey
-                            ? t("settings.ai.keySaved", { hint: ai.keyHint ?? t("settings.ai.key") })
-                            : "sk-..."
-                        }
-                        spellCheck={false}
-                        autoComplete="new-password"
-                      />,
-                      true,
-                    )}
-                  </div>
-
-                  <div className="ai-actions">
-                    <Button
-                      variant="filled"
-                      size="sm"
-                      loading={testing}
-                      disabled={!canTest}
-                      onClick={() => void test()}
-                    >
-                      {t("settings.ai.testAndEnable")}
-                    </Button>
-                    {ai?.verified ? (
-                      <Button size="sm" onClick={() => void disable()}>
-                        {t("settings.ai.disable")}
-                      </Button>
-                    ) : null}
-                    {ai?.hasKey || ai?.baseUrl ? (
-                      <Button size="sm" onClick={() => setConfirm({ kind: "ai" })}>
-                        {t("settings.ai.clear")}
-                      </Button>
-                    ) : null}
-                    {dirty && ai?.verified ? (
-                      <span className="ai-dirty">{t("settings.ai.dirty")}</span>
-                    ) : null}
-                  </div>
-
-                  {aiError ? <div className="form-error">{aiError}</div> : null}
-                  {tested ? (
-                    <div className="ai-test-result">
-                      <strong>{t("settings.ai.connected")}</strong>
-                      <span>
-                        {tested.model} · {tested.latencyMs} ms
-                      </span>
-                      <code>{tested.sample}</code>
-                    </div>
-                  ) : null}
-
-                  <p className="field-hint">
-                    <Trans i18nKey="settings.ai.guide" components={{ code: <code /> }} />
-                  </p>
-                </Glass>
+                <AiSettings onChanged={onAiChanged} />
               </section>
             )}
           </div>
@@ -1124,7 +908,7 @@ export default function SettingsModal({
         title={
           confirm?.kind === "signature"
             ? t("settings.signatures.deleteConfirm", { name: confirm.signature.name })
-            : t("settings.ai.clearConfirm")
+            : ""
         }
         actions={
           <>
@@ -1132,7 +916,7 @@ export default function SettingsModal({
               {t("common.cancel")}
             </Button>
             <Button size="sm" destructive onClick={runConfirm}>
-              {confirm?.kind === "signature" ? t("common.delete") : t("settings.ai.clear")}
+              {t("common.delete")}
             </Button>
           </>
         }

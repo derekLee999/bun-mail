@@ -6009,6 +6009,117 @@ html[data-theme="dark"] .theme-slider-thumb {
   color: var(--faint);
 }
 
+/* One tile per provider slot; the selected one shows its form below. */
+.ai-providers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.ai-provider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ai-provider:hover {
+  border-color: var(--border-strong);
+}
+
+.ai-provider.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.ai-provider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ai-provider-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  object-fit: contain;
+}
+
+.ai-provider-badge.custom {
+  color: #fff;
+  background: color-mix(in srgb, var(--text) 50%, transparent);
+}
+
+.ai-provider-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.ai-provider-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-provider-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.ai-provider-state::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ai-provider-state.active,
+.ai-provider-state.verified {
+  color: var(--green);
+}
+
+.ai-provider-state.key {
+  color: var(--amber);
+}
+
+/* The model ID and the button that reads the endpoint's list beside it. */
+.ai-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-model-row .lg-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-model-row .lg-button {
+  flex: none;
+}
+
 .ai-status {
   display: inline-flex;
   align-items: center;

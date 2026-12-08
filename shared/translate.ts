@@ -108,11 +108,90 @@ export function aiProtocolLabelKey(protocol: AiProtocol): string {
   return AI_PROTOCOLS.find((item) => item.id === protocol)?.label ?? protocol;
 }
 
-/** The provider status returned to the settings UI. Never contains the key. */
-export interface AiTranslationConfig {
+/**
+ * How much the model may think before it answers. `off` asks for no thinking
+ * at all; `low` asks for the shortest thinking the endpoint offers, for models
+ * that cannot switch it off.
+ */
+export type AiThinking = "off" | "low";
+
+export const AI_THINKING_LEVELS: readonly AiThinking[] = ["off", "low"];
+
+export function isAiThinking(value: unknown): value is AiThinking {
+  return AI_THINKING_LEVELS.includes(value as AiThinking);
+}
+
+/** The three slots the settings window offers: two presets and one free-form. */
+export type AiProviderId = "deepseek" | "minimax" | "custom";
+
+export interface AiProviderPreset {
+  id: AiProviderId;
+  /** i18n key of the provider's name. */
+  label: string;
+  /** null: nothing is pre-filled, the user fills protocol, model and URL in. */
+  protocol: AiProtocol | null;
+  baseUrl: string;
+  model: string;
+  thinking: AiThinking;
+}
+
+/**
+ * Clicking a preset fills the form with these values, so only the API key is
+ * left to type. Every slot keeps its own configuration and its own key.
+ */
+export const AI_PROVIDERS: readonly AiProviderPreset[] = [
+  {
+    id: "deepseek",
+    label: "translate.providers.deepseek",
+    protocol: "openai-chat",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    thinking: "off",
+  },
+  {
+    id: "minimax",
+    label: "translate.providers.minimax",
+    protocol: "anthropic",
+    // MiniMax's Anthropic-compatible endpoint; its models always think, so
+    // the slot asks for the lowest depth instead of switching thinking off.
+    baseUrl: "https://api.minimax.cn/anthropic",
+    model: "MiniMax-M3.1-Flash",
+    thinking: "low",
+  },
+  {
+    id: "custom",
+    label: "translate.providers.custom",
+    protocol: null,
+    baseUrl: "",
+    model: "",
+    thinking: "off",
+  },
+] as const;
+
+export function isAiProviderId(value: unknown): value is AiProviderId {
+  return AI_PROVIDERS.some((item) => item.id === value);
+}
+
+export function aiProviderPreset(id: AiProviderId): AiProviderPreset {
+  const preset = AI_PROVIDERS.find((item) => item.id === id);
+  if (!preset) throw new Error(`Unknown AI provider: ${id}`);
+  return preset;
+}
+
+/** The thinking modes a slot's endpoint takes; MiniMax's models always think. */
+export function aiThinkingLevels(id: AiProviderId): readonly AiThinking[] {
+  return id === "minimax" ? ["low"] : AI_THINKING_LEVELS;
+}
+
+/** One provider as the settings UI sees it. Never contains the key. */
+export interface AiProviderStatus {
+  id: AiProviderId;
   protocol: AiProtocol;
   baseUrl: string;
   model: string;
+  thinking: AiThinking;
+  /** True once this slot has a configuration of its own saved. */
+  configured: boolean;
   /** Only true after a successful test and while a key is stored. */
   verified: boolean;
   hasKey: boolean;
@@ -120,16 +199,35 @@ export interface AiTranslationConfig {
   keyHint?: string;
 }
 
+/** Every provider slot, and the one translation uses. */
+export interface AiTranslationConfig {
+  /** The provider translation calls; null while none is enabled. */
+  active: AiProviderId | null;
+  providers: AiProviderStatus[];
+}
+
 export interface AiConfigInput {
+  provider: AiProviderId;
   protocol: AiProtocol;
   baseUrl: string;
   model: string;
+  thinking: AiThinking;
   /** Omit or leave empty to keep the key already stored in Keychain. */
+  apiKey?: string;
+}
+
+/** What the form has when it asks an endpoint which models it offers. */
+export interface AiModelListInput {
+  provider: AiProviderId;
+  protocol: AiProtocol;
+  baseUrl: string;
+  /** Omit or leave empty to use the key already stored for the provider. */
   apiKey?: string;
 }
 
 export interface AiTestResult {
   status: AiTranslationConfig;
+  provider: AiProviderId;
   model: string;
   latencyMs: number;
   /** A short translated sample, useful for confirming the model really ran. */

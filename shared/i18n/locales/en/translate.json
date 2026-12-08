@@ -14,6 +14,15 @@
       "openai-chat": "OpenAI compatible (/v1/chat/completions)",
       "openai-responses": "OpenAI Responses (/v1/responses)",
       "anthropic": "Anthropic Messages (/v1/messages)"
+    },
+    "providers": {
+      "deepseek": "DeepSeek",
+      "minimax": "MiniMax",
+      "custom": "Other provider"
+    },
+    "thinking": {
+      "off": "Off",
+      "low": "Low"
     }
   }
 }

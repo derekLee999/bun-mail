@@ -1,12 +1,32 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   aiEndpoint,
+  clearAi,
+  disableAi,
+  getAiStatus,
+  getVerifiedAi,
+  legacyAiProvider,
+  listAiModels,
+  markAiUnverified,
+  modelsEndpoint,
+  parseAiStore,
   parseAiTranslations,
   resetAiProbe,
+  setAiStorage,
   testAiConnection,
+  testAndSaveAi,
   translateWithAi,
+  type AiStorage,
 } from "../src/translate/ai.ts";
-import type { AiProtocol } from "../shared/translate.ts";
+import {
+  AI_PROVIDERS,
+  aiProviderPreset,
+  aiThinkingLevels,
+  type AiProtocol,
+  type AiProviderId,
+  type AiThinking,
+  type AiTranslationConfig,
+} from "../shared/translate.ts";
 
 const originalFetch = globalThis.fetch;
 
@@ -16,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setAiStorage(null);
 });
 
 describe("AI translation configuration", () => {
@@ -41,6 +62,117 @@ describe("AI translation configuration", () => {
     expect(() =>
       aiEndpoint("openai-responses", "https://api.deepseek.com/v1/chat/completions"),
     ).toThrow();
+  });
+});
+
+describe("AI provider presets", () => {
+  test("offers two presets and one free-form slot", () => {
+    expect(AI_PROVIDERS.map((preset) => preset.id)).toEqual([
+      "deepseek",
+      "minimax",
+      "custom",
+    ]);
+    expect(aiProviderPreset("custom").protocol).toBeNull();
+    expect(aiProviderPreset("custom").baseUrl).toBe("");
+  });
+
+  test("DeepSeek keeps the configuration the app shipped with", () => {
+    expect(aiProviderPreset("deepseek")).toMatchObject({
+      protocol: "openai-chat",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-flash",
+      thinking: "off",
+    });
+  });
+
+  test("MiniMax uses its Anthropic-compatible endpoint and the lowest thinking depth", () => {
+    const preset = aiProviderPreset("minimax");
+    expect(preset).toMatchObject({
+      protocol: "anthropic",
+      model: "MiniMax-M3.1-Flash",
+      thinking: "low",
+    });
+    expect(aiEndpoint("anthropic", preset.baseUrl)).toBe(
+      "https://api.minimax.cn/anthropic/v1/messages",
+    );
+  });
+
+  test("MiniMax cannot be asked to turn thinking off", () => {
+    expect(aiThinkingLevels("minimax")).toEqual(["low"]);
+    expect(aiThinkingLevels("deepseek")).toEqual(["off", "low"]);
+    expect(aiThinkingLevels("custom")).toEqual(["off", "low"]);
+  });
+});
+
+describe("AI provider store", () => {
+  const deepseek = {
+    protocol: "openai-chat",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    thinking: "off",
+    verified: true,
+  } as const;
+  const minimax = {
+    protocol: "anthropic",
+    baseUrl: "https://api.minimax.cn/anthropic",
+    model: "MiniMax-M3.1-Flash",
+    thinking: "low",
+    verified: false,
+  } as const;
+
+  test("keeps every configured slot and the one in use", () => {
+    const store = parseAiStore(
+      JSON.stringify({ active: "deepseek", providers: { deepseek, minimax } }),
+    );
+    expect(store.active).toBe("deepseek");
+    expect(store.providers.deepseek).toEqual(deepseek);
+    expect(store.providers.minimax).toEqual(minimax);
+    expect(store.providers.custom).toBeUndefined();
+  });
+
+  test("reads anything unreadable as nothing configured", () => {
+    const empty = { active: null, providers: {} };
+    expect(parseAiStore(null)).toEqual(empty);
+    expect(parseAiStore("not json")).toEqual(empty);
+    expect(parseAiStore(JSON.stringify({ providers: [] }))).toEqual(empty);
+    expect(
+      parseAiStore(
+        JSON.stringify({
+          active: "deepseek",
+          providers: { deepseek: { ...deepseek, thinking: "medium" } },
+        }),
+      ),
+    ).toEqual(empty);
+  });
+
+  test("drops an active slot that has no configuration", () => {
+    expect(
+      parseAiStore(JSON.stringify({ active: "deepseek", providers: { minimax } })).active,
+    ).toBeNull();
+  });
+
+  test("puts a configuration from before providers existed into the slot it equals", () => {
+    expect(
+      legacyAiProvider({
+        protocol: "openai-chat",
+        baseUrl: "https://api.deepseek.com",
+        model: "deepseek-flash",
+      }),
+    ).toBe("deepseek");
+    expect(
+      legacyAiProvider({
+        protocol: "anthropic",
+        baseUrl: "https://api.minimax.cn/anthropic",
+        model: "MiniMax-M3.1-Flash",
+      }),
+    ).toBe("minimax");
+    expect(
+      legacyAiProvider({
+        protocol: "openai-chat",
+        baseUrl: "https://proxy.example.com",
+        model: "gpt-4o-mini",
+      }),
+    ).toBe("custom");
   });
 });
 
@@ -95,6 +227,7 @@ describe("AI connection test", () => {
         protocol: "openai-chat",
         baseUrl: "https://api.deepseek.com",
         model: "deepseek-flash",
+        thinking: "off",
       },
       "test-key",
     );
@@ -106,6 +239,7 @@ describe("AI connection test", () => {
 const CONFIG = {
   baseUrl: "https://api.example.com",
   model: "test-model",
+  thinking: "off",
 } as const;
 
 interface RecordedCall {
@@ -193,6 +327,55 @@ describe("thinking mode", () => {
       expect(calls[0]?.body).toMatchObject(field);
     });
   }
+
+  const lowCases: Array<[AiProtocol, Record<string, unknown>]> = [
+    ["anthropic", { output_config: { effort: "low" } }],
+    ["openai-chat", { reasoning_effort: "low" }],
+    ["openai-responses", { reasoning: { effort: "low" } }],
+  ];
+
+  for (const [protocol, field] of lowCases) {
+    test(`asks for the lowest depth on ${protocol}`, async () => {
+      const calls = recordFetch(protocol, echo(protocol));
+      const result = await translateWithAi(
+        { ...CONFIG, protocol, thinking: "low" as AiThinking },
+        "k",
+        ["Hello"],
+        "zh-Hans",
+        "text",
+      );
+      expect(result).toEqual(["译:Hello"]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.body).toMatchObject(field);
+      // The switch that would answer 400 must not ride along.
+      expect(calls[0]?.body.thinking).toBeUndefined();
+      expect(calls[0]?.body.reasoning).not.toEqual({ effort: "none" });
+    });
+  }
+
+  test("remembers a rejected depth per mode", async () => {
+    const calls = recordFetch("anthropic", (segments, call) =>
+      call === 0
+        ? new Response(JSON.stringify({ error: { message: "unknown field output_config" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          })
+        : echo("anthropic")(segments),
+    );
+    const low = { ...CONFIG, protocol: "anthropic" as const, thinking: "low" as const };
+
+    expect(await translateWithAi(low, "k", ["Hello"], "zh-Hans", "text")).toEqual([
+      "译:Hello",
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.body.output_config).toEqual({ effort: "low" });
+    expect(calls[1]?.body.output_config).toBeUndefined();
+
+    // Another mode on the same endpoint is probed again.
+    await translateWithAi({ ...low, thinking: "off" }, "k", ["Hello"], "zh-Hans", "text");
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.body.thinking).toEqual({ type: "disabled" });
+  });
 
   test("retries without the switch when the endpoint rejects it, then remembers", async () => {
     const calls = recordFetch("openai-chat", (segments, call) =>
@@ -321,5 +504,346 @@ describe("batch scheduling", () => {
 
     const good = calls.find((call) => call.segments[0]?.startsWith("good"));
     expect(good?.signal?.aborted).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------- stored providers
+
+const STORE_KEY = "translate.ai.providers";
+const LEGACY_KEY = "translate.ai.config";
+
+/** An in-memory kv table and Keychain; a missing key throws, as the real one does. */
+function fakeStorage(
+  records: Record<string, string> = {},
+  keys: Record<string, string> = {},
+) {
+  const kv = { ...records };
+  const keychain = { ...keys };
+  const storage: AiStorage = {
+    read: (key) => kv[key] ?? null,
+    write: (key, value) => {
+      kv[key] = value;
+    },
+    remove: (key) => {
+      delete kv[key];
+    },
+    getKey: async (account) => {
+      if (!(account in keychain)) throw new Error(`no key for ${account}`);
+      return keychain[account]!;
+    },
+    saveKey: async (account, key) => {
+      keychain[account] = key;
+    },
+    deleteKey: async (account) => {
+      delete keychain[account];
+    },
+  };
+  return { kv, keychain, storage };
+}
+
+function provider(status: AiTranslationConfig, id: AiProviderId) {
+  const found = status.providers.find((item) => item.id === id);
+  if (!found) throw new Error(`no provider ${id}`);
+  return found;
+}
+
+const DEEPSEEK_INPUT = {
+  provider: "deepseek",
+  protocol: "openai-chat",
+  baseUrl: "https://api.deepseek.com",
+  model: "deepseek-flash",
+  thinking: "off",
+  apiKey: "sk-deepseek",
+} as const;
+
+const MINIMAX_INPUT = {
+  provider: "minimax",
+  protocol: "anthropic",
+  baseUrl: "https://api.minimax.cn/anthropic",
+  model: "MiniMax-M3.1-Flash",
+  thinking: "low",
+  apiKey: "sk-minimax",
+} as const;
+
+async function configureBoth(): Promise<ReturnType<typeof fakeStorage>> {
+  const fake = fakeStorage();
+  setAiStorage(fake.storage);
+  recordFetch("openai-chat", echo("openai-chat"));
+  await testAndSaveAi(DEEPSEEK_INPUT);
+  recordFetch("anthropic", echo("anthropic"));
+  await testAndSaveAi(MINIMAX_INPUT);
+  return fake;
+}
+
+describe("provider configuration", () => {
+  const legacy = {
+    protocol: "openai-chat",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    verified: true,
+  };
+
+  test("moves the single configuration of earlier versions into the DeepSeek slot", async () => {
+    const fake = fakeStorage(
+      { [LEGACY_KEY]: JSON.stringify(legacy) },
+      { "translate:ai": "sk-legacy" },
+    );
+    setAiStorage(fake.storage);
+
+    const status = await getAiStatus();
+    expect(status.active).toBe("deepseek");
+    expect(provider(status, "deepseek")).toMatchObject({
+      configured: true,
+      verified: true,
+      hasKey: true,
+      keyHint: "sk-…gacy",
+      thinking: "off",
+    });
+    // The other slots are untouched and show their presets.
+    expect(provider(status, "minimax")).toMatchObject({
+      configured: false,
+      verified: false,
+      hasKey: false,
+      model: "MiniMax-M3.1-Flash",
+      thinking: "low",
+    });
+    expect(fake.kv[LEGACY_KEY]).toBeUndefined();
+    expect(fake.keychain).toEqual({ "translate:ai:deepseek": "sk-legacy" });
+    expect(await getVerifiedAi()).toMatchObject({
+      provider: "deepseek",
+      apiKey: "sk-legacy",
+    });
+  });
+
+  test("puts a configuration that is no preset into the free-form slot", async () => {
+    const other = { ...legacy, baseUrl: "https://proxy.example.com", model: "gpt-4o-mini" };
+    const fake = fakeStorage(
+      { [LEGACY_KEY]: JSON.stringify(other) },
+      { "translate:ai": "sk-legacy" },
+    );
+    setAiStorage(fake.storage);
+
+    const status = await getAiStatus();
+    expect(status.active).toBe("custom");
+    expect(provider(status, "custom")).toMatchObject({
+      baseUrl: "https://proxy.example.com",
+      model: "gpt-4o-mini",
+      verified: true,
+    });
+    expect(provider(status, "deepseek").configured).toBe(false);
+    expect(fake.keychain).toEqual({ "translate:ai:custom": "sk-legacy" });
+  });
+
+  test("keeps the old records when the Keychain refuses the write, and retries later", async () => {
+    const fake = fakeStorage(
+      { [LEGACY_KEY]: JSON.stringify(legacy) },
+      { "translate:ai": "sk-legacy" },
+    );
+    let locked = true;
+    setAiStorage({
+      ...fake.storage,
+      saveKey: async (account, key) => {
+        if (locked) throw new Error("keychain locked");
+        await fake.storage.saveKey(account, key);
+      },
+    });
+
+    const first = await getAiStatus();
+    expect(first.active).toBeNull();
+    expect(provider(first, "deepseek").hasKey).toBe(false);
+    expect(fake.kv[LEGACY_KEY]).toBeDefined();
+    expect(fake.keychain).toEqual({ "translate:ai": "sk-legacy" });
+
+    locked = false;
+    const second = await getAiStatus();
+    expect(second.active).toBe("deepseek");
+    expect(fake.kv[LEGACY_KEY]).toBeUndefined();
+    expect(fake.keychain).toEqual({ "translate:ai:deepseek": "sk-legacy" });
+  });
+
+  test("keeps each provider's key and configuration when another one is tested", async () => {
+    const fake = await configureBoth();
+    const status = await getAiStatus();
+
+    expect(status.active).toBe("minimax");
+    expect(provider(status, "deepseek")).toMatchObject({
+      configured: true,
+      verified: true,
+      hasKey: true,
+      model: "deepseek-flash",
+    });
+    expect(provider(status, "minimax")).toMatchObject({
+      verified: true,
+      keyHint: "sk-…imax",
+      thinking: "low",
+    });
+    expect(fake.keychain).toEqual({
+      "translate:ai:deepseek": "sk-deepseek",
+      "translate:ai:minimax": "sk-minimax",
+    });
+    expect(parseAiStore(fake.kv[STORE_KEY] ?? null).providers.minimax).toMatchObject({
+      protocol: "anthropic",
+      baseUrl: "https://api.minimax.cn/anthropic",
+      model: "MiniMax-M3.1-Flash",
+      thinking: "low",
+    });
+  });
+
+  test("testing a verified provider again makes it the one in use", async () => {
+    const fake = await configureBoth();
+    recordFetch("openai-chat", echo("openai-chat"));
+
+    const status = (await testAndSaveAi({ ...DEEPSEEK_INPUT, apiKey: undefined })).status;
+    expect(status.active).toBe("deepseek");
+    expect(provider(status, "minimax").verified).toBe(true);
+    expect(await getVerifiedAi()).toMatchObject({
+      provider: "deepseek",
+      apiKey: "sk-deepseek",
+    });
+    // The other provider's key is untouched.
+    expect(fake.keychain).toEqual({
+      "translate:ai:deepseek": "sk-deepseek",
+      "translate:ai:minimax": "sk-minimax",
+    });
+  });
+
+  test("disable keeps the key, clear removes only that provider", async () => {
+    const fake = await configureBoth();
+
+    const disabled = await disableAi("minimax");
+    expect(disabled.active).toBeNull();
+    expect(provider(disabled, "minimax")).toMatchObject({
+      configured: true,
+      verified: false,
+      hasKey: true,
+    });
+    expect(await getVerifiedAi()).toBeNull();
+
+    const cleared = await clearAi("minimax");
+    expect(provider(cleared, "minimax")).toMatchObject({
+      configured: false,
+      verified: false,
+      hasKey: false,
+      model: "MiniMax-M3.1-Flash",
+    });
+    expect(provider(cleared, "deepseek")).toMatchObject({ verified: true, hasKey: true });
+    expect(fake.keychain).toEqual({ "translate:ai:deepseek": "sk-deepseek" });
+  });
+
+  test("a provider that answered as if its key were gone stops being the one in use", async () => {
+    const fake = fakeStorage();
+    setAiStorage(fake.storage);
+    recordFetch("openai-chat", echo("openai-chat"));
+    await testAndSaveAi(DEEPSEEK_INPUT);
+
+    await markAiUnverified();
+    const status = await getAiStatus();
+    expect(status.active).toBeNull();
+    expect(provider(status, "deepseek")).toMatchObject({ verified: false, hasKey: true });
+    expect(await getVerifiedAi()).toBeNull();
+    expect(fake.keychain["translate:ai:deepseek"]).toBe("sk-deepseek");
+  });
+});
+
+// ------------------------------------------------------------- model listing
+
+describe("model listing", () => {
+  test("lists models beside the endpoint that answers messages", () => {
+    expect(modelsEndpoint("openai-chat", "https://api.deepseek.com")).toBe(
+      "https://api.deepseek.com/models",
+    );
+    expect(modelsEndpoint("openai-chat", "https://api.openai.com/v1")).toBe(
+      "https://api.openai.com/v1/models",
+    );
+    expect(modelsEndpoint("openai-chat", "https://api.deepseek.com/v1/chat/completions")).toBe(
+      "https://api.deepseek.com/v1/models",
+    );
+    expect(modelsEndpoint("anthropic", "https://api.minimax.cn/anthropic")).toBe(
+      "https://api.minimax.cn/anthropic/v1/models?limit=1000",
+    );
+    // The Anthropic root comes with and without `/v1`; never two of them.
+    expect(modelsEndpoint("anthropic", "https://api.anthropic.com/v1")).toBe(
+      "https://api.anthropic.com/v1/models?limit=1000",
+    );
+    expect(modelsEndpoint("anthropic", "https://api.anthropic.com/v1/messages")).toBe(
+      "https://api.anthropic.com/v1/models?limit=1000",
+    );
+  });
+
+  /** Replaces fetch with a recorder that answers `body` with `status`. */
+  function recordListing(status: number, body: unknown) {
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), headers: new Headers(init?.headers) });
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  test("reads the stored key and sorts the IDs the endpoint lists", async () => {
+    const fake = fakeStorage({}, { "translate:ai:deepseek": "sk-stored" });
+    setAiStorage(fake.storage);
+    const calls = recordListing(200, {
+      data: [
+        { id: "deepseek-chat" },
+        { id: "deepseek-flash" },
+        { id: "deepseek-chat" },
+        { name: "deepseek-reasoner" },
+        { id: "  " },
+      ],
+    });
+
+    const models = await listAiModels({
+      provider: "deepseek",
+      protocol: "openai-chat",
+      baseUrl: "https://api.deepseek.com",
+    });
+    expect(models).toEqual(["deepseek-chat", "deepseek-flash", "deepseek-reasoner"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.deepseek.com/models");
+    expect(calls[0]?.headers.get("authorization")).toBe("Bearer sk-stored");
+  });
+
+  test("sends the typed key as the Anthropic header and accepts a models list", async () => {
+    setAiStorage(fakeStorage().storage);
+    const calls = recordListing(200, { models: [{ id: "MiniMax-M3.1-Flash" }] });
+
+    const models = await listAiModels({
+      provider: "minimax",
+      protocol: "anthropic",
+      baseUrl: "https://api.minimax.cn/anthropic",
+      apiKey: "sk-typed",
+    });
+    expect(models).toEqual(["MiniMax-M3.1-Flash"]);
+    expect(calls[0]?.headers.get("x-api-key")).toBe("sk-typed");
+    expect(calls[0]?.headers.get("anthropic-version")).toBe("2023-06-01");
+  });
+
+  test("needs a key, and reports what the endpoint answered", async () => {
+    setAiStorage(fakeStorage().storage);
+    await expect(
+      listAiModels({
+        provider: "custom",
+        protocol: "openai-chat",
+        baseUrl: "https://api.example.com",
+      }),
+    ).rejects.toMatchObject({ code: "ai.api_key_required" });
+
+    recordListing(401, { error: { message: "Authentication Fails" } });
+    await expect(
+      listAiModels({
+        provider: "custom",
+        protocol: "openai-chat",
+        baseUrl: "https://api.example.com",
+        apiKey: "sk-wrong",
+      }),
+    ).rejects.toMatchObject({
+      code: "ai.http_error",
+      params: { status: 401, detail: "Authentication Fails" },
+      upstreamStatus: 401,
+    });
   });
 });

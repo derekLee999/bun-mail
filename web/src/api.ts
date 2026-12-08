@@ -25,6 +25,8 @@ import type { NotificationSettings } from "@shared/notify";
 import type { AccountExportResult, AccountImportResult } from "@shared/bmail";
 import type {
   AiConfigInput,
+  AiModelListInput,
+  AiProviderId,
   AiTestResult,
   AiTranslationConfig,
   TranslateFormat,
@@ -321,19 +323,33 @@ export const api = {
 
   aiStatus: () => request<AiTranslationConfig>("/api/translate/ai"),
 
+  /** Tests one provider, stores its key, and makes it the one in use. */
   testAi: (input: AiConfigInput) =>
     request<AiTestResult>("/api/translate/ai/test", {
       method: "POST",
       body: JSON.stringify(input),
     }),
 
-  disableAi: () =>
-    request<AiTranslationConfig>("/api/translate/ai/disable", {
+  /** The model IDs an endpoint lists for the values typed into the form. */
+  aiModels: (input: AiModelListInput) =>
+    request<{ models: string[] }>("/api/translate/ai/models", {
       method: "POST",
+      body: JSON.stringify(input),
     }),
 
-  clearAi: () =>
-    request<AiTranslationConfig>("/api/translate/ai", { method: "DELETE" }),
+  /** Turns one provider off; its configuration and key stay. */
+  disableAi: (provider: AiProviderId) =>
+    request<AiTranslationConfig>("/api/translate/ai/disable", {
+      method: "POST",
+      body: JSON.stringify({ provider }),
+    }),
+
+  /** Removes one provider's configuration and key. */
+  clearAi: (provider: AiProviderId) =>
+    request<AiTranslationConfig>(
+      `/api/translate/ai?provider=${encodeURIComponent(provider)}`,
+      { method: "DELETE" },
+    ),
 
   body: (messageId: number) =>
     request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),

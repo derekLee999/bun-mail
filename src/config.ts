@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.2.4";
+export const APP_VERSION = "0.2.5";
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);

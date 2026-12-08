@@ -125,7 +125,7 @@ import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from ".
 import { ByteLruCache } from "./util/lru-cache.ts";
 import { closeDb, getDb, initDb } from "./db/index.ts";
 import { idleForMs, shouldSuspendSync, shouldTrimCaches, type IdleWindow } from "./idle.ts";
-import { isTranslateTarget, type AiConfigInput } from "../shared/translate.ts";
+import { isAiProviderId, isTranslateTarget, type AiConfigInput, type AiModelListInput } from "../shared/translate.ts";
 import type { ErrorParams, Notice } from "../shared/errors.ts";
 import { isLocale } from "../shared/i18n/index.ts";
 import { serverLocale, setServerLocale } from "./i18n.ts";
@@ -135,6 +135,7 @@ import {
   clearAi,
   disableAi,
   getAiStatus,
+  listAiModels,
   testAndSaveAi,
 } from "./translate/ai.ts";
 import {
@@ -1448,16 +1449,46 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         }
       }
 
+      if (pathname === "/api/translate/ai/models" && method === "POST") {
+        const body = (await request.json()) as AiModelListInput;
+        try {
+          return json({ models: await listAiModels(body) }, 200, cors);
+        } catch (error) {
+          log("api", `AI model list failed: ${errorMessage(error)}`);
+          return failFromError(error, cors, 502);
+        }
+      }
+
       if (pathname === "/api/translate/ai/disable" && method === "POST") {
-        const status = await disableAi();
-        clearTranslationCache();
-        return json(status, 200, cors);
+        const body = (await request.json().catch(() => null)) as {
+          provider?: unknown;
+        } | null;
+        if (!isAiProviderId(body?.provider)) {
+          return fail("ai.provider_required", 400, cors);
+        }
+        try {
+          const status = await disableAi(body.provider);
+          clearTranslationCache();
+          return json(status, 200, cors);
+        } catch (error) {
+          log("api", `AI disable failed: ${errorMessage(error)}`);
+          return failFromError(error, cors, 400);
+        }
       }
 
       if (pathname === "/api/translate/ai" && method === "DELETE") {
-        const status = await clearAi();
-        clearTranslationCache();
-        return json(status, 200, cors);
+        const provider = url.searchParams.get("provider");
+        if (!isAiProviderId(provider)) {
+          return fail("ai.provider_required", 400, cors);
+        }
+        try {
+          const status = await clearAi(provider);
+          clearTranslationCache();
+          return json(status, 200, cors);
+        } catch (error) {
+          log("api", `AI clear failed: ${errorMessage(error)}`);
+          return failFromError(error, cors, 400);
+        }
       }
 
       if (pathname === "/api/translate" && method === "POST") {
