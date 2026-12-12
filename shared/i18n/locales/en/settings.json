@@ -14,9 +14,9 @@
     "basic": "Basics",
     "sections": {
       "general": "General",
-      "signatures": "Signatures",
       "translate": "Translation",
-      "accounts": "Outlook"
+      "accounts": "Outlook",
+      "accountManagement": "Account management"
     },
     "language": {
       "title": "Language",
@@ -70,7 +70,12 @@
       "defaultName": "Signature {{index}}",
       "nameRequired": "Enter a signature name",
       "deleteConfirm": "Delete the signature “{{name}}”?",
-      "loadFailed": "Could not read the signatures: {{error}}"
+      "loadFailed": "Could not read the signatures: {{error}}",
+      "current": "This account",
+      "forNewHint": "The signature added to a new message.",
+      "forReplyHint": "The signature added to a reply or a forward.",
+      "library": "Signature library (shared by all accounts)",
+      "sharedHint": "The signatures are shared by every account, but each account picks its own default."
     },
     "accounts": {
       "title": "Account sign-in",
@@ -121,6 +126,99 @@
       "statusOff": "Off, using Google Translate",
       "guide": "Enter the Base URL up to the version root, for example <code>https://api.deepseek.com</code> or <code>https://api.openai.com/v1</code>; the path of the selected protocol is appended automatically. Each provider's key is kept in the macOS Keychain and is never returned to the UI or written to the mail database.",
       "loadFailed": "Could not read the AI configuration: {{error}}"
+    },
+    "manage": {
+      "title": "Account management",
+      "hint": "Manage the mail accounts, the folders of each account and the signature each account writes with.",
+      "noAccount": "No accounts yet. Add one first.",
+      "accounts": "Accounts",
+      "tabs": {
+        "profile": "Profile",
+        "folders": "Folders",
+        "signature": "Signature",
+        "rules": "Rules"
+      },
+      "profile": {
+        "avatar": "Avatar",
+        "avatarHint": "Shown in the sidebar, in the composer and in the account list; never uploaded.",
+        "pickAvatar": "Choose image",
+        "removeAvatar": "Remove avatar",
+        "names": "Names",
+        "displayName": "Account name",
+        "displayNameHint": "The name shown in the sidebar and in the account list.",
+        "senderName": "Sender name",
+        "senderNameHint": "The From name recipients see; the account name is used when this is empty.",
+        "email": "Email address",
+        "emailHint": "The address used to sign in; changing it needs a new authorisation.",
+        "remove": "Remove account",
+        "removeHint": "Removing the account also deletes its local mail, attachments and signature choices, and cannot be undone.",
+        "removeTitle": "Remove the account “{{email}}”?",
+        "nameRequired": "Enter an account name",
+        "loadFailed": "Could not read the accounts: {{error}}"
+      },
+      "folders": {
+        "hint": "These are the folders on the mail server. Inbox, sent and drafts stay at the top; the other folders can be filed under another folder, which makes two levels.",
+        "fixed": "Fixed folders",
+        "fixedTag": "Fixed",
+        "server": "Server folders",
+        "empty": "This account has no other folders yet.",
+        "none": "This account has no folders yet.",
+        "newPlaceholder": "New folder name",
+        "create": "Create",
+        "topLevel": "At the top",
+        "file": "File under…",
+        "moveOut": "Take out",
+        "rename": "Rename",
+        "delete": "Delete folder",
+        "hasChildren": "{{count}} folders below",
+        "hasChildrenHint": "This folder has folders below it, so moving it would make a third level",
+        "noParent": "There is no folder to put it in yet; create one first.",
+        "nameRequired": "Enter a folder name",
+        "deleteTitle": "Delete the folder “{{name}}”?",
+        "deleteHint": "The folder and the mail in it are removed from the server, and cannot be brought back."
+      },
+      "rules": {
+        "title": "Rules",
+        "hint": "When mail arrives, mail that matches every condition is filed into a folder on the server. Rules only look at the inbox.",
+        "empty": "No rules yet. Create one and the mail files itself.",
+        "loading": "Reading the rules…",
+        "new": "New rule",
+        "name": "Rule name",
+        "namePlaceholder": "For example: file the quotes",
+        "untitled": "Untitled rule",
+        "enabled": "Run this rule",
+        "conditions": "File the mail when all of these hold",
+        "addCondition": "Add a condition",
+        "removeCondition": "Remove this condition",
+        "target": "File into",
+        "keepInInbox": "Keep it in the inbox (file a copy)",
+        "keepInInboxHint": "Keep it in the inbox and file a copy; without it the mail is moved out of the inbox.",
+        "moveOnly": "Moved out of the inbox",
+        "apply": "Apply now",
+        "applied": "Filed {{count}} messages",
+        "edit": "Edit",
+        "delete": "Delete",
+        "fields": {
+          "from": "Sender contains",
+          "fromDomain": "Sender domain",
+          "subject": "Subject contains",
+          "body": "Body contains",
+          "to": "Recipient contains",
+          "cc": "Cc contains",
+          "hasAttachment": "Has an attachment",
+          "olderThanDays": "Older than"
+        },
+        "values": {
+          "hasAttachment": "Has an attachment",
+          "noAttachment": "No attachment",
+          "days": "days",
+          "text": "keyword"
+        },
+        "loadFailed": "Could not read the rules: {{error}}",
+        "saveFailed": "Could not save the rule: {{error}}",
+        "applyFailed": "Could not apply the rule: {{error}}",
+        "targetMissing": "The target folder is gone"
+      }
     }
   }
 }

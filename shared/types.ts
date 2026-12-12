@@ -425,3 +425,46 @@ export interface ThreadQuery {
 export interface ApiError {
   error: Notice;
 }
+
+/** What a filing rule looks at. */
+export type RuleField =
+  | "from"
+  | "fromDomain"
+  | "subject"
+  | "body"
+  | "to"
+  | "cc"
+  | "hasAttachment"
+  | "olderThanDays";
+
+/** One condition of a rule. Every condition of a rule has to match. */
+export interface RuleCondition {
+  field: RuleField;
+  /**
+   * The text to look for. "yes" and "no" answer the attachment condition,
+   * a number of days answers the age condition, and every other field takes
+   * the text to look for.
+   */
+  value: string;
+}
+
+/**
+ * A rule that files mail on its own. The mail that matches goes to a folder
+ * of the account on the server; with `keepInInbox` it stays in the inbox and
+ * a copy is filed, without it the mail is moved.
+ */
+export interface Rule {
+  id: string;
+  accountId: string;
+  /** A name for the rule, shown in the list. */
+  name: string;
+  /** Whether the rule runs at all. */
+  enabled: boolean;
+  /** Server path of the folder the matched mail goes to. */
+  targetPath: string;
+  /** True keeps the mail in the inbox and files a copy of it. */
+  keepInInbox: boolean;
+  conditions: RuleCondition[];
+  sortOrder: number;
+  createdAt: string;
+}

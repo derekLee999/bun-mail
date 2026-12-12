@@ -54,16 +54,19 @@ Untagged 59 MB、Malloc Small 15 MB。新版把 pane 的 `backdrop-filter` 去�
 
 ## 已做的优化
 
-### 1. 隐藏窗口的两档回收（sidecar，`src/idle.ts` + `src/main.ts`）
+### 1. 隐藏窗口后的回收（sidecar，`src/idle.ts` + `src/main.ts`）
 
 - 渲染进程在可见性变化时 `POST /api/app-state {visible}`（`keepalive: true`，隐藏瞬间也能送达）；
   Tauri 壳另有原生侧轮询，页面被 WebKit 挂起时也能在恢复后补报。
 - **隐藏 10 分钟**（`BUN_MAIL_HIDDEN_CACHE_TRIM_MS`）：清空远程图片缓存、favicon 缓存、翻译内存缓存，
   `PRAGMA shrink_memory` 释放 SQLite 页缓存，再 `Bun.gc(true)` 把堆还给系统。实测 sidecar
   55.9 MB → 30 MB。
-- **隐藏 60 分钟**（`BUN_MAIL_HIDDEN_SYNC_SUSPEND_MS`）：关闭全部 IMAP 连接。窗口重新可见（或任何 API
-  请求到来）立即重连；请求本身也算活动信号，避免页面挂起后状态卡死。
+- **IMAP 连接不再按隐藏时长断开**：这条档位已经删掉。连接就是后台收信的那条线，窗口关着时新邮件要靠
+  它送进来；关掉连接省下的只有几 MB，却会让整个后台停摆，所以不再用内存换收信。
 - 面板关闭/隐藏期间不做重复清扫；每次隐藏周期只清一次。
+- **唤醒后重连**：Mac 睡眠时进程里的计时器全部冻结，睡眠中的 socket 通常也已经死了。清扫循环发现
+  两次清扫之间的时间差远超间隔（`looksLikeSleep`，门槛 120 秒），就认为机器睡过，把所有 IMAP
+  连接重建一遍——睡醒后不用等 socket 超时，积压的邮件立刻补齐。
 
 ### 2. 隐藏窗口后重载 WebView（Tauri 壳，`src-tauri/src/lib.rs`）
 
@@ -93,15 +96,14 @@ Untagged 59 MB、Malloc Small 15 MB。新版把 pane 的 `backdrop-filter` 去�
 
 ## 观测与调参
 
-- `/api/health` 的 `idle` 字段：`visible`、`hiddenForMs`、`idleForMs`、`syncSuspended`、`cacheBytes`、
-  以及两个阈值。排查时可以 `curl` 直接看回收有没有发生。
+- `/api/health` 的 `idle` 字段：`visible`、`hiddenForMs`、`idleForMs`、`cacheBytes` 以及缓存回收的
+  阈值。排查时可以 `curl` 直接看回收有没有发生。
 - 环境变量（都按毫秒、`0` 表示禁用该档）：
   - `BUN_MAIL_HIDDEN_CACHE_TRIM_MS`（默认 600000，10 分钟）
-  - `BUN_MAIL_HIDDEN_SYNC_SUSPEND_MS`（默认 3600000，60 分钟）
   - `BUN_MAIL_IDLE_SWEEP_MS`（默认 30000，清扫间隔）
   - `BUN_MAIL_IDLE_RELOAD_MS`（默认 1200000，20 分钟；0 关闭重载）
   - `BUN_MAIL_IDLE_CHECK_MS`（默认 30000，壳检查窗口状态的间隔）
-- 单元测试：`tests/idle.test.ts`（回收策略）、`tests/session.test.ts`（快照解析/恢复边界）。
+- 单元测试：`tests/memory-idle.test.ts`（回收策略与睡眠判定）、`tests/session.test.ts`（快照解析/恢复边界）。
 
 ## 未做（收益或风险需要产品决策）
 

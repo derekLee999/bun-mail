@@ -14,9 +14,9 @@
     "basic": "基础",
     "sections": {
       "general": "通用设置",
-      "signatures": "签名",
       "translate": "翻译设置",
-      "accounts": "Outlook(未验证)"
+      "accounts": "Outlook(未验证)",
+      "accountManagement": "账号管理"
     },
     "language": {
       "title": "语言",
@@ -70,7 +70,12 @@
       "defaultName": "签名 {{index}}",
       "nameRequired": "请填写签名名称",
       "deleteConfirm": "删除签名「{{name}}」？",
-      "loadFailed": "读取签名失败：{{error}}"
+      "loadFailed": "读取签名失败：{{error}}",
+      "current": "当前账号",
+      "forNewHint": "写新邮件时自动附上的签名。",
+      "forReplyHint": "回复或转发已有邮件时附上的签名。",
+      "library": "签名库（所有账号共用）",
+      "sharedHint": "签名内容由所有账号共用，但每个账号可以单独选择默认使用哪一个签名。"
     },
     "accounts": {
       "title": "账户登录",
@@ -121,6 +126,99 @@
       "statusOff": "未启用，使用 Google 翻译",
       "guide": "Base URL 填到版本根路径即可，例如 <code>https://api.deepseek.com</code> 或 <code>https://api.openai.com/v1</code>；会自动补上所选协议的路径。每个供应商的密钥分别保存在 macOS 钥匙串，不会返回给界面或写入邮件数据库。",
       "loadFailed": "读取 AI 配置失败：{{error}}"
+    },
+    "manage": {
+      "title": "账号管理",
+      "hint": "管理邮箱账号、每个账号自己的文件夹，以及每个账号的默认签名。",
+      "noAccount": "还没有账号，先添加一个。",
+      "accounts": "账号",
+      "tabs": {
+        "profile": "资料",
+        "folders": "文件夹",
+        "signature": "签名",
+        "rules": "规则"
+      },
+      "profile": {
+        "avatar": "头像",
+        "avatarHint": "显示在侧边栏、写信人和账号列表里；不上传服务器。",
+        "pickAvatar": "选择图片",
+        "removeAvatar": "移除头像",
+        "names": "名称",
+        "displayName": "账号名称",
+        "displayNameHint": "侧边栏和账号列表里显示的名字。",
+        "senderName": "发件人名称",
+        "senderNameHint": "收件人看到的 From 名称；留空则使用账号名称。",
+        "email": "邮箱地址",
+        "emailHint": "登录用的地址，修改需要重新授权。",
+        "remove": "移除账号",
+        "removeHint": "移除后，本地邮件、附件和该账号的签名选择都会一并删除，且无法恢复。",
+        "removeTitle": "移除账号「{{email}}」？",
+        "nameRequired": "请填写账号名称",
+        "loadFailed": "读取账号失败：{{error}}"
+      },
+      "folders": {
+        "hint": "这些是邮箱服务器上的真实文件夹。收件箱、已发送、草稿箱固定在最上方；其余文件夹可以移到另一个文件夹下，形成两级结构。",
+        "fixed": "固定文件夹",
+        "fixedTag": "固定",
+        "server": "服务器文件夹",
+        "empty": "这个账号还没有其它文件夹。",
+        "none": "这个账号还没有文件夹。",
+        "newPlaceholder": "新文件夹名称",
+        "create": "新建",
+        "topLevel": "放在最上层",
+        "file": "移入…",
+        "moveOut": "移出",
+        "rename": "重命名",
+        "delete": "删除文件夹",
+        "hasChildren": "{{count}} 个子文件夹",
+        "hasChildrenHint": "这个文件夹下面还有文件夹，移动它会产生第三层，所以不能移动",
+        "noParent": "还没有能放它的文件夹，先新建一个。",
+        "nameRequired": "请填写文件夹名称",
+        "deleteTitle": "删除文件夹「{{name}}」？",
+        "deleteHint": "文件夹和里面的邮件会一起从服务器上删除，无法恢复。"
+      },
+      "rules": {
+        "title": "规则",
+        "hint": "新邮件到达时，符合全部条件的邮件会按下面的方式归档到服务器上的文件夹。规则只处理收件箱里的邮件。",
+        "empty": "还没有规则。新建一条规则，邮件就会自己归好位。",
+        "loading": "正在读取规则…",
+        "new": "新建规则",
+        "name": "规则名称",
+        "namePlaceholder": "例如：把报价单归档",
+        "untitled": "未命名规则",
+        "enabled": "启用这条规则",
+        "conditions": "满足以下全部条件时归档",
+        "addCondition": "添加条件",
+        "removeCondition": "删除这条条件",
+        "target": "归档到",
+        "keepInInbox": "在收件箱中保留（复制一份过去）",
+        "keepInInboxHint": "在收件箱中保留（复制一份过去）；不勾选则把邮件移出收件箱。",
+        "moveOnly": "移出收件箱",
+        "apply": "立即应用",
+        "applied": "已归档 {{count}} 封邮件",
+        "edit": "编辑",
+        "delete": "删除",
+        "fields": {
+          "from": "发件人包含",
+          "fromDomain": "发件人域名",
+          "subject": "主题包含",
+          "body": "正文包含",
+          "to": "收件人包含",
+          "cc": "抄送人包含",
+          "hasAttachment": "是否有附件",
+          "olderThanDays": "邮件超过"
+        },
+        "values": {
+          "hasAttachment": "有附件",
+          "noAttachment": "无附件",
+          "days": "天数",
+          "text": "关键字"
+        },
+        "loadFailed": "读取规则失败：{{error}}",
+        "saveFailed": "保存规则失败：{{error}}",
+        "applyFailed": "应用规则失败：{{error}}",
+        "targetMissing": "目标文件夹已不存在"
+      }
     }
   }
 }

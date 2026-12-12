@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   idleForMs,
-  shouldSuspendSync,
+  looksLikeSleep,
   shouldTrimCaches,
   type IdleWindow,
 } from "../src/idle.ts";
@@ -19,7 +19,6 @@ describe("hidden-window idle policy", () => {
     const visible = state(null, 9 * MINUTE + 45_000);
     expect(idleForMs(visible, 10 * MINUTE)).toBe(15_000);
     expect(shouldTrimCaches(visible, 10 * MINUTE, 10 * MINUTE)).toBe(false);
-    expect(shouldSuspendSync(visible, 10 * MINUTE, 60 * MINUTE)).toBe(false);
   });
 
   test("the hide timestamp wins over stale polling from the hidden page", () => {
@@ -29,18 +28,15 @@ describe("hidden-window idle policy", () => {
     expect(shouldTrimCaches(hidden, 12 * MINUTE, 10 * MINUTE)).toBe(true);
   });
 
-  test("each tier fires at its own threshold", () => {
+  test("the cache tier fires at its threshold", () => {
     const hidden = state(0, 0);
     expect(shouldTrimCaches(hidden, 9 * MINUTE, 10 * MINUTE)).toBe(false);
     expect(shouldTrimCaches(hidden, 10 * MINUTE, 10 * MINUTE)).toBe(true);
-    expect(shouldSuspendSync(hidden, 59 * MINUTE, 60 * MINUTE)).toBe(false);
-    expect(shouldSuspendSync(hidden, 60 * MINUTE, 60 * MINUTE)).toBe(true);
   });
 
   test("a zero threshold disables the tier", () => {
     const hidden = state(0, 0);
     expect(shouldTrimCaches(hidden, 24 * 60 * MINUTE, 0)).toBe(false);
-    expect(shouldSuspendSync(hidden, 24 * 60 * MINUTE, 0)).toBe(false);
   });
 
   test("request silence is the fallback when no visibility was reported", () => {
@@ -51,5 +47,22 @@ describe("hidden-window idle policy", () => {
 
   test("the idle duration never goes negative", () => {
     expect(idleForMs(state(5 * MINUTE, 0), MINUTE)).toBe(0);
+  });
+});
+
+describe("sleeping machine", () => {
+  const INTERVAL = 30_000;
+
+  test("a sweep on time is not a sleeping machine", () => {
+    expect(looksLikeSleep(INTERVAL, INTERVAL)).toBe(false);
+  });
+
+  test("a busy event loop is not a sleeping machine", () => {
+    // The sweep was late, but not late enough to be a sleeping Mac.
+    expect(looksLikeSleep(45_000, INTERVAL)).toBe(false);
+  });
+
+  test("a gap of hours means the machine slept", () => {
+    expect(looksLikeSleep(8 * 60 * MINUTE, INTERVAL)).toBe(true);
   });
 });

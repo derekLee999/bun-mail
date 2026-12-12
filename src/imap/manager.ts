@@ -6,6 +6,7 @@ import type {
   BatchThreadResult,
   MailboxRole,
   ProviderId,
+  Rule,
   ServerSettings,
   SyncStatus,
   ThreadAction,
@@ -20,6 +21,7 @@ import {
   MAX_IDLE_MS,
   POLL_INTERVAL_MS,
   PREFETCH_LIMIT,
+  RULE_BATCH_LIMIT,
   SECONDARY_HEADER_LIMIT,
 } from "../config.ts";
 import {
@@ -27,6 +29,7 @@ import {
   deleteDraftsByServerMessageId,
   deleteFromIndex,
   deleteMessageRow,
+  deleteMessagesForMailbox,
   getAttachment,
   getMailboxRow,
   getMailboxState,
@@ -46,6 +49,8 @@ import {
   recomputeThread,
   relocateMessageRow,
   removeMessageRows,
+  renameMailboxPaths,
+  renameMailboxState,
   replaceMailboxes,
   setMessageStructure,
   updateMessageFlags,
@@ -69,7 +74,15 @@ import {
   syncMailbox,
   toMailboxDescriptors,
 } from "./sync.ts";
+import { matchesHeadRule, matchesRule, type RuleCandidate } from "../../shared/rules.ts";
+import {
+  listRules,
+  retargetRules,
+  ruleCursor,
+  setRuleCursor,
+} from "../rules.ts";
 import { reconcileMailboxFlags } from "./reconcile.ts";
+import { FIXED_FOLDER_ROLES } from "../../shared/rules.ts";
 import {
   isOAuthProvider,
   resolveAccountServers,
@@ -654,7 +667,13 @@ export class AccountRuntime {
     path: string,
     limit: number,
     forceReconcile = false,
-  ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
+  ): Promise<{
+    added: number;
+    scanned: number;
+    limitHit: boolean;
+    /** Folders that received mail from a rule and have to be fetched again. */
+    needsSync: string[];
+  }> {
     const client = this.requireClient();
     this.setStatus({ state: "syncing", progress: path });
     try {
@@ -664,11 +683,12 @@ export class AccountRuntime {
       // changed) is a backfill rather than "new mail" and stays silent.
       const previous = getMailboxState(this.account.id, path);
       const serverValidity = client.mailbox ? Number(client.mailbox.uidValidity ?? 0) : 0;
+      const isInbox = path.toUpperCase() === "INBOX";
       const announce =
-        path.toUpperCase() === "INBOX" &&
-        previous !== null &&
-        Number(previous.uid_validity) === serverValidity;
-      const beforeId = announce ? maxMessageId(this.account.id, path) : 0;
+        isInbox && previous !== null && Number(previous.uid_validity) === serverValidity;
+      // The id the inbox stood at before this sync: the mail stored after it
+      // is what the rules of the account get to see.
+      const beforeId = isInbox ? maxMessageId(this.account.id, path) : 0;
       const result = await syncMailbox(
         { accountId: this.account.id, client, role },
         path,
@@ -679,6 +699,37 @@ export class AccountRuntime {
       // Catching up here keeps unread counts, the Dock badge and the folder
       // itself honest.
       const reconciled = await this.reconcileFlags(client, path, role, forceReconcile);
+      // The rules of the account file the mail that just arrived. They only
+      // run on the inbox: mail that a rule filed is no longer in the inbox,
+      // so it cannot be filed a second time.
+      let ruleFolders: string[] = [];
+      if (isInbox) {
+        const rules = listRules(this.account.id);
+        if (rules.length) {
+          if (previous === null) {
+            // The first sync of the inbox is a backfill of the mail that was
+            // already there. The rules leave it alone; the user runs a rule
+            // by hand for the mail that is in the inbox already.
+            setRuleCursor(this.account.id, maxMessageId(this.account.id, path));
+          } else {
+            // The mail the rules have not looked at yet, oldest first.
+            const fresh = listMessagesAfterId(
+              this.account.id,
+              path,
+              ruleCursor(this.account.id),
+              RULE_BATCH_LIMIT,
+            ).reverse();
+            const applied = await this.applyRules(fresh, rules);
+            ruleFolders = applied.needsSync;
+            if (fresh.length) {
+              setRuleCursor(
+                this.account.id,
+                fresh.reduce((highest, row) => Math.max(highest, row.id), 0),
+              );
+            }
+          }
+        }
+      }
       await this.reselectInbox(client);
       this.setStatus({
         state: "idle",
@@ -700,7 +751,7 @@ export class AccountRuntime {
           this.prefetch(fresh.map((row) => row.id));
         }
       }
-      return { ...result, added };
+      return { ...result, added, needsSync: ruleFolders };
     } catch (error) {
       this.setStatus({ state: "error", message: toNotice(error) });
       throw error;
@@ -760,7 +811,23 @@ export class AccountRuntime {
     limit: number = INITIAL_HEADER_LIMIT,
     options?: { reconcile?: boolean },
   ): Promise<{ added: number; scanned: number; limitHit: boolean }> {
-    return this.enqueue(() => this.doSync(path, limit, options?.reconcile === true));
+    return this.enqueue(() => this.doSync(path, limit, options?.reconcile === true)).then(
+      async (result) => {
+        // Queued only after the sync itself finished: a sync started from
+        // inside the queue would wait for the task that is waiting for it.
+        for (const folder of result.needsSync) {
+          try {
+            await this.syncMailbox(folder, SECONDARY_HEADER_LIMIT);
+          } catch (error) {
+            log(
+              "imap",
+              `${this.account.email} sync after rule failed: ${errorMessage(error)}`,
+            );
+          }
+        }
+        return result;
+      },
+    );
   }
 
   private async syncSecondaryFolders(): Promise<void> {
@@ -1399,6 +1466,308 @@ export class AccountRuntime {
   }
 
   /**
+   * The mail a rule is matched against, read from the local index.
+   */
+  private ruleCandidate(row: MessageRow): RuleCandidate {
+    const readAddresses = (raw: string): string[] => {
+      try {
+        const parsed = JSON.parse(raw) as Array<{ address?: string }>;
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+          .map((item) => (typeof item === "string" ? item : (item?.address ?? "")))
+          .filter((address) => address.length > 0);
+      } catch {
+        return [];
+      }
+    };
+    return {
+      subject: row.subject ?? "",
+      from: row.from_address ?? "",
+      fromName: row.from_name ?? undefined,
+      to: readAddresses(row.to_json),
+      cc: readAddresses(row.cc_json),
+      hasAttachment: Boolean(row.has_attachment),
+      receivedAt: row.date_received ?? row.date_sent ?? "",
+      body: row.snippet || null,
+    };
+  }
+
+  /**
+   * The body of a mail for the condition that looks at it. The stored body is
+   * used when the mail has been opened before; otherwise the beginning of the
+   * mail is fetched, which is enough to find a keyword in it.
+   */
+  private async ruleBodyText(row: MessageRow): Promise<string | null> {
+    const stored = getMessageBody(row.id);
+    if (stored?.text) return stored.text;
+    if (stored?.html) return stored.html;
+    try {
+      const preview = await fetchPreview(this.requireClient(), row);
+      return preview || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The delimiter the account's folders use, "/" when the server does not say. */
+  private folderDelimiter(): string {
+    return listMailboxRows(this.account.id)[0]?.delimiter || "/";
+  }
+
+  /**
+   * The folders that may hold a new folder: the ones that are not below
+   * another folder themselves. A folder below another one cannot hold a
+   * third level.
+   */
+  private topLevelFolders(): MailboxRow[] {
+    const delimiter = this.folderDelimiter();
+    return listMailboxRows(this.account.id).filter(
+      (box) => !box.path.includes(delimiter),
+    );
+  }
+
+  /**
+   * Creates a folder on the server. `parentPath` puts it under an existing
+   * folder, which is how the two levels of the sidebar come about.
+   */
+  createMailbox(name: string, parentPath?: string): Promise<MailboxRow> {
+    return this.enqueue(async () => {
+      const client = this.requireClient();
+      const clean = name.trim();
+      if (!clean) throw new AppError("mailbox.name_required", undefined, RUNTIME_STATUS);
+      const delimiter = this.folderDelimiter();
+      if (clean.includes(delimiter)) {
+        throw new AppError("mailbox.name_invalid", { name: clean }, RUNTIME_STATUS);
+      }
+      const parent = parentPath
+        ? listMailboxRows(this.account.id).find((box) => box.path === parentPath)
+        : null;
+      if (parentPath && !parent) {
+        throw new AppError("mailbox.not_found", { path: parentPath }, RUNTIME_STATUS);
+      }
+      // A folder below another one cannot hold a folder of its own: the
+      // folders are at most two levels deep.
+      if (parent && parent.path.includes(delimiter)) {
+        throw new AppError("mailbox.too_deep", undefined, RUNTIME_STATUS);
+      }
+      const segments = parent
+        ? [...parent.path.split(delimiter), clean]
+        : [clean];
+      await client.mailboxCreate(segments);
+      const list = await client.list();
+      replaceMailboxes(this.account.id, toMailboxDescriptors(list));
+      const created = listMailboxRows(this.account.id).find(
+        (box) => box.path === segments.join(delimiter),
+      );
+      if (!created) {
+        throw new AppError("mailbox.create_failed", { name: clean }, RUNTIME_STATUS);
+      }
+      log("imap", `${this.account.email} created folder ${created.path}`);
+      return created;
+    });
+  }
+
+  /**
+   * Moves a folder on the server: under another folder, back to the top, or
+   * to a new name. The mail stored in it follows, and so do the rules that
+   * file into it.
+   */
+  moveMailbox(
+    path: string,
+    parentPath: string | null,
+    newName?: string,
+  ): Promise<MailboxRow> {
+    return this.enqueue(async () => {
+      const client = this.requireClient();
+      const boxes = listMailboxRows(this.account.id);
+      const box = boxes.find((item) => item.path === path);
+      if (!box) throw new AppError("mailbox.not_found", { path }, RUNTIME_STATUS);
+      // The inbox, the sent mail and the drafts stay where they are.
+      if (FIXED_FOLDER_ROLES.includes(box.role)) {
+        throw new AppError("mailbox.fixed", undefined, RUNTIME_STATUS);
+      }
+      const delimiter = this.folderDelimiter();
+      const leaf = newName?.trim() || path.split(delimiter).pop() || path;
+      if (leaf.includes(delimiter)) {
+        throw new AppError("mailbox.name_invalid", { name: leaf }, RUNTIME_STATUS);
+      }
+      const parent = parentPath
+        ? boxes.find((item) => item.path === parentPath)
+        : null;
+      if (parentPath && !parent) {
+        throw new AppError("mailbox.not_found", { path: parentPath }, RUNTIME_STATUS);
+      }
+      // A folder cannot be moved into itself or into one of its own folders.
+      if (
+        parentPath &&
+        (parentPath === path || parentPath.startsWith(path + delimiter))
+      ) {
+        throw new AppError("mailbox.move_into_itself", undefined, RUNTIME_STATUS);
+      }
+      // A folder that holds folders cannot be filed under another one: the
+      // folders below it would end up on a third level.
+      const currentParent = path.includes(delimiter)
+        ? path.slice(0, path.lastIndexOf(delimiter))
+        : "";
+      if (parentPath !== currentParent) {
+        const holdsFolders = boxes.some((item) =>
+          item.path.startsWith(path + delimiter),
+        );
+        if (holdsFolders) {
+          throw new AppError("mailbox.move_has_children", undefined, RUNTIME_STATUS);
+        }
+      }
+      // The folder it goes under has to be a top-level one.
+      if (parent && parent.path.includes(delimiter)) {
+        throw new AppError("mailbox.too_deep", undefined, RUNTIME_STATUS);
+      }
+      const segments = parent ? [...parent.path.split(delimiter), leaf] : [leaf];
+      const target = segments.join(delimiter);
+      if (target === path) return box;
+      await client.mailboxRename(path, segments);
+      const list = await client.list();
+      replaceMailboxes(this.account.id, toMailboxDescriptors(list));
+      // The mail stored under the old path follows the folder.
+      renameMailboxPaths(this.account.id, path, target, delimiter);
+      // So does the sync cursor, or the folder fetches everything again.
+      renameMailboxState(this.account.id, path, target, delimiter);
+      // The rules that file into it keep filing into it.
+      retargetRules(this.account.id, path, target, delimiter);
+      log("imap", `${this.account.email} moved folder ${path} to ${target}`);
+      const moved = listMailboxRows(this.account.id).find(
+        (item) => item.path === target,
+      );
+      if (!moved) {
+        throw new AppError("mailbox.move_failed", { name: leaf }, RUNTIME_STATUS);
+      }
+      return moved;
+    });
+  }
+
+  /**
+   * Removes a folder from the server, with the mail in it. The rules that
+   * filed into it keep their place and say that their target is gone.
+   */
+  deleteMailbox(path: string): Promise<void> {
+    return this.enqueue(async () => {
+      const client = this.requireClient();
+      const boxes = listMailboxRows(this.account.id);
+      const box = boxes.find((item) => item.path === path);
+      if (!box) throw new AppError("mailbox.not_found", { path }, RUNTIME_STATUS);
+      if (FIXED_FOLDER_ROLES.includes(box.role)) {
+        throw new AppError("mailbox.fixed", undefined, RUNTIME_STATUS);
+      }
+      await client.mailboxDelete(path);
+      const list = await client.list();
+      replaceMailboxes(this.account.id, toMailboxDescriptors(list));
+      // The folder is gone from the server, so its mail is gone too. A server
+      // that removes the folders below it takes their mail with them.
+      const delimiter = this.folderDelimiter();
+      for (const item of boxes) {
+        if (item.path !== path && !item.path.startsWith(path + delimiter)) continue;
+        deleteMessagesForMailbox(this.account.id, item.path);
+      }
+      log("imap", `${this.account.email} deleted folder ${path}`);
+    });
+  }
+
+  /**
+   * Files the mail that matches a rule of this account. The first rule that
+   * matches a mail wins, so the order of the rules is the order they are tried
+   * in.
+   *
+   * The mail is moved out of the inbox, or copied into the folder when the
+   * rule keeps it in the inbox. The folders that received mail are returned,
+   * so the caller can sync them: a copy is only in the local index after the
+   * folder was fetched again.
+   */
+  private async applyRules(
+    rows: MessageRow[],
+    rules: Rule[],
+  ): Promise<{ filed: number; needsSync: string[] }> {
+    const usable = rules.filter(
+      (rule) => rule.enabled && rule.targetPath.trim() && rule.conditions.length > 0,
+    );
+    if (!usable.length || !rows.length) return { filed: 0, needsSync: [] };
+    const client = this.requireClient();
+    const needsSync = new Set<string>();
+    let filed = 0;
+    for (const row of rows) {
+      if (row.is_draft || row.role === "drafts") continue;
+      if (!row.uid) continue;
+      const candidate = this.ruleCandidate(row);
+      const rule = usable.find((item) => matchesHeadRule(item, candidate));
+      if (!rule) continue;
+      if (rule.conditions.some((condition) => condition.field === "body")) {
+        const body = await this.ruleBodyText(row);
+        if (!matchesRule(rule, { ...candidate, body })) continue;
+      }
+      let target: MailboxRow;
+      try {
+        target = this.resolveMailbox(rule.targetPath);
+      } catch {
+        // A folder that is gone files mail nowhere; the rule waits for the
+        // folder to come back.
+        continue;
+      }
+      // A rule that files into the folder the mail already sits in would
+      // never stop.
+      if (target.path.toLowerCase() === row.mailbox_path.toLowerCase()) continue;
+      try {
+        if (rule.keepInInbox) {
+          const copied = await client.messageCopy(row.uid, target.path, { uid: true });
+          if (!copied) continue;
+          needsSync.add(target.path);
+          filed += 1;
+        } else {
+          const result = await this.moveRows([row], target);
+          if (result.moved > 0) filed += result.moved;
+          if (result.lost > 0) needsSync.add(target.path);
+        }
+      } catch (error) {
+        log(
+          "imap",
+          `${this.account.email} rule ${rule.id} failed: ${errorMessage(error)}`,
+        );
+      }
+    }
+    return { filed, needsSync: [...needsSync] };
+  }
+
+  /**
+   * Files the mail already in the inbox, the way a rule does when mail
+   * arrives. Used by the settings page to run a rule over the mail that is
+   * there now.
+   */
+  applyRulesToInbox(ruleId?: string): Promise<{ filed: number }> {
+    return this.enqueue(async () => {
+      const rules = listRules(this.account.id).filter(
+        (rule) => !ruleId || rule.id === ruleId,
+      );
+      const inbox = listMailboxRows(this.account.id).find(
+        (box) => box.role === "inbox",
+      );
+      if (!inbox) return { filed: 0, needsSync: [] };
+      const rows = listMessagesForMailbox(this.account.id, inbox.path);
+      return this.applyRules(rows, rules);
+    }).then(async (result) => {
+      // Outside the queue: a sync started from inside it would wait for the
+      // task that is waiting for it.
+      for (const path of result.needsSync) {
+        try {
+          await this.syncMailbox(path, SECONDARY_HEADER_LIMIT);
+        } catch (error) {
+          log(
+            "imap",
+            `${this.account.email} sync after rule failed: ${errorMessage(error)}`,
+          );
+        }
+      }
+      return { filed: result.filed };
+    });
+  }
+
+  /**
    * Permanently removes every message of a Trash or Spam folder. There is no
    * undo, which is why the API only accepts those two roles.
    */
@@ -1716,9 +2085,9 @@ export class AccountManager {
   }
 
   /**
-   * Close every connection. Used by the idle reclaimer when the window has
-   * been hidden for a long time: nothing is reading mail, so keeping IDLE
-   * sockets (and their TLS buffers) alive only costs memory and power.
+   * Close every connection. Used when the connections have to be rebuilt:
+   * after the machine was asleep the sockets are dead, and a fresh connection
+   * picks the mail of the sleeping hours up.
    */
   stopAll(): void {
     for (const accountId of [...this.runtimes.keys()]) this.stop(accountId);
@@ -1807,6 +2176,35 @@ export class AccountManager {
 
   emptyMailbox(accountId: string, path: string): Promise<number> {
     return this.requireRuntime(accountId).emptyMailbox(path);
+  }
+
+  /** Creates a folder on the server, optionally under another folder. */
+  createMailbox(
+    accountId: string,
+    name: string,
+    parentPath?: string,
+  ): Promise<MailboxRow> {
+    return this.requireRuntime(accountId).createMailbox(name, parentPath);
+  }
+
+  /** Moves a folder on the server: under another folder, back up, or renamed. */
+  moveMailbox(
+    accountId: string,
+    path: string,
+    parentPath: string | null,
+    newName?: string,
+  ): Promise<MailboxRow> {
+    return this.requireRuntime(accountId).moveMailbox(path, parentPath, newName);
+  }
+
+  /** Removes a folder from the server, with the mail in it. */
+  deleteMailbox(accountId: string, path: string): Promise<void> {
+    return this.requireRuntime(accountId).deleteMailbox(path);
+  }
+
+  /** Files the mail already in the inbox with the rules of the account. */
+  applyRulesToInbox(accountId: string, ruleId?: string): Promise<{ filed: number }> {
+    return this.requireRuntime(accountId).applyRulesToInbox(ruleId);
   }
 
   setAnswered(accountId: string, messageId: number): Promise<void> {

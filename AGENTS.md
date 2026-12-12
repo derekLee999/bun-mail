@@ -54,6 +54,7 @@ src/                 Bun sidecar
   main.ts            HTTP 路由、SSE、静态文件、发信 / 翻译 / 更新接入（路由集中在这里）
   config.ts          端口、数据目录、同步 / 回收 / 更新参数（读取 BUN_MAIL_* 环境变量）
   errors.ts          AppError 与 toNotice
+  rules.ts           归档规则的存取与校验
   db/                schema.ts（表与 FTS5）、repo.ts（仓储）、index.ts（连接）
   imap/              providers.ts（预设）、manager.ts（账号运行时）、sync.ts、reconcile.ts、
                      prefetch.ts、structure.ts、read-all.ts
@@ -65,7 +66,8 @@ src/                 Bun sidecar
   accounts/          bmail.ts、transfer.ts（加密导出 / 导入）
   signatures.ts  notifications.ts  autostart.ts  idle.ts  i18n.ts  util.ts  util/lru-cache.ts
 shared/              前后端共用契约：types.ts、errors.ts、providers.ts、translate.ts、notify.ts、
-                     update.ts、bmail.ts、account.ts、i18n/（字典）
+                     update.ts、bmail.ts、account.ts、rules.ts（归档规则的匹配逻辑）、
+                     i18n/（字典）
 web/                 React 前端
   src/components/    Sidebar / ThreadList / Reader / Composer / AddAccount / SettingsModal /
                      UpdateStatus / Toast 等

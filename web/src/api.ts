@@ -12,6 +12,8 @@ import type {
   MicrosoftOAuthConfig,
   OutgoingAttachment,
   Participant,
+  Rule,
+  RuleCondition,
   SaveDraftResult,
   SendMessageInput,
   SendMessageResult,
@@ -243,6 +245,75 @@ export const api = {
     }>("/api/mailboxes/read-all", {
       method: "POST",
       body: JSON.stringify(input),
+    }),
+
+  /** Creates a folder on the server, optionally under another folder. */
+  createMailbox: (input: { accountId: string; name: string; parentPath?: string }) =>
+    request<{ ok: true; path: string }>("/api/mailboxes", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  /** Moves a folder on the server: under another folder, back up, or renamed. */
+  moveMailbox: (input: {
+    accountId: string;
+    path: string;
+    parentPath?: string | null;
+    name?: string;
+  }) =>
+    request<{ ok: true; path: string }>("/api/mailboxes", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  /** Removes a folder from the server, with the mail in it. */
+  deleteMailbox: (accountId: string, path: string) =>
+    request<{ ok: true }>(
+      `/api/mailboxes?account=${encodeURIComponent(accountId)}&path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
+
+  /** The filing rules of one account. */
+  rules: (accountId: string) =>
+    request<{ rules: Rule[] }>(`/api/rules?account=${encodeURIComponent(accountId)}`),
+
+  createRule: (input: {
+    accountId: string;
+    name?: string;
+    enabled?: boolean;
+    targetPath: string;
+    keepInInbox?: boolean;
+    conditions: RuleCondition[];
+  }) =>
+    request<Rule>("/api/rules", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateRule: (
+    id: string,
+    input: {
+      name?: string;
+      enabled?: boolean;
+      targetPath?: string;
+      keepInInbox?: boolean;
+      conditions?: RuleCondition[];
+    },
+  ) =>
+    request<Rule>(`/api/rules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  deleteRule: (id: string) =>
+    request<{ ok: true }>(`/api/rules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  /** Runs a rule over the mail that is already in the inbox. */
+  applyRule: (id: string) =>
+    request<{ filed: number }>(`/api/rules/${encodeURIComponent(id)}/apply`, {
+      method: "POST",
     }),
 
   threads: (params: URLSearchParams) =>

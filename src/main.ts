@@ -25,7 +25,6 @@ import {
   APP_NAME,
   ATTACHMENTS_DIR,
   HIDDEN_CACHE_TRIM_MS,
-  HIDDEN_SYNC_SUSPEND_MS,
   HOST,
   IDLE_SWEEP_INTERVAL_MS,
   PORT,
@@ -78,6 +77,13 @@ import {
   type ThreadWithAccount,
 } from "./db/repo.ts";
 import {
+  createRule,
+  deleteRule,
+  getRule,
+  listRules,
+  updateRule,
+} from "./rules.ts";
+import {
   deleteOAuthTokens,
   deletePassword,
   getPassword,
@@ -124,7 +130,7 @@ import { AppError, toNotice } from "./errors.ts";
 import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from "./util.ts";
 import { ByteLruCache } from "./util/lru-cache.ts";
 import { closeDb, getDb, initDb } from "./db/index.ts";
-import { idleForMs, shouldSuspendSync, shouldTrimCaches, type IdleWindow } from "./idle.ts";
+import { idleForMs, looksLikeSleep, shouldTrimCaches, type IdleWindow } from "./idle.ts";
 import { isAiProviderId, isTranslateTarget, type AiConfigInput, type AiModelListInput } from "../shared/translate.ts";
 import type { ErrorParams, Notice } from "../shared/errors.ts";
 import { isLocale } from "../shared/i18n/index.ts";
@@ -279,19 +285,22 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
   // A mail window that has been closed (hidden) for a while is not reading
   // anything, but its renderer and this sidecar still hold every cache the
   // last session warmed up. The renderer reports visibility through
-  // `/api/app-state`; these tiers then give the memory back:
+  // `/api/app-state`; the tier below then gives the memory back:
   //
   //   * after HIDDEN_CACHE_TRIM_MS the byte caches (proxied images, sender
-  //     favicons, hot translation strings) are dropped;
-  //   * after HIDDEN_SYNC_SUSPEND_MS the IMAP connections are closed. Any API
-  //     request from the UI, or a visible report, reconnects them.
+  //     favicons, hot translation strings) are dropped.
   //
-  // Both tiers are disabled by setting their threshold to 0.
+  // The IMAP connections are never closed because the window is closed: they
+  // are what brings the new mail in, so the app keeps receiving mail in the
+  // background for as long as it runs.
+  //
+  // The tier is disabled by setting its threshold to 0.
   const idle: IdleWindow = { hiddenSince: null, lastRequestAt: Date.now() };
-  let syncSuspended = false;
   // Trimming once per hidden period is enough: no renderer requests refill the
   // caches while the window is closed.
   let trimmedForHiddenSince: number | null = null;
+  // When the last sweep ran; a long gap means the machine was asleep.
+  let lastSweepAt = Date.now();
 
   function hiddenForMs(now = Date.now()): number | null {
     if (idle.hiddenSince === null) return null;
@@ -318,22 +327,30 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
     return cachedBytes;
   }
 
-  function resumeSync(): void {
-    if (!syncSuspended) return;
-    syncSuspended = false;
+  /**
+   * Rebuilds the connections after the machine was asleep. The sockets of a
+   * sleeping machine are usually dead, so the mail that arrived meanwhile is
+   * only picked up when the connections are made again.
+   */
+  function reconnectAfterSleep(gapMs: number): void {
     const accounts = listAccountRows().filter((account) => !account.disabled);
-    manager.startAll(accounts);
-    log("idle", `reconnecting ${accounts.length} account(s) after the window was shown again`);
-  }
-
-  function suspendSync(): void {
-    if (syncSuspended) return;
-    syncSuspended = true;
+    log(
+      "idle",
+      `the machine was asleep for about ${Math.round(gapMs / 60_000)} min; reconnecting ${accounts.length} account(s)`,
+    );
+    if (!accounts.length) return;
     manager.stopAll();
-    log("idle", "closed IMAP connections while the window has been hidden for a long time");
+    manager.startAll(accounts);
   }
 
   function idleSweep(now = Date.now()): void {
+    // The gap is consumed before anything else runs: a sweep that fails must
+    // not ask for a reconnect on every tick.
+    const gap = now - lastSweepAt;
+    lastSweepAt = now;
+    if (looksLikeSleep(gap, IDLE_SWEEP_INTERVAL_MS)) {
+      reconnectAfterSleep(gap);
+    }
     if (
       idle.hiddenSince !== null &&
       trimmedForHiddenSince !== idle.hiddenSince &&
@@ -346,7 +363,6 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         log("idle", `released ${(bytes / 1_048_576).toFixed(1)} MB of caches after ${minutes} min hidden`);
       }
     }
-    if (shouldSuspendSync(idle, now, HIDDEN_SYNC_SUSPEND_MS)) suspendSync();
   }
 
   function setWindowVisible(visible: boolean): void {
@@ -356,7 +372,6 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       }
       idle.hiddenSince = null;
       trimmedForHiddenSince = null;
-      resumeSync();
       return;
     }
     // Repeated `false` reports (a reloaded renderer boots hidden) must keep the
@@ -374,9 +389,8 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       visible: idle.hiddenSince === null,
       hiddenForMs: hiddenForMs(now),
       idleForMs: idleForMs(idle, now),
-      syncSuspended,
       cacheBytes: imageCache.bytes + avatarCache.bytes,
-      thresholds: { trimMs: HIDDEN_CACHE_TRIM_MS, suspendMs: HIDDEN_SYNC_SUSPEND_MS },
+      thresholds: { trimMs: HIDDEN_CACHE_TRIM_MS },
     };
   }
 
@@ -542,14 +556,8 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
     const cors = corsHeaders(request);
 
     // Any request proves the renderer is alive and being used: it is the
-    // fallback activity signal for the idle tiers, and it reconnects accounts
-    // that were suspended while the window was hidden (e.g. the user shows the
-    // window before the app-state report reaches us).
+    // fallback activity signal for the idle tier.
     idle.lastRequestAt = Date.now();
-    // A request from a visible UI always wins: the user is back. Requests that
-    // arrive while the renderer still reports itself hidden (the last polls of
-    // a page WebKit has not suspended yet) must not undo the suspension.
-    if (syncSuspended && idle.hiddenSince === null) resumeSync();
 
     if (method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
@@ -892,6 +900,75 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         }
       }
 
+      // ----------------------------------------------------------- rules
+      //
+      // The filing rules of an account. A rule lives in the local database
+      // and the mail it files is moved or copied on the server, so a rule
+      // always names a folder of its account.
+      if (pathname === "/api/rules" && method === "GET") {
+        const accountId = url.searchParams.get("account") ?? "";
+        if (!accountId) return fail("accounts.not_found", 400, cors);
+        return json({ rules: listRules(accountId) }, 200, cors);
+      }
+
+      if (pathname === "/api/rules" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          accountId?: unknown;
+          name?: unknown;
+          enabled?: unknown;
+          targetPath?: unknown;
+          keepInInbox?: unknown;
+          conditions?: unknown;
+        } | null;
+        try {
+          return json(createRule(String(body?.accountId ?? ""), body ?? {}), 201, cors);
+        } catch (error) {
+          return failFromError(error, cors, 400);
+        }
+      }
+
+      const ruleMatch = pathname.match(/^\/api\/rules\/([^/]+)$/);
+      if (ruleMatch && method === "PATCH") {
+        const id = decodeURIComponent(ruleMatch[1]);
+        const body = (await request.json().catch(() => null)) as {
+          name?: unknown;
+          enabled?: unknown;
+          targetPath?: unknown;
+          keepInInbox?: unknown;
+          conditions?: unknown;
+        } | null;
+        try {
+          return json(updateRule(id, body ?? {}), 200, cors);
+        } catch (error) {
+          return failFromError(error, cors, 400);
+        }
+      }
+
+      if (ruleMatch && method === "DELETE") {
+        const id = decodeURIComponent(ruleMatch[1]);
+        try {
+          deleteRule(id);
+          return json({ ok: true }, 200, cors);
+        } catch (error) {
+          return failFromError(error, cors, 400);
+        }
+      }
+
+      // Runs a rule over the mail that is already in the inbox, the way it
+      // runs over mail that arrives.
+      const ruleApplyMatch = pathname.match(/^\/api\/rules\/([^/]+)\/apply$/);
+      if (ruleApplyMatch && method === "POST") {
+        const id = decodeURIComponent(ruleApplyMatch[1]);
+        const rule = getRule(id);
+        if (!rule) return fail("rule.not_found", 404, cors);
+        try {
+          const result = await manager.applyRulesToInbox(rule.accountId, id);
+          return json(result, 200, cors);
+        } catch (error) {
+          return failFromError(error, cors, 500);
+        }
+      }
+
       const accountMatch = pathname.match(/^\/api\/accounts\/([^/]+)$/);
       if (accountMatch && method === "DELETE") {
         const id = accountMatch[1];
@@ -1209,6 +1286,73 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           };
         });
         return json(boxes, 200, cors);
+      }
+
+      // Folders live on the server: the settings page creates them, files
+      // other folders under them and removes them again.
+      if (pathname === "/api/mailboxes" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          accountId?: unknown;
+          name?: unknown;
+          parentPath?: unknown;
+        } | null;
+        const accountId = typeof body?.accountId === "string" ? body.accountId : "";
+        if (!accountId || !getAccountRow(accountId)) {
+          return fail("accounts.not_found", 404, cors);
+        }
+        try {
+          const box = await manager.createMailbox(
+            accountId,
+            typeof body?.name === "string" ? body.name : "",
+            typeof body?.parentPath === "string" && body.parentPath
+              ? body.parentPath
+              : undefined,
+          );
+          return json({ ok: true, path: box.path }, 201, cors);
+        } catch (error) {
+          return failFromError(error, cors, 500);
+        }
+      }
+
+      if (pathname === "/api/mailboxes" && method === "PATCH") {
+        const body = (await request.json().catch(() => null)) as {
+          accountId?: unknown;
+          path?: unknown;
+          parentPath?: unknown;
+          name?: unknown;
+        } | null;
+        const accountId = typeof body?.accountId === "string" ? body.accountId : "";
+        const path = typeof body?.path === "string" ? body.path : "";
+        if (!accountId || !path) {
+          return fail("mailbox.account_or_path_required", 400, cors);
+        }
+        if (!getAccountRow(accountId)) return fail("accounts.not_found", 404, cors);
+        try {
+          const box = await manager.moveMailbox(
+            accountId,
+            path,
+            typeof body?.parentPath === "string" ? body.parentPath : null,
+            typeof body?.name === "string" ? body.name : undefined,
+          );
+          return json({ ok: true, path: box.path }, 200, cors);
+        } catch (error) {
+          return failFromError(error, cors, 500);
+        }
+      }
+
+      if (pathname === "/api/mailboxes" && method === "DELETE") {
+        const accountId = url.searchParams.get("account") ?? "";
+        const path = url.searchParams.get("path") ?? "";
+        if (!accountId || !path) {
+          return fail("mailbox.account_or_path_required", 400, cors);
+        }
+        if (!getAccountRow(accountId)) return fail("accounts.not_found", 404, cors);
+        try {
+          await manager.deleteMailbox(accountId, path);
+          return json({ ok: true }, 200, cors);
+        } catch (error) {
+          return failFromError(error, cors, 500);
+        }
       }
 
       // "Mark all read" exists only for the inbox (one account's or the unified

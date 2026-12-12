@@ -47,9 +47,7 @@
       "collapse": "Collapse",
       "refresh": "Refresh",
       "copy": "Copy account",
-      "rename": "Rename",
-      "avatar": "Change avatar",
-      "remove": "Remove account"
+      "rename": "Rename"
     }
   }
 }

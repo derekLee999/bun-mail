@@ -2403,7 +2403,7 @@ html[data-theme="dark"] .toast {
 
 @media (max-width: 1180px) {
   .app {
-    grid-template-columns: 224px 360px minmax(0, 1fr);
+    grid-template-columns: 224px 360px minmax(var(--reader-min-width, 0px), 1fr);
   }
 
   .reader-header {
@@ -2520,7 +2520,7 @@ body {
      web/src/lib/list-layout.ts. */
   --list-width: 315px;
   position: relative;
-  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(var(--reader-min-width, 0px), 1fr);
   background:
     radial-gradient(90% 70% at 4% 0%, rgba(255, 255, 255, 0.48), transparent 52%),
     linear-gradient(180deg, rgba(250, 250, 252, 0.42), rgba(239, 239, 244, 0.3));
@@ -3431,7 +3431,7 @@ html[data-theme="dark"] .reader {
   .app {
     --sidebar-width: 224px;
     --list-width: 270px;
-    grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-width) var(--list-width) minmax(var(--reader-min-width, 0px), 1fr);
   }
 }
 
@@ -5464,7 +5464,7 @@ html[data-theme="dark"] .transfer-state-icon.done {
   --settings-shadow: 0 42px 110px rgba(12, 12, 18, 0.28);
   display: flex;
   flex-direction: column;
-  width: 760px;
+  width: 794px;
   max-width: 100%;
   height: min(600px, calc(100vh - 88px));
   padding: 0;
@@ -5933,6 +5933,597 @@ html[data-theme="dark"] .theme-slider-thumb {
   resize: vertical;
   font-size: 13px;
   line-height: 1.5;
+}
+
+/* ==========================================================================
+   Account management: the account list beside the details of one account
+   ========================================================================== */
+
+.manage-section {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.manage-layout {
+  display: grid;
+  grid-template-columns: 158px minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+.manage-accounts {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 5%, transparent);
+  overflow: hidden;
+}
+
+.manage-accounts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+}
+
+.manage-accounts-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+}
+
+.manage-account-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 7px;
+  border-radius: 9px;
+  text-align: left;
+}
+
+.manage-account-item:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.manage-account-item.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.manage-account-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.manage-account-name,
+.manage-account-email {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.manage-account-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manage-account-email {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.manage-detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 10px;
+}
+
+.manage-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.manage-detail-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.manage-detail-name {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.manage-detail-sub {
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.manage-tabs {
+  display: flex;
+  gap: 2px;
+  width: max-content;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.manage-tab {
+  padding: 5px 13px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.manage-tab:hover {
+  color: var(--text);
+}
+
+.manage-tab.is-active {
+  background: var(--panel);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.manage-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+/* The detail column is narrow, so the rows sit closer together. */
+.manage-body .settings-row {
+  gap: 12px;
+}
+
+.manage-avatar-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.manage-avatar-actions .lg-button {
+  white-space: nowrap;
+}
+
+.manage-field input {
+  width: 150px;
+  font-size: 12.5px;
+}
+
+.manage-static {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.manage-save-row {
+  justify-content: flex-end;
+}
+
+/* Removing an account sits at the top right of the account, as a plain
+   label; the confirmation dialog says what it takes away. */
+.manage-remove-account {
+  flex: none;
+  margin-left: auto;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.manage-remove-account:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+/* The folders of one account: the fixed ones, the local folders and the
+   folders that belong to none of them. */
+.manage-folder-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.manage-folder-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.manage-folder-icon.is-fixed {
+  color: var(--faint);
+}
+
+.manage-folder-name {
+  font-size: 12.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-folder-name.is-child {
+  color: var(--muted);
+}
+
+.manage-folder-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.manage-folder-tag {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.manage-folder-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.manage-folder-action:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.manage-folder-action.is-danger {
+  color: var(--danger);
+}
+
+.manage-folder-action.is-icon {
+  padding: 0 6px;
+}
+
+/* The new folder row: a name, the folder it goes under, and the button. */
+.manage-new-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--lg-separator);
+}
+
+.manage-new-folder input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.manage-new-folder .select {
+  flex: none;
+}
+
+.manage-new-folder .lg-select select {
+  min-width: 104px;
+}
+
+/* A rule whose target folder is gone says so instead of filing silently. */
+.manage-rule-target-value.is-missing {
+  color: var(--danger);
+}
+
+.manage-folder-menu {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 0;
+  z-index: 6;
+  min-width: 148px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
+}
+
+.manage-folder-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.manage-folder-menu-item:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.manage-folder-menu-empty {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.manage-folder-empty {
+  padding: 8px 0;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.manage-local-folder {
+  padding: 3px 0;
+}
+
+.manage-local-folder .manage-folder-row.is-child {
+  padding-left: 22px;
+}
+
+.manage-rename-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 3px 7px;
+}
+
+.manage-new-row {
+  gap: 8px;
+  justify-content: flex-end;
+  border-top: 1px solid var(--lg-separator);
+}
+
+.manage-new-row .lg-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The rules of an account: each one files the mail that matches it. */
+.manage-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.manage-rule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid var(--hairline-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.manage-rule-card.is-off {
+  opacity: 0.6;
+}
+
+.manage-rule-card.is-editing {
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.manage-rule-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.manage-rule-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-rule-head .settings-switch {
+  margin-left: auto;
+}
+
+.manage-rule-conditions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.manage-rule-condition {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.manage-rule-condition-field {
+  color: var(--faint);
+  min-width: 88px;
+  flex: none;
+}
+
+.manage-rule-condition-value {
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-rule-target {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.manage-rule-target-label {
+  color: var(--faint);
+}
+
+.manage-rule-target-value {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.manage-rule-mode {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.manage-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manage-rule-actions .is-danger {
+  color: var(--danger);
+}
+
+.manage-rule-empty,
+.manage-rule-notice {
+  padding: 10px 0;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.manage-rule-notice {
+  color: #34a853;
+}
+
+.manage-rule-editor-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+}
+
+.manage-rule-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.manage-rule-editor-row .select {
+  flex: none;
+}
+
+.manage-rule-editor-row .lg-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.manage-rule-editor-row .lg-select select {
+  min-width: 116px;
+}
+
+.manage-rule-remove {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.manage-rule-remove:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.manage-rule-target-field {
+  margin-top: 2px;
+}
+
+.manage-rule-keep {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.manage-rule-keep input {
+  accent-color: var(--accent);
+}
+
+.manage-rule-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.manage-rule-new {
+  justify-content: flex-start;
+  border-top: 1px solid var(--lg-separator);
+}
+
+/* The sidebar shows the local folders with the server folders filed under
+   them, one level deeper. */
+.mailbox-item.mailbox-group {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.mailbox-item.is-child {
+  margin-left: 44px;
+  width: calc(100% - 56px);
+}
+
+/* In the move list a local folder is a heading: the mail goes into one of the
+   folders listed under it. */
+.move-menu-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.move-menu-label.is-section {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.context-menu-item.is-child {
+  padding-left: 26px;
 }
 
 .settings-editor-actions {

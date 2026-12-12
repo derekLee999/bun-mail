@@ -52,6 +52,7 @@ import {
   defaultListWidth,
   listWidthBounds,
   loadListWidth,
+  readerMinWidth,
   saveListWidth,
 } from "./lib/list-layout.ts";
 import { fullDate, joinNames, mailboxDisplayName, personLabel } from "./lib/format.ts";
@@ -61,8 +62,6 @@ import { i18n } from "./i18n.ts";
 import { useCurrentLocale, useLocalePreference } from "./lib/useLocale.ts";
 import { copyText } from "./lib/clipboard.ts";
 import { useModalFocus } from "./lib/modal-focus.ts";
-import { fileToAvatarDataUrl } from "./lib/avatar.ts";
-import { pickImageFile } from "./lib/picker.ts";
 import { pickAccountsFile, type PickedAccountsFile } from "./lib/accounts-file.ts";
 import {
   escapeHtml,
@@ -77,6 +76,7 @@ import {
   planForwardAttachments,
 } from "./lib/attachments.ts";
 import { pruneSelection, rangeIds, toggleSelection } from "./lib/selection.ts";
+import { moveFolderSections } from "./lib/folder-tree.ts";
 import {
   batchSummary,
   batchToast,
@@ -1224,17 +1224,21 @@ export default function App() {
     const accountIds = [...new Set(rows.map((thread) => thread.accountId))];
     return accountIds.map((accountId) => {
       const account = accounts.find((item) => item.id === accountId);
+      const options = moveFolderOptions(
+        mailboxes,
+        accountId,
+        viewFolderPaths(mailboxes, accountId, selection, query),
+      );
+      // The folders that sit below another one are listed under it.
+      const sections = moveFolderSections(options);
       return {
         accountId,
         label:
           accountIds.length > 1
             ? account?.displayName || account?.email || accountId
             : "",
-        folders: moveFolderOptions(
-          mailboxes,
-          accountId,
-          viewFolderPaths(mailboxes, accountId, selection, query),
-        ),
+        folders: sections.folders,
+        nested: sections.nested,
       };
     });
   }, [accounts, mailboxes, moveMenu, query, selection, threads]);
@@ -1419,48 +1423,6 @@ export default function App() {
       );
     },
     [showToast],
-  );
-
-  const changeAccountAvatar = useCallback(
-    async (account: Account) => {
-      try {
-        const file = await pickImageFile();
-        if (!file) return;
-        const avatar = await fileToAvatarDataUrl(file);
-        await api.setAccountAvatar(account.id, avatar);
-        await refreshAccounts();
-        showToast(i18n.t("app.toast.avatarUpdated", { email: account.email }));
-      } catch (error) {
-        showToast(describeError(error));
-      }
-    },
-    [refreshAccounts, showToast],
-  );
-
-  const removeAccount = useCallback(
-    async (account: Account) => {
-      if (
-        !(await confirmAction(
-          i18n.t("app.confirm.removeAccountTitle"),
-          i18n.t("app.confirm.removeAccountMessage", { email: account.email }),
-          i18n.t("app.confirm.removeAccountConfirm"),
-        ))
-      ) {
-        return;
-      }
-      try {
-        await api.deleteAccount(account.id);
-        await refreshAccounts();
-        await refreshMailboxes();
-        setSelection({ kind: "unified" });
-        setSelectedThreadId(null);
-        setDetail(null);
-        showToast(i18n.t("app.toast.accountRemoved", { email: account.email }));
-      } catch (error) {
-        showToast(describeError(error));
-      }
-    },
-    [confirmAction, refreshAccounts, refreshMailboxes, showToast],
   );
 
   // The shell reloads a hidden webview after a long absence to release the
@@ -1916,10 +1878,13 @@ export default function App() {
     storedListWidth == null
       ? defaultListWidth(viewportWidth)
       : clampListWidth(storedListWidth, viewportWidth);
-  const listWidthStyle: CSSProperties | undefined =
-    storedListWidth == null
-      ? undefined
-      : ({ "--list-width": `${listWidth}px` } as CSSProperties);
+  // The reader never gets narrower than the widest the list may become, so the
+  // divider can never squeeze the mail out of sight.
+  const readerMin = useMemo(() => readerMinWidth(viewportWidth), [viewportWidth]);
+  const listWidthStyle = {
+    ...(storedListWidth == null ? {} : { "--list-width": `${listWidth}px` }),
+    "--reader-min-width": `${readerMin}px`,
+  } as CSSProperties;
 
   const changeListWidth = useCallback((width: number, commit: boolean) => {
     setStoredListWidth(width);
@@ -1979,10 +1944,8 @@ export default function App() {
         onCompose={compose}
         
         onReconnect={(account) => void reconnect(account)}
-        onRemove={(account) => void removeAccount(account)}
         onReauth={(account) => setReauthAccount(account)}
         onCopyAccount={(account) => void copyAccountAddress(account)}
-        onChangeAvatar={(account) => void changeAccountAvatar(account)}
         onChangeName={(account) => setRenameAccount(account)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -2235,7 +2198,7 @@ export default function App() {
           bodies={bodies}
           bodyLoading={bodyLoading}
           bodyErrors={bodyErrors}
-          onLoadBody={(messageId) => void loadBody(messageId)}
+            onLoadBody={(messageId) => void loadBody(messageId)}
           onRetryBody={retryBody}
           onToggleStar={(message) => void toggleStar(message)}
           onToggleUnread={(message) => void toggleUnread(message)}
@@ -2278,6 +2241,21 @@ export default function App() {
           onChange={changeTranslateTarget}
           onClose={() => setSettingsOpen(false)}
           onAiChanged={handleAiChanged}
+          onAccountsChanged={() => {
+            void refreshAccounts();
+            void refreshMailboxes();
+          }}
+          onFoldersChanged={() => {
+            void refreshMailboxes();
+          }}
+          onAccountRemoved={() => {
+            // The account is gone: drop the selection that pointed at it.
+            setSelection({ kind: "unified" });
+            setSelectedThreadId(null);
+            setDetail(null);
+            void refreshAccounts();
+            void refreshMailboxes();
+          }}
         />
       ) : null}
 

@@ -45,9 +45,7 @@
       "collapse": "折叠",
       "refresh": "刷新",
       "copy": "复制账号",
-      "rename": "修改名称",
-      "avatar": "修改头像",
-      "remove": "移除账号"
+      "rename": "修改名称"
     }
   }
 }

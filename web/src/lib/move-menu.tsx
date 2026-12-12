@@ -14,7 +14,10 @@ export interface MoveFolderGroup {
   accountId: string;
   /** Heading above the folders; empty for a single account. */
   label: string;
+  /** Folders that can be picked. */
   folders: Mailbox[];
+  /** Folders that sit below another folder, listed under it. */
+  nested: Array<{ parent: Mailbox; folders: Mailbox[] }>;
 }
 
 interface MoveMenuProps {
@@ -98,6 +101,30 @@ export default function MoveMenu({ groups, x, y, onPick, onClose }: MoveMenuProp
                 <FolderIcon size={15} />
                 <span className="move-menu-name">{mailboxDisplayName(folder, locale)}</span>
               </button>
+            ))}
+            {group.nested.map((section) => (
+              <div className="move-menu-section" key={section.parent.path}>
+                <div className="move-menu-label is-section">
+                  <FolderIcon size={13} />
+                  <span>{mailboxDisplayName(section.parent, locale)}</span>
+                </div>
+                {section.folders.map((folder) => (
+                  <button
+                    key={`${group.accountId}:${folder.path}`}
+                    type="button"
+                    role="menuitem"
+                    className="context-menu-item is-child"
+                    title={folder.path}
+                    onClick={() => {
+                      onClose();
+                      onPick(group.accountId, folder.path);
+                    }}
+                  >
+                    <FolderIcon size={15} />
+                    <span className="move-menu-name">{mailboxDisplayName(folder, locale)}</span>
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
         ))

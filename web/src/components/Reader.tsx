@@ -35,6 +35,7 @@ import {
   inlineAttachmentKey,
 } from "../lib/inline-images.ts";
 import { moveFolderOptions } from "../lib/thread-actions.ts";
+import { moveFolderSections } from "../lib/folder-tree.ts";
 import MoveMenu, { type MoveFolderGroup } from "../lib/move-menu.tsx";
 import Avatar from "./Avatar.tsx";
 import redFlag from "../assets/red-flag.png";
@@ -788,11 +789,15 @@ export default function Reader({
   const moveGroups = useMemo<MoveFolderGroup[]>(() => {
     if (!detail) return [];
     const current = new Set(detail.messages.map((message) => message.mailboxPath));
+    const options = moveFolderOptions(mailboxes, detail.thread.accountId, current);
+    // The folders that sit below another one are listed under it.
+    const sections = moveFolderSections(options);
     return [
       {
         accountId: detail.thread.accountId,
         label: "",
-        folders: moveFolderOptions(mailboxes, detail.thread.accountId, current),
+        folders: sections.folders,
+        nested: sections.nested,
       },
     ];
   }, [detail, mailboxes]);

@@ -11,12 +11,12 @@ import type { Account, Mailbox, MailboxRole } from "@shared/types";
 import { PROVIDERS } from "@shared/providers";
 import {
   ArchiveIcon,
-  CameraIcon,
   ChevronIcon,
   ComposeIcon,
   EditIcon,
   CopyIcon,
   FileIcon,
+  FolderIcon,
   InboxIcon,
   PlusIcon,
   RefreshIcon,
@@ -30,6 +30,11 @@ import { sameSelection, type Selection } from "../types.ts";
 import { mailboxDisplayName } from "../lib/format.ts";
 import { noticeText } from "../lib/errors.ts";
 import { useCurrentLocale } from "../lib/useLocale.ts";
+import {
+  buildFolderTree,
+  isFixedFolder,
+  sortMailboxes,
+} from "../lib/folder-tree.ts";
 import {
   resolveAccountHeaderClick,
   type AccountClickGesture,
@@ -46,23 +51,11 @@ interface SidebarProps {
   onAddAccount: () => void;
   onCompose: () => void;
   onReconnect: (account: Account) => void;
-  onRemove: (account: Account) => void;
   onReauth: (account: Account) => void;
   onCopyAccount: (account: Account) => void;
-  onChangeAvatar: (account: Account) => void;
   onChangeName: (account: Account) => void;
   onOpenSettings: () => void;
 }
-
-const ROLE_ORDER: MailboxRole[] = [
-  "inbox",
-  "sent",
-  "drafts",
-  "archive",
-  "spam",
-  "trash",
-  "custom",
-];
 
 function roleIcon(role: MailboxRole) {
   switch (role) {
@@ -84,7 +77,6 @@ function roleIcon(role: MailboxRole) {
 }
 
 const COLLAPSED_ACCOUNTS_KEY = "bunmail.collapsedAccounts";
-
 function loadCollapsedAccounts(): Set<string> {
   try {
     const raw = localStorage.getItem(COLLAPSED_ACCOUNTS_KEY);
@@ -121,10 +113,8 @@ export default function Sidebar({
   onAddAccount,
   onCompose,
   onReconnect,
-  onRemove,
   onReauth,
   onCopyAccount,
-  onChangeAvatar,
   onChangeName,
   onOpenSettings,
 }: SidebarProps) {
@@ -252,15 +242,20 @@ export default function Sidebar({
         )}
 
         {accounts.map((account) => {
-          const boxes = mailboxes
-            .filter((box) => box.accountId === account.id)
-            .sort((a, b) => {
-              const rank = ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role);
-              return rank !== 0 ? rank : a.name.localeCompare(b.name);
-            });
-          const custom = boxes.filter((box) => box.role === "custom");
-          const visible = boxes.filter(
-            (box) => box.role !== "custom" && box.role !== "all",
+          const boxes = sortMailboxes(
+            mailboxes.filter((box) => box.accountId === account.id),
+          );
+          // The fixed folders stay on top, the folders of the server keep the
+          // order they have, and the folders below one of them show under it.
+          // A folder whose parent is not on the server stands on its own, so
+          // the folders of a Gmail account show at the top as well.
+          const tree = buildFolderTree(boxes);
+          const visible = tree.filter((node) => isFixedFolder(node.box));
+          const system = tree.filter(
+            (node) => !isFixedFolder(node.box) && node.box.role !== "custom",
+          );
+          const custom = tree.filter(
+            (node) => !isFixedFolder(node.box) && node.box.role === "custom",
           );
           const extra = custom.slice(0, 8);
           const accountUnread = boxes
@@ -285,6 +280,72 @@ export default function Sidebar({
           ]
             .filter(Boolean)
             .join(" · ");
+
+          /** One folder of this account and the folders below it. */
+          const renderFolderNode = (
+            node: { box: Mailbox; children: Array<{ box: Mailbox }> },
+            indented: boolean,
+          ) => (
+            <Fragment key={node.box.path}>
+              {renderMailbox(node.box, indented)}
+              {node.children.map((child) => renderMailbox(child.box, true))}
+            </Fragment>
+          );
+
+          /** One server folder of this account. */
+          const renderMailbox = (box: Mailbox, indented: boolean) => (
+            <Fragment key={box.path}>
+              <button
+                className={`mailbox-item ${indented ? "is-child" : ""} ${
+                  sameSelection(selection, {
+                    kind: "mailbox",
+                    accountId: account.id,
+                    path: box.path,
+                    role: box.role,
+                  })
+                    ? "active"
+                    : ""
+                }`}
+                onClick={() =>
+                  onSelect({
+                    kind: "mailbox",
+                    accountId: account.id,
+                    path: box.path,
+                    role: box.role,
+                  })
+                }
+                title={box.path}
+              >
+                {roleIcon(box.role)}
+                <span className="mailbox-name">{mailboxDisplayName(box, locale)}</span>
+                {(box.unread ?? 0) > 0 && <span className="count">{box.unread}</span>}
+              </button>
+              {account.provider === "163" && box.role === "inbox" && (
+                <button
+                  className={`mailbox-item flag-item ${
+                    sameSelection(selection, {
+                      kind: "flagged",
+                      accountId: account.id,
+                    })
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => onSelect({ kind: "flagged", accountId: account.id })}
+                  title={t("sidebar.flagged.title")}
+                >
+                  <img
+                    className="red-flag-icon"
+                    src={redFlag}
+                    width={14}
+                    height={15}
+                    alt=""
+                    draggable={false}
+                  />
+                  <span className="mailbox-name">{t("sidebar.flagged.name")}</span>
+                </button>
+              )}
+            </Fragment>
+          );
 
           return (
             <section className="account" key={account.id}>
@@ -361,61 +422,9 @@ export default function Sidebar({
                     )}
                   </div>
                 )}
-                {[...visible, ...extra].map((box) => (
-                  <Fragment key={box.path}>
-                    <button
-                      className={`mailbox-item ${
-                        sameSelection(selection, {
-                          kind: "mailbox",
-                          accountId: account.id,
-                          path: box.path,
-                          role: box.role,
-                        })
-                          ? "active"
-                          : ""
-                      }`}
-                      onClick={() =>
-                        onSelect({
-                          kind: "mailbox",
-                          accountId: account.id,
-                          path: box.path,
-                          role: box.role,
-                        })
-                      }
-                      title={box.path}
-                    >
-                      {roleIcon(box.role)}
-                      <span className="mailbox-name">{mailboxDisplayName(box, locale)}</span>
-                      {(box.unread ?? 0) > 0 && <span className="count">{box.unread}</span>}
-                    </button>
-                    {account.provider === "163" && box.role === "inbox" && (
-                      <button
-                        className={`mailbox-item flag-item ${
-                          sameSelection(selection, {
-                            kind: "flagged",
-                            accountId: account.id,
-                          })
-                            ? "active"
-                            : ""
-                        }`}
-                        onClick={() =>
-                          onSelect({ kind: "flagged", accountId: account.id })
-                        }
-                        title={t("sidebar.flagged.title")}
-                      >
-                        <img
-                          className="red-flag-icon"
-                          src={redFlag}
-                          width={14}
-                          height={15}
-                          alt=""
-                          draggable={false}
-                        />
-                        <span className="mailbox-name">{t("sidebar.flagged.name")}</span>
-                      </button>
-                    )}
-                  </Fragment>
-                ))}
+                {visible.map((node) => renderFolderNode(node, false))}
+                {system.map((node) => renderFolderNode(node, false))}
+                {extra.map((node) => renderFolderNode(node, false))}
                 {custom.length > extra.length && (
                   <div className="mailbox-hint">
                     {t("sidebar.folders.more", { count: custom.length - extra.length })}
@@ -528,29 +537,6 @@ export default function Sidebar({
             >
               <EditIcon size={15} />
               {t("sidebar.menu.rename")}
-            </button>
-            <button
-              className="context-menu-item"
-              onClick={() => {
-                const account = contextMenu.account;
-                setContextMenu(null);
-                onChangeAvatar(account);
-              }}
-            >
-              <CameraIcon size={15} />
-              {t("sidebar.menu.avatar")}
-            </button>
-            <div className="context-menu-separator" />
-            <button
-              className="context-menu-item danger"
-              onClick={() => {
-                const account = contextMenu.account;
-                setContextMenu(null);
-                onRemove(account);
-              }}
-            >
-              <TrashIcon size={15} />
-              {t("sidebar.menu.remove")}
             </button>
           </div>,
           document.body,

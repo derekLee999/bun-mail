@@ -33,8 +33,6 @@
       "reconnecting": "正在重新连接 {{email}}",
       "copied": "已复制 {{email}}",
       "copyFailed": "复制失败，请手动选择账号地址",
-      "avatarUpdated": "已更新 {{email}} 的头像",
-      "accountRemoved": "已移除 {{email}}",
       "archived": "邮件已归档",
       "notSpamRestored": "这不是垃圾邮件，已移回收件箱",
       "markedSpam": "已标记为垃圾邮件",
@@ -58,10 +56,7 @@
       "deleteMessageMessage": "邮件会移动到垃圾箱。",
       "emptyTrashTitle": "清空垃圾箱",
       "emptyTrashMessage": "垃圾箱里的邮件会被永久删除，无法恢复。",
-      "emptyTrashConfirm": "清空",
-      "removeAccountTitle": "移除账号",
-      "removeAccountMessage": "移除 {{email}}？本地缓存的邮件也会删除。",
-      "removeAccountConfirm": "移除"
+      "emptyTrashConfirm": "清空"
     },
     "empty": {
       "noMatchUnread": "没有匹配的未读邮件",

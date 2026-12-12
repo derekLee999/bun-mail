@@ -198,6 +198,24 @@ CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
   body,
   tokenize = 'trigram'
 );
+
+-- Filing rules: the sidecar files the mail of an account on its own, by
+-- sender, domain, subject, body, recipient, attachment or age. The target is
+-- a folder on the server, so a rule always has a real place to put mail in.
+CREATE TABLE IF NOT EXISTS rule (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  target_path TEXT NOT NULL DEFAULT '',
+  -- 1 keeps the mail in the inbox and files a copy, 0 moves it.
+  keep_in_inbox INTEGER NOT NULL DEFAULT 1,
+  conditions_json TEXT NOT NULL DEFAULT '[]',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS rule_account ON rule(account_id, sort_order);
 `;
 
 export const LATEST_VERSION = 1;

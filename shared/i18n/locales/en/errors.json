@@ -2,7 +2,6 @@
   "errors": {
     "internal": "Something went wrong. Please try again.",
     "locale.invalid": "Unsupported language",
-
     "request.forbidden_origin": "This request is not allowed from this origin.",
     "request.json_required": "The request body must be JSON.",
     "request.not_found": "The requested endpoint does not exist.",
@@ -10,7 +9,6 @@
     "request.enabled_invalid": "enabled must be a boolean.",
     "request.below_quote_invalid": "belowQuote must be a boolean.",
     "request.account_id_required": "accountId is required.",
-
     "server.host_missing": "Enter the {{field}}.",
     "server.host_not_hostname": "The {{field}} must be a hostname only, without a scheme or path.",
     "server.host_invalid": "The {{field}} is not valid.",
@@ -18,7 +16,6 @@
     "server.security_invalid": "The {{field}} has an invalid security mode.",
     "server.username_too_long": "The username is too long.",
     "server.settings_missing": "Enter both the incoming and outgoing servers.",
-
     "accounts.provider_unsupported": "This email provider is not supported yet.",
     "accounts.oauth_required": "Add Outlook accounts with “Sign in with Microsoft”.",
     "accounts.email_invalid": "Enter a valid email address.",
@@ -33,7 +30,6 @@
     "accounts.microsoft_not_needed": "This account does not use Microsoft sign-in.",
     "accounts.none_added": "No accounts have been added yet.",
     "accounts.not_running": "The account is not connected. Reconnect it.",
-
     "microsoft.client_id_invalid": "The client ID must be the Azure application's “Application (client) ID”, in the form 00000000-0000-0000-0000-000000000000.",
     "microsoft.client_id_missing": "No client ID is configured for Microsoft sign-in. Enter it under Settings → Account sign-in first.",
     "microsoft.network_error": "Could not reach the Microsoft sign-in service: {{detail}}",
@@ -59,7 +55,6 @@
     "microsoft.account_mismatch": "Sign in with the Microsoft account for {{email}}.",
     "microsoft.connect_failed": "Microsoft sign-in succeeded, but the mailbox connection failed: {{detail}}",
     "microsoft.imap_auth_failed": "The mail server did not accept the Microsoft sign-in. Sign in again and retry.",
-
     "imap.connect_timeout": "The connection timed out. Check your network or mailbox settings.",
     "imap.auth_failed": "Authentication failed. Check the email address and that the app password or authorization code is still valid.",
     "imap.not_connected": "The mailbox connection is not ready yet. Try again later or reconnect.",
@@ -69,7 +64,6 @@
     "imap.delete_refused": "The server did not accept the delete. Try again later.",
     "imap.append_refused": "The server did not accept the draft.",
     "imap.append_uid_missing": "The draft was uploaded, but the server returned no UID. Sync the Drafts folder again later.",
-
     "mailbox.not_found": "The folder does not exist.",
     "mailbox.account_or_path_required": "The account or folder is missing.",
     "mailbox.target_required": "The destination folder is missing.",
@@ -81,15 +75,12 @@
     "mailbox.account_required": "The account is missing.",
     "mailbox.read_all_unsupported": "Only the inbox and the junk folder can be marked as read in bulk.",
     "mailbox.mark_read_failed": "Could not mark as read: {{detail}}",
-
     "thread.not_found": "The conversation does not exist.",
     "thread.none_selected": "No conversation is selected.",
     "thread.action_unsupported": "This action is not supported.",
-
     "message.not_found": "The message does not exist.",
     "message.wrong_account": "The message does not belong to this account.",
     "message.missing_on_server": "The message could not be found on the server.",
-
     "draft.not_found": "The draft does not exist.",
     "draft.not_a_draft": "This message is not a draft.",
     "draft.wrong_account": "The draft does not belong to this account.",
@@ -98,7 +89,6 @@
     "draft.account_offline": "The account is not connected, so the draft was only saved locally.",
     "draft.sync_failed": "The draft was saved locally but could not be synced to the server: {{detail}}",
     "draft.previous_copy_not_removed": "The previous draft could not be removed from the server: {{detail}}",
-
     "attachment.not_found": "The attachment does not exist.",
     "attachment.missing_on_server": "The attachment could not be found on the server.",
     "attachment.invalid": "The attachment format is invalid.",
@@ -113,7 +103,6 @@
     "attachment.type_invalid": "The type of the attachment {{name}} is invalid.",
     "attachment.inline_images_too_large": "The images in the body total more than {{max}} MB.",
     "attachment.total_with_images_too_large": "The body images and attachments total more than {{max}} MB.",
-
     "send.failed": "Sending failed: {{detail}}",
     "send.recipient_invalid": "Invalid recipient address: {{addresses}}",
     "send.recipient_required": "Add at least one recipient.",
@@ -122,7 +111,6 @@
     "send.body_too_large": "The message body is too large.",
     "send.sent_copy_failed": "The message was sent but could not be saved to “Sent”: {{detail}}",
     "send.draft_delete_failed": "The draft could not be deleted from the server: {{detail}}",
-
     "smtp.auth_failed": "The outgoing server rejected the sign-in. Check that the app password or authorization code is valid ({{detail}}).",
     "smtp.message_too_large": "The message or its attachments are too large, so the outgoing server refused the send ({{detail}}).",
     "smtp.recipient_rejected": "The outgoing server rejected the recipient address: {{detail}}",
@@ -142,7 +130,6 @@
     "smtp.auth_mechanism_unsupported": "The outgoing server does not offer a supported sign-in method.",
     "smtp.starttls_unsupported": "The outgoing server does not support STARTTLS.",
     "smtp.recipients_rejected": "The following recipient addresses were rejected: {{addresses}} ({{detail}})",
-
     "bmail.password_required": "Set a password for the backup.",
     "bmail.password_too_short": "The backup password must be at least {{min}} characters long.",
     "bmail.password_too_long": "The backup password cannot be longer than {{max}} characters.",
@@ -194,7 +181,6 @@
     "bmail.translate_provider_invalid": "AI translation provider {{position}} in the backup is malformed and was skipped.",
     "bmail.import_translate_key_failed": "The API key for {{provider}} could not be written to the keychain, so its settings were skipped.",
     "bmail.import_translate_failed": "The AI translation settings in the backup could not be restored.",
-
     "keychain.password_missing": "No password for {{email}} was found in the keychain. Update the authorization code from the account menu first.",
     "keychain.password_write_failed": "Could not write the password to the keychain: {{detail}}",
     "keychain.tokens_write_failed": "Could not write the sign-in token to the keychain: {{detail}}",
@@ -202,7 +188,6 @@
     "keychain.tokens_verify_failed": "The sign-in token could not be verified after being written to the keychain.",
     "keychain.account_too_long": "The keychain account name is too long to be written safely.",
     "keychain.credential_too_large": "The credential is too large to be written to the keychain.",
-
     "ai.base_url_required": "Enter the Base URL.",
     "ai.base_url_too_long": "The Base URL is too long.",
     "ai.base_url_invalid": "The Base URL is not valid.",
@@ -230,7 +215,6 @@
     "ai.unsafe_tag": "The AI returned an unsafe tag.",
     "ai.placeholders_changed": "The AI changed the HTML placeholders.",
     "ai.test_unexpected_output": "The AI test did not return the expected Chinese text or placeholders.",
-
     "translate.target_unsupported": "This translation target language is not supported.",
     "translate.segment_count": "Translate between {{min}} and {{max}} paragraphs at a time.",
     "translate.segment_invalid": "A translation paragraph is malformed.",
@@ -240,7 +224,6 @@
     "translate.google_http_error": "The translation service returned HTTP {{status}}.",
     "translate.google_response_not_json": "The translation service did not return JSON.",
     "translate.google_segment_count_mismatch": "The translation service returned a different number of paragraphs.",
-
     "update.check_required": "Check for updates first.",
     "update.install_unsupported": "Automatic installation is not available in this run mode. Download the DMG and install it manually.",
     "update.checksum_mismatch": "The installer package failed verification (SHA-256 mismatch).",
@@ -264,29 +247,44 @@
     "update.version_mismatch": "The installer package version ({{installed}}) does not match the update information ({{expected}}).",
     "update.install_dir_unwritable": "Could not write to the app's folder. Install the new version manually ({{detail}}).",
     "update.install_verify_failed": "The version check after installation failed. Install the new version manually.",
-
     "signature.name_required": "Enter a signature name.",
     "signature.name_too_long": "The signature name cannot be longer than {{max}} characters.",
     "signature.content_too_long": "The signature content cannot be longer than {{max}} characters.",
     "signature.limit_reached": "At most {{max}} signatures can be saved.",
     "signature.not_found": "The signature does not exist.",
     "signature.kind_invalid": "kind must be new or reply.",
-
     "autostart.macos_only": "Launch at login is only supported on macOS.",
     "autostart.bundle_required": "Only an installed Bun Mail.app can be set to launch at login.",
     "autostart.unsupported": "Launch at login is not supported in this environment.",
     "autostart.plist_invalid": "The launch-at-login configuration failed validation: {{detail}}",
     "autostart.write_failed": "Writing the launch-at-login configuration failed: {{detail}}",
-
     "notify.settings_invalid": "The settings are malformed.",
     "notify.flags_invalid": "notify and sound must be booleans.",
     "notify.sound_window_invalid": "Choose a start and end time.",
-
     "link.invalid": "The link is invalid.",
     "link.scheme_unsupported": "Only http and https links are supported.",
     "link.open_failed": "Could not open the link: {{detail}}",
     "avatar.domain_invalid": "The domain is invalid.",
     "image.url_required": "The image URL is missing.",
-    "image.load_failed": "The image could not be loaded."
+    "image.load_failed": "The image could not be loaded.",
+    "rule.name_too_long": "The rule name cannot be longer than {{max}} characters",
+    "rule.target_required": "Choose the folder the rule files mail into",
+    "rule.target_not_found": "The folder “{{name}}” does not exist",
+    "rule.conditions_invalid": "The conditions of the rule are malformed",
+    "rule.conditions_too_many": "A rule can have at most {{max}} conditions",
+    "rule.condition_field_invalid": "The rule condition is of an unknown kind",
+    "rule.condition_value_too_long": "The condition cannot be longer than {{max}} characters",
+    "rule.conditions_required": "Fill in at least one condition of the rule",
+    "rule.limit_reached": "At most {{max}} rules can be saved",
+    "rule.not_found": "The rule does not exist",
+    "mailbox.name_required": "Enter a folder name",
+    "mailbox.name_invalid": "A folder name cannot hold the delimiter",
+    "mailbox.create_failed": "The server did not list the new folder “{{name}}”",
+    "mailbox.move_failed": "The server did not list the moved folder “{{name}}”",
+    "mailbox.move_into_itself": "A folder cannot be moved into itself or into one of its own folders",
+    "mailbox.delete_failed": "The folder could not be removed",
+    "mailbox.fixed": "Inbox, sent mail and drafts stay where they are and cannot be moved or removed",
+    "mailbox.too_deep": "Folders are at most two levels deep",
+    "mailbox.move_has_children": "This folder holds folders, so moving it would make a third level"
   }
 }

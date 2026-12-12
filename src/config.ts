@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.2.5";
+export const APP_VERSION = "0.2.6";
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);
@@ -30,15 +30,11 @@ export const POLL_INTERVAL_MS = Number(
 );
 
 // Idle reclamation. The renderer reports when its window becomes hidden; the
-// Bun sidecar then drops byte caches that only an open window can use, and
-// after a longer absence closes the IMAP connections. Both are reversed as
-// soon as the window is shown again (any API request also resumes sync).
-// Thresholds of 0 disable the tier.
+// Bun sidecar then drops byte caches that only an open window can use. The
+// IMAP connections stay open: they are what delivers the new mail while the
+// window is closed. A threshold of 0 disables the tier.
 export const HIDDEN_CACHE_TRIM_MS = Number(
   process.env.BUN_MAIL_HIDDEN_CACHE_TRIM_MS ?? 10 * 60_000,
-);
-export const HIDDEN_SYNC_SUSPEND_MS = Number(
-  process.env.BUN_MAIL_HIDDEN_SYNC_SUSPEND_MS ?? 60 * 60_000,
 );
 export const IDLE_SWEEP_INTERVAL_MS = Number(
   process.env.BUN_MAIL_IDLE_SWEEP_MS ?? 30_000,
@@ -56,6 +52,13 @@ export const INITIAL_HEADER_LIMIT = Number(
 export const BACKGROUND_SYNC = process.env.BUN_MAIL_BACKGROUND_SYNC !== "0";
 export const SECONDARY_HEADER_LIMIT = Number(
   process.env.BUN_MAIL_SECONDARY_LIMIT ?? 300,
+);
+
+// How many of the freshly synced messages the filing rules of an account get
+// to see. A rule that files mail makes more work for the server, so the batch
+// is bounded; the mail that did not fit is filed by the next sync.
+export const RULE_BATCH_LIMIT = Number(
+  process.env.BUN_MAIL_RULE_BATCH ?? 200,
 );
 
 // How many message bodies to fetch ahead of the user, per trigger: the newest

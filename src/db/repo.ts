@@ -959,6 +959,53 @@ export function deleteMessagesForMailbox(accountId: string, path: string): void 
 }
 
 /** Every stored copy of one folder, oldest row first. */
+/**
+ * Follows the sync cursor of a folder that was renamed on the server, so the
+ * folder does not fetch everything it holds again.
+ */
+export function renameMailboxState(
+  accountId: string,
+  fromPrefix: string,
+  toPrefix: string,
+  delimiter: string,
+): void {
+  const db = getDb();
+  const rows = db
+    .query("SELECT path FROM mailbox_state WHERE account_id = ?")
+    .all(accountId) as Array<{ path: string }>;
+  const update = db.query(
+    "UPDATE mailbox_state SET path = ? WHERE account_id = ? AND path = ?",
+  );
+  for (const row of rows) {
+    if (row.path !== fromPrefix && !row.path.startsWith(fromPrefix + delimiter)) {
+      continue;
+    }
+    update.run(toPrefix + row.path.slice(fromPrefix.length), accountId, row.path);
+  }
+}
+
+/**
+ * Follows a folder that was renamed on the server. The mail stored under the
+ * old path moves with it, the folders below it included.
+ */
+export function renameMailboxPaths(
+  accountId: string,
+  fromPrefix: string,
+  toPrefix: string,
+  delimiter: string,
+): void {
+  const db = getDb();
+  const rows = db
+    .query("SELECT id, mailbox_path FROM message WHERE account_id = ?")
+    .all(accountId) as Array<{ id: number; mailbox_path: string }>;
+  const update = db.query("UPDATE message SET mailbox_path = ? WHERE id = ?");
+  for (const row of rows) {
+    const path = row.mailbox_path;
+    if (path !== fromPrefix && !path.startsWith(fromPrefix + delimiter)) continue;
+    update.run(toPrefix + path.slice(fromPrefix.length), row.id);
+  }
+}
+
 export function listMessagesForMailbox(accountId: string, path: string): MessageRow[] {
   return getDb()
     .query("SELECT * FROM message WHERE account_id = ? AND mailbox_path = ? ORDER BY id")

@@ -1,13 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Button, Dialog, Glass, Input, SegmentedControl, Select, Switch } from "glisse";
+import { Button, Glass, Input, SegmentedControl, Select, Switch } from "glisse";
 import type {
-  Account,
   AutostartStatus,
   MicrosoftOAuthConfig,
-  Signature,
-  SignatureKind,
-  SignatureState,
 } from "@shared/types";
 import { TRANSLATE_TARGETS, type TranslateTarget } from "@shared/translate";
 import {
@@ -26,21 +22,21 @@ import {
   notificationPermissionState,
   requestNotificationPermission,
 } from "../lib/native.ts";
-import { htmlToText, textToHtml } from "../lib/compose.ts";
 import { useModalFocus } from "../lib/modal-focus.ts";
 import {
   ArrowUpRightIcon,
   CloseIcon,
-  EditIcon,
+  ExternalLinkIcon,
   SettingsIcon,
   SlidersIcon,
   UserIcon,
 } from "./Icons.tsx";
 import TranslateIcon from "./TranslateIcon.tsx";
 import AiSettings from "./AiSettings.tsx";
+import AccountManagement from "./AccountManagement.tsx";
 import { THEME_OPTIONS, type ThemePreference } from "../lib/theme.ts";
 
-type SettingsSection = "appearance" | "signatures" | "translate" | "accounts";
+type SettingsSection = "appearance" | "accountManagement" | "translate" | "accounts";
 
 interface SettingsModalProps {
   localePreference: LocalePreference;
@@ -52,38 +48,29 @@ interface SettingsModalProps {
   onClose: () => void;
   /** Called after the AI provider in use changed, so open threads refresh. */
   onAiChanged?: () => void;
+  /** Called after an account was renamed or given another avatar. */
+  onAccountsChanged: () => void;
+  /** Called after an account was removed, so the app can drop its selection. */
+  onAccountRemoved: () => void;
+  /** Called after the folders of an account changed on the server. */
+  onFoldersChanged: () => void;
 }
 
 const SECTIONS: Array<{
   id: SettingsSection;
   /** i18n key. */
   labelKey: string;
-  icon: typeof SlidersIcon | typeof TranslateIcon | typeof EditIcon;
+  icon: typeof SlidersIcon | typeof TranslateIcon | typeof ExternalLinkIcon;
 }> = [
   { id: "appearance", labelKey: "settings.sections.general", icon: SlidersIcon },
-  { id: "signatures", labelKey: "settings.sections.signatures", icon: EditIcon },
+  { id: "accountManagement", labelKey: "settings.sections.accountManagement", icon: UserIcon },
   { id: "translate", labelKey: "settings.sections.translate", icon: TranslateIcon },
-  { id: "accounts", labelKey: "settings.sections.accounts", icon: UserIcon },
+  { id: "accounts", labelKey: "settings.sections.accounts", icon: ExternalLinkIcon },
 ];
 
-/** The signature open in the editor: its name and the text shown there. */
-interface SignatureDraft {
-  id: string;
-  name: string;
-  text: string;
-}
-
-/** "Signature N" with the smallest free N, used when no name was typed. */
-function nextSignatureName(existing: Signature[]): string {
-  const taken = new Set(existing.map((signature) => signature.name));
-  for (let index = 1; ; index += 1) {
-    const name = i18n.t("settings.signatures.defaultName", { index });
-    if (!taken.has(name)) return name;
-  }
-}
-
 /**
- * One window for app preferences: appearance plus translation settings.
+ * One window for app preferences: appearance, accounts plus translation
+ * settings.
  *
  * A left rail keeps room for more sections. The component is mounted only
  * while the window is open, so closing it drops every input, request and
@@ -113,6 +100,9 @@ export default function SettingsModal({
   onChange,
   onClose,
   onAiChanged,
+  onAccountsChanged,
+  onAccountRemoved,
+  onFoldersChanged,
 }: SettingsModalProps) {
   const { t } = useTranslation();
   const [section, setSection] = useState<SettingsSection>("appearance");
@@ -138,15 +128,6 @@ export default function SettingsModal({
   /** Newest valid choice waiting to be sent, and whether a save is running. */
   const pendingNotificationsRef = useRef<NotificationSettings | null>(null);
   const savingNotificationsRef = useRef(false);
-  const [signatures, setSignatures] = useState<SignatureState | null>(null);
-  const [signatureAccounts, setSignatureAccounts] = useState<Account[]>([]);
-  const [signatureLoading, setSignatureLoading] = useState(false);
-  const [signatureSaving, setSignatureSaving] = useState(false);
-  const [signatureError, setSignatureError] = useState<string | null>(null);
-  const [newSignatureName, setNewSignatureName] = useState("");
-  const [signatureDraft, setSignatureDraft] = useState<SignatureDraft | null>(null);
-  /** The destructive action waiting for an answer in the confirmation on top. */
-  const [confirm, setConfirm] = useState<{ kind: "signature"; signature: Signature } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,33 +158,6 @@ export default function SettingsModal({
         );
       });
 
-    setSignatureLoading(true);
-    void api
-      .signatures()
-      .then((state) => {
-        if (cancelled) return;
-        setSignatures(state);
-        setSignatureError(null);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setSignatureError(
-          i18n.t("settings.signatures.loadFailed", { error: describeError(error) }),
-        );
-      })
-      .finally(() => {
-        if (!cancelled) setSignatureLoading(false);
-      });
-
-    void api
-      .accounts()
-      .then((list) => {
-        if (!cancelled) setSignatureAccounts(list);
-      })
-      .catch(() => {
-        // The signature list still works without the account labels.
-      });
-
     void api
       .notificationSettings()
       .then(async (settings) => {
@@ -226,83 +180,6 @@ export default function SettingsModal({
       cancelled = true;
     };
   }, []);
-
-  const runSignatureAction = async (action: () => Promise<SignatureState>) => {
-    setSignatureSaving(true);
-    setSignatureError(null);
-    try {
-      const state = await action();
-      setSignatures(state);
-      return state;
-    } catch (error) {
-      setSignatureError(describeError(error));
-      return null;
-    } finally {
-      setSignatureSaving(false);
-    }
-  };
-
-  const addSignature = async () => {
-    if (signatureSaving) return;
-    const known = new Set(
-      (signatures?.signatures ?? []).map((signature) => signature.id),
-    );
-    const name =
-      newSignatureName.trim() || nextSignatureName(signatures?.signatures ?? []);
-    const state = await runSignatureAction(() =>
-      api.createSignature({ name, html: "" }),
-    );
-    if (!state) return;
-    setNewSignatureName("");
-    const created = state.signatures.find((signature) => !known.has(signature.id));
-    if (created) {
-      setSignatureDraft({ id: created.id, name: created.name, text: "" });
-    }
-  };
-
-  const saveSignatureDraft = async () => {
-    if (!signatureDraft || signatureSaving) return;
-    const name = signatureDraft.name.trim();
-    if (!name) {
-      setSignatureError(i18n.t("settings.signatures.nameRequired"));
-      return;
-    }
-    const state = await runSignatureAction(() =>
-      api.updateSignature(signatureDraft.id, {
-        name,
-        html: textToHtml(signatureDraft.text),
-      }),
-    );
-    if (state) setSignatureDraft(null);
-  };
-
-  const removeSignature = async (signature: Signature) => {
-    if (signatureSaving) return;
-    const state = await runSignatureAction(() => api.deleteSignature(signature.id));
-    if (state && signatureDraft?.id === signature.id) setSignatureDraft(null);
-  };
-
-  const changeSignatureDefault = async (
-    accountId: string,
-    kind: SignatureKind,
-    value: string,
-  ) => {
-    if (signatureSaving) return;
-    await runSignatureAction(() =>
-      api.setSignatureDefault({
-        accountId,
-        kind,
-        signatureId: value || null,
-      }),
-    );
-  };
-
-  const toggleSignatureBelowQuote = async () => {
-    if (!signatures || signatureSaving) return;
-    await runSignatureAction(() =>
-      api.setSignatureBelowQuote(!signatures.belowQuote),
-    );
-  };
 
   const saveMicrosoftConfig = async () => {
     setOauthSaving(true);
@@ -421,13 +298,6 @@ export default function SettingsModal({
     }
   };
 
-  /** Answers the confirmation on top: runs what it asked about, then closes it. */
-  const runConfirm = () => {
-    const pending = confirm;
-    setConfirm(null);
-    if (pending?.kind === "signature") void removeSignature(pending.signature);
-  };
-
   const windowShape = soundWindowShape(windowDraft);
   const windowReading = !windowShape
     ? ""
@@ -465,20 +335,10 @@ export default function SettingsModal({
     value: item.code,
     label: t("settings.translate.targetOption", { label: t(item.label), code: item.code }),
   }));
-  const signatureItems = [
-    { value: "", label: t("common.none") },
-    ...(signatures?.signatures ?? []).map((signature) => ({ value: signature.id, label: signature.name })),
-  ];
-
   return (
     <div
       className="settings-overlay"
       ref={overlayRef}
-      onKeyDownCapture={(event) => {
-        // The app closes the settings window on Escape (App.tsx). While a
-        // confirmation is on top, Escape belongs to it.
-        if (event.key === "Escape" && confirm) event.stopPropagation();
-      }}
     >
       <div className="settings-overlay-blur" />
       <Glass
@@ -669,154 +529,16 @@ export default function SettingsModal({
                   </>,
                 )}
               </section>
-            ) : section === "signatures" ? (
-              <section aria-label={t("settings.signatures.title")}>
-                <h3 className="settings-panel-title">{t("settings.signatures.title")}</h3>
-                <p className="settings-panel-hint">{t("settings.signatures.hint")}</p>
-
-                {signatureError ? <div className="form-error">{signatureError}</div> : null}
-
-                <div className="settings-stack">
-                  <Glass className="settings-group-glass settings-list">
-                    {signatureLoading && !signatures ? (
-                      <div className="signature-row">
-                        <span className="signature-row-name">{t("settings.signatures.loading")}</span>
-                      </div>
-                    ) : null}
-                    {(signatures?.signatures ?? []).map((signature) => (
-                      <div className="signature-row" key={signature.id}>
-                        <span className="signature-row-name">{signature.name}</span>
-                        <div className="signature-row-actions">
-                          <Button
-                            size="sm"
-                            onClick={() =>
-                              setSignatureDraft({
-                                id: signature.id,
-                                name: signature.name,
-                                text: htmlToText(signature.html),
-                              })
-                            }
-                          >
-                            {t("settings.signatures.edit")}
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={signatureSaving}
-                            onClick={() => setConfirm({ kind: "signature", signature })}
-                          >
-                            {t("common.delete")}
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                    <div className="settings-new">
-                      <Input
-                        value={newSignatureName}
-                        onValueChange={setNewSignatureName}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            void addSignature();
-                          }
-                        }}
-                        placeholder={t("settings.signatures.newPlaceholder")}
-                        aria-label={t("settings.signatures.newName")}
-                        spellCheck={false}
-                        autoComplete="off"
-                      />
-                      <Button size="sm" disabled={signatureSaving} onClick={() => void addSignature()}>
-                        {t("settings.signatures.add")}
-                      </Button>
-                    </div>
-                  </Glass>
-
-                  {signatureDraft ? (
-                    <Glass className="settings-group-glass settings-editor">
-                      <label className="settings-field">
-                        <span>{t("settings.signatures.name")}</span>
-                        <Input
-                          value={signatureDraft.name}
-                          onValueChange={(name) => setSignatureDraft({ ...signatureDraft, name })}
-                          spellCheck={false}
-                          autoComplete="off"
-                        />
-                      </label>
-                      <label className="settings-field">
-                        <span>{t("settings.signatures.content")}</span>
-                        <textarea
-                          value={signatureDraft.text}
-                          onChange={(event) =>
-                            setSignatureDraft({ ...signatureDraft, text: event.target.value })
-                          }
-                          rows={6}
-                          placeholder={t("settings.signatures.contentPlaceholder")}
-                          spellCheck={false}
-                        />
-                      </label>
-                      <div className="settings-editor-actions">
-                        <Button
-                          variant="filled"
-                          size="sm"
-                          loading={signatureSaving}
-                          onClick={() => void saveSignatureDraft()}
-                        >
-                          {t("common.save")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={signatureSaving}
-                          onClick={() => setSignatureDraft(null)}
-                        >
-                          {t("common.cancel")}
-                        </Button>
-                      </div>
-                    </Glass>
-                  ) : null}
-
-                  <Glass className="settings-group-glass">
-                    {row(
-                      t("settings.signatures.belowQuote"),
-                      t("settings.signatures.belowQuoteHint"),
-                      <Switch
-                        aria-label={t("settings.signatures.belowQuote")}
-                        checked={signatures?.belowQuote ?? false}
-                        disabled={signatureSaving || !signatures}
-                        onCheckedChange={() => void toggleSignatureBelowQuote()}
-                      />,
-                    )}
-                  </Glass>
-
-                  {signatureAccounts.map((account) => {
-                    const defaults = signatures?.defaults[account.id];
-                    return (
-                      <Glass className="settings-group-glass settings-account" key={account.id}>
-                        <span className="signature-account-email">{account.email}</span>
-                        <label className="settings-default">
-                          <span>{t("settings.signatures.forNew")}</span>
-                          <Select
-                            items={signatureItems}
-                            value={defaults?.new ?? ""}
-                            disabled={signatureSaving}
-                            onValueChange={(value) =>
-                              void changeSignatureDefault(account.id, "new", value)
-                            }
-                          />
-                        </label>
-                        <label className="settings-default">
-                          <span>{t("settings.signatures.forReply")}</span>
-                          <Select
-                            items={signatureItems}
-                            value={defaults?.reply ?? ""}
-                            disabled={signatureSaving}
-                            onValueChange={(value) =>
-                              void changeSignatureDefault(account.id, "reply", value)
-                            }
-                          />
-                        </label>
-                      </Glass>
-                    );
-                  })}
-                </div>
+            ) : section === "accountManagement" ? (
+              <section
+                className="manage-section"
+                aria-label={t("settings.sections.accountManagement")}
+              >
+                <AccountManagement
+                  onAccountsChanged={onAccountsChanged}
+                  onAccountRemoved={onAccountRemoved}
+                  onFoldersChanged={onFoldersChanged}
+                />
               </section>
             ) : section === "accounts" ? (
               <section aria-label={t("settings.accounts.title")}>
@@ -900,27 +622,6 @@ export default function SettingsModal({
         </div>
       </Glass>
 
-      <Dialog
-        open={confirm !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfirm(null);
-        }}
-        title={
-          confirm?.kind === "signature"
-            ? t("settings.signatures.deleteConfirm", { name: confirm.signature.name })
-            : ""
-        }
-        actions={
-          <>
-            <Button size="sm" onClick={() => setConfirm(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button size="sm" destructive onClick={runConfirm}>
-              {t("common.delete")}
-            </Button>
-          </>
-        }
-      />
     </div>
   );
 }

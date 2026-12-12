@@ -38,8 +38,6 @@
       "reconnecting": "Reconnecting {{email}}",
       "copied": "Copied {{email}}",
       "copyFailed": "Copy failed. Select the address manually.",
-      "avatarUpdated": "Updated the avatar for {{email}}",
-      "accountRemoved": "Removed {{email}}",
       "archived": "Message archived",
       "notSpamRestored": "Marked as not junk and moved to Inbox",
       "markedSpam": "Marked as junk",
@@ -65,10 +63,7 @@
       "deleteMessageMessage": "The message will be moved to Trash.",
       "emptyTrashTitle": "Empty Trash",
       "emptyTrashMessage": "Messages in Trash will be permanently deleted. This cannot be undone.",
-      "emptyTrashConfirm": "Empty",
-      "removeAccountTitle": "Remove account",
-      "removeAccountMessage": "Remove {{email}}? Locally cached mail will be deleted too.",
-      "removeAccountConfirm": "Remove"
+      "emptyTrashConfirm": "Empty"
     },
     "empty": {
       "noMatchUnread": "No unread mail matches",
