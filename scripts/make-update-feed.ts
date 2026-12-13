@@ -90,6 +90,9 @@ function hashFile(filePath: string): { digest: string; size: number } {
 /** Hard-links (or copies) the DMG under its release-asset name. */
 function writeVersionedAsset(dmgPath: string, version: string): string {
   const target = join(dirname(dmgPath), `Bun-Mail-${version}.dmg`);
+  // A release build already names the DMG after the version; copying it onto
+  // itself would delete it first and leave nothing behind.
+  if (resolve(target) === resolve(dmgPath)) return target;
   rmSync(target, { force: true });
   try {
     linkSync(dmgPath, target);
