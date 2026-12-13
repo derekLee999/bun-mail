@@ -91,6 +91,7 @@ import {
 } from "./providers.ts";
 import {
   fetchAttachmentPart,
+  fetchRawSource,
   fetchStructure,
   fetchTextBody,
   storeAttachmentPart,
@@ -110,6 +111,8 @@ import { notifyNewMail } from "../notifications.ts";
 const RUNTIME_STATUS = 500;
 /** The attachment route reports a failed download as 502. */
 const DOWNLOAD_STATUS = 502;
+/** One exported message may not exceed this; the shell refuses it too. */
+const MAX_EML_BYTES = 40 * 1024 * 1024;
 
 export type EventSink = (event: Record<string, unknown>) => void;
 
@@ -641,6 +644,40 @@ export class AccountRuntime {
         throw new AppError("attachment.missing_on_server", undefined, DOWNLOAD_STATUS);
       }
       return storeAttachmentPart(this.account.id, row, attachment, content);
+    });
+  }
+
+  /**
+   * The message exactly as the server stores it, for an .eml export. Attachments
+   * are part of that byte stream, so a big mail is refused instead of
+   * travelling through the local API.
+   */
+  downloadSource(messageId: number): Promise<Buffer> {
+    return this.enqueue(async () => {
+      const row = getMessageRow(messageId);
+      if (!row) throw new AppError("message.not_found", undefined, 404);
+
+      const client = this.requireClient();
+      const lock = await client.getMailboxLock(row.mailbox_path);
+      let source: Buffer | null = null;
+      try {
+        source = await fetchRawSource(client, row);
+      } finally {
+        lock.release();
+      }
+      await this.reselectInbox(client);
+
+      if (!source) {
+        throw new AppError("message.source_missing", undefined, DOWNLOAD_STATUS);
+      }
+      if (source.byteLength > MAX_EML_BYTES) {
+        throw new AppError(
+          "message.eml_too_large",
+          { max: Math.round(MAX_EML_BYTES / (1024 * 1024)) },
+          413,
+        );
+      }
+      return source;
     });
   }
 
@@ -2144,6 +2181,11 @@ export class AccountManager {
 
   downloadAttachment(accountId: string, messageId: number, attachmentId: number): Promise<string> {
     return this.requireRuntime(accountId).downloadAttachment(messageId, attachmentId);
+  }
+
+  /** The raw message of one conversation member, for an .eml export. */
+  downloadSource(accountId: string, messageId: number): Promise<Buffer> {
+    return this.requireRuntime(accountId).downloadSource(messageId);
   }
 
   loadBody(accountId: string, messageId: number) {

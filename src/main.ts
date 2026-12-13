@@ -2,10 +2,12 @@ import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { join, resolve } from "node:path";
-import { NO_SUBJECT_SENTINEL } from "../shared/types.ts";
+import { MAX_BATCH_THREADS, NO_SUBJECT_SENTINEL } from "../shared/types.ts";
 import type {
   Account,
   CreateAccountInput,
+  EmlContent,
+  EmlExportEntry,
   Draft,
   DraftContent,
   Mailbox,
@@ -60,6 +62,7 @@ import {
   listDrafts,
   listMailboxRows,
   listMessagesByThread,
+  listMessagesForThreads,
   listThreadRows,
   listUnsyncedDrafts,
   mailboxCounts,
@@ -128,7 +131,15 @@ import {
 import { buildMessage, parseRecipientList } from "./smtp/mime.ts";
 import { sendSmtp, SmtpError } from "./smtp/client.ts";
 import { AppError, toNotice } from "./errors.ts";
-import { avatarColor, errorMessage, log, makeSnippet, parseAddressList } from "./util.ts";
+import {
+  avatarColor,
+  emlFilename,
+  errorMessage,
+  log,
+  makeSnippet,
+  parseAddressList,
+  uniqueFileName,
+} from "./util.ts";
 import { ByteLruCache } from "./util/lru-cache.ts";
 import { closeDb, getDb, initDb } from "./db/index.ts";
 import { idleForMs, looksLikeSleep, shouldTrimCaches, type IdleWindow } from "./idle.ts";
@@ -1501,9 +1512,13 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
                   .map((id) => Number(id))
                   .filter((id) => Number.isInteger(id) && id > 0),
               ),
-            ].slice(0, 200)
+            ]
           : [];
         if (!threadIds.length) return fail("thread.none_selected", 400, cors);
+        // One ceiling for every batch action: fifty conversations.
+        if (threadIds.length > MAX_BATCH_THREADS) {
+          return fail("thread.batch_too_large", 400, cors, { max: MAX_BATCH_THREADS });
+        }
         const action = typeof body?.action === "string" ? body.action : "";
         if (!THREAD_ACTIONS.has(action as ThreadAction)) {
           return fail("thread.action_unsupported", 400, cors);
@@ -1513,6 +1528,56 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
           sources: stringList(body?.sources),
         });
         return json({ ok: true, results }, 200, cors);
+      }
+
+      // What an export would write. The file names are built here so the shell
+      // only has to put bytes on disk, and the same fifty-message ceiling
+      // applies as to every other batch action.
+      if (pathname === "/api/threads/eml" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          threadIds?: unknown;
+        } | null;
+        const threadIds = Array.isArray(body?.threadIds)
+          ? [
+              ...new Set(
+                body.threadIds
+                  .map((id) => Number(id))
+                  .filter((id) => Number.isInteger(id) && id > 0),
+              ),
+            ]
+          : [];
+        if (!threadIds.length) return fail("thread.none_selected", 400, cors);
+        if (threadIds.length > MAX_BATCH_THREADS) {
+          return fail("thread.batch_too_large", 400, cors, { max: MAX_BATCH_THREADS });
+        }
+
+        const rows = listMessagesForThreads(threadIds);
+        const taken = new Set<string>();
+        const files: EmlExportEntry[] = [];
+        for (const row of rows) {
+          files.push({
+            messageId: row.id,
+            filename: uniqueFileName(
+              emlFilename(row.subject, row.date_sent ?? row.sort_date, row.uid),
+              taken,
+            ),
+          });
+        }
+        return json({ files }, 200, cors);
+      }
+
+      // One message exactly as the server stores it, for the shell to write.
+      const emlMatch = pathname.match(/^\/api\/messages\/(\d+)\/eml$/);
+      if (emlMatch && method === "POST") {
+        const messageId = Number(emlMatch[1]);
+        const row = getMessageRow(messageId);
+        if (!row) return fail("message.not_found", 404, cors);
+        const source = await manager.downloadSource(row.account_id, messageId);
+        const content: EmlContent = {
+          filename: emlFilename(row.subject, row.date_sent ?? row.sort_date, row.uid),
+          contentBase64: source.toString("base64"),
+        };
+        return json(content, 200, cors);
       }
 
       // --------------------------------------------------------- open browser

@@ -47,7 +47,12 @@
       "sentToMore_other": " and {{count}} others",
       "sent": "Message sent",
       "accountRenamed": "Account name updated",
-      "reauthUpdated": "Sign-in for {{email}} updated, reconnecting"
+      "reauthUpdated": "Sign-in for {{email}} updated, reconnecting",
+      "emlEmpty": "There is no message to export",
+      "emlExporting": "Exporting {{n}} message(s)…",
+      "emlExported": "Exported {{n}} message(s)",
+      "emlExportedFailed": "Exported {{n}} message(s); {{failed}} could not be read",
+      "emlFailed": "Nothing was exported: {{n}} message(s) could not be read"
     },
     "confirm": {
       "delete": "Delete",
@@ -100,7 +105,8 @@
       "markUnread": "Mark as unread",
       "star": "Star",
       "deletePermanent": "Delete permanently",
-      "delete": "Delete"
+      "delete": "Delete",
+      "overLimit": "Select at most {{max}} conversations for a batch action"
     },
     "backendError": "Cannot reach the local service: {{error}}",
     "retry": "Retry",

@@ -285,6 +285,9 @@
     "mailbox.delete_failed": "未能删除文件夹",
     "mailbox.fixed": "收件箱、已发送和草稿箱固定在原处，不能移动或删除",
     "mailbox.too_deep": "文件夹最多两级",
-    "mailbox.move_has_children": "这个文件夹下面还有文件夹，移动它会产生第三层"
+    "mailbox.move_has_children": "这个文件夹下面还有文件夹，移动它会产生第三层",
+    "thread.batch_too_large": "批量操作最多处理 {{max}} 封邮件",
+    "message.source_missing": "服务器没有返回原始邮件内容",
+    "message.eml_too_large": "这封邮件超过 {{max}} MB，未导出"
   }
 }

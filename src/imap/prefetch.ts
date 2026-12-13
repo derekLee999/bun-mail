@@ -56,6 +56,23 @@ export async function fetchStructure(
 }
 
 /**
+ * Fetches the message exactly as stored (RFC 822), for an .eml export.
+ * Returns null when the server no longer has it.
+ */
+export async function fetchRawSource(
+  client: ImapFlow,
+  row: MessageRow,
+): Promise<Buffer | null> {
+  const message = await client.fetchOne(
+    row.uid,
+    { uid: true, source: true },
+    { uid: true },
+  );
+  const raw = message ? message.source : undefined;
+  return raw ? Buffer.from(raw) : null;
+}
+
+/**
  * Fetches only the readable parts of a message (text/plain and text/html).
  * Returns null when the structure is unknown or the server sent no text.
  */

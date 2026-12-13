@@ -1,3 +1,4 @@
+import { NO_SUBJECT_SENTINEL } from "../shared/types.ts";
 import type { Participant } from "../shared/types.ts";
 
 export function log(scope: string, ...args: unknown[]) {
@@ -132,6 +133,47 @@ export function stripHtml(html: string): string {
     .replace(/&gt;/gi, ">")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * The file name an exported message gets: `2026-12-13 1031 subject.eml`.
+ * Characters macOS will not put in a file name are replaced, and the subject
+ * is kept short so the name stays readable in Finder.
+ */
+export function emlFilename(subject: string, date: string | null, uid: number): string {
+  const when = date ? new Date(date) : null;
+  const stamp =
+    when && Number.isFinite(when.getTime())
+      ? `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}-${String(
+          when.getDate(),
+        ).padStart(2, "0")} ${String(when.getHours()).padStart(2, "0")}${String(
+          when.getMinutes(),
+        ).padStart(2, "0")}`
+      : String(uid);
+  const title = (subject === NO_SUBJECT_SENTINEL ? "" : subject)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+|\.+$/g, "")
+    .slice(0, 80)
+    .trim();
+  return `${stamp} ${title || "mail"}`.trim() + ".eml";
+}
+
+/** `a.eml`, `a (2).eml`, … so one export never overwrites another. */
+export function uniqueFileName(name: string, taken: Set<string>): string {
+  if (!taken.has(name)) {
+    taken.add(name);
+    return name;
+  }
+  const stem = name.toLowerCase().endsWith(".eml") ? name.slice(0, -4) : name;
+  for (let index = 2; ; index += 1) {
+    const candidate = `${stem} (${index}).eml`;
+    if (!taken.has(candidate)) {
+      taken.add(candidate);
+      return candidate;
+    }
+  }
 }
 
 export function makeSnippet(text: string | null | undefined, html?: string | null): string {

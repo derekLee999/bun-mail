@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { MAX_BATCH_THREADS } from "@shared/types";
 import type {
   Account,
   Mailbox,
@@ -75,7 +76,8 @@ import {
   fitsAttachment,
   planForwardAttachments,
 } from "./lib/attachments.ts";
-import { pruneSelection, rangeIds, toggleSelection } from "./lib/selection.ts";
+import { capSelection, pruneSelection, rangeIds, toggleSelection } from "./lib/selection.ts";
+import { runEmlExport } from "./lib/eml.ts";
 import { moveFolderSections } from "./lib/folder-tree.ts";
 import {
   batchSummary,
@@ -274,6 +276,7 @@ export default function App() {
   const threadsRef = useRef(threads);
   const selectedRef = useRef(selectedThreadId);
   const anchorRef = useRef(anchorId);
+  const selectedIdsRef = useRef(selectedIds);
   const bodiesRef = useRef(bodies);
   const bodyLoadingRef = useRef(bodyLoading);
   const bodyErrorsRef = useRef(bodyErrors);
@@ -303,6 +306,7 @@ export default function App() {
   threadsRef.current = threads;
   selectedRef.current = selectedThreadId;
   anchorRef.current = anchorId;
+  selectedIdsRef.current = selectedIds;
   // The body states are read by the loader through refs, so that it keeps
   // one identity for its whole life. A changing identity would restart the
   // effect of every message card in the reader on each arriving body.
@@ -329,29 +333,48 @@ export default function App() {
     setAnchorId(id);
   }, []);
 
+  const overBudgetToast = useCallback(() => {
+    showToast(i18n.t("app.batch.overLimit", { max: MAX_BATCH_THREADS }));
+  }, [showToast]);
+
   /** ⌘/Ctrl+click or the row checkbox: toggle one row, which becomes the anchor. */
-  const toggleRow = useCallback((id: number) => {
-    setSelectedIds((previous) => toggleSelection(previous, id));
-    setAnchorId(id);
-  }, []);
+  const toggleRow = useCallback(
+    (id: number) => {
+      const previous = selectedIdsRef.current;
+      if (!previous.has(id) && previous.size >= MAX_BATCH_THREADS) {
+        overBudgetToast();
+        return;
+      }
+      setSelectedIds(toggleSelection(previous, id));
+      setAnchorId(id);
+    },
+    [overBudgetToast],
+  );
 
   /** Shift+click: the rows from the anchor to this one replace the selection. */
-  const selectRange = useCallback((id: number) => {
-    const order = threadsRef.current.map((thread) => thread.id);
-    const range = rangeIds(order, anchorRef.current, id);
-    if (!range.length) return;
-    setSelectedIds(new Set(range));
-    setAnchorId((current) =>
-      current != null && order.includes(current) ? current : id,
-    );
-  }, []);
+  const selectRange = useCallback(
+    (id: number) => {
+      const order = threadsRef.current.map((thread) => thread.id);
+      const range = rangeIds(order, anchorRef.current, id);
+      if (!range.length) return;
+      const fitted = capSelection(range, MAX_BATCH_THREADS);
+      if (fitted.dropped > 0) overBudgetToast();
+      setSelectedIds(new Set(fitted.ids));
+      setAnchorId((current) =>
+        current != null && order.includes(current) ? current : id,
+      );
+    },
+    [overBudgetToast],
+  );
 
-  /** "Select this page": every row the list has loaded so far. */
+  /** "Select this page": every row the list has loaded so far, up to the ceiling. */
   const selectAllVisible = useCallback(() => {
     const order = threadsRef.current.map((thread) => thread.id);
-    setSelectedIds(new Set(order));
-    setAnchorId(order[0] ?? null);
-  }, []);
+    const fitted = capSelection(order, MAX_BATCH_THREADS);
+    if (fitted.dropped > 0) overBudgetToast();
+    setSelectedIds(new Set(fitted.ids));
+    setAnchorId(fitted.ids[0] ?? null);
+  }, [overBudgetToast]);
 
   // A refresh can remove rows: a selected row that is gone must not stay in
   // the batch, and neither must a stale range anchor.
@@ -1273,6 +1296,44 @@ export default function App() {
     [moveMenu, runListAction],
   );
 
+  // --------------------------------------------------------------- eml export
+  /**
+   * "Save as eml" for the rows the menu stands for. The sidecar names the
+   * files and applies the fifty-message ceiling; the shell writes them.
+   */
+  const exportEml = useCallback(
+    async (threadIds: number[]) => {
+      if (!threadIds.length) return;
+      try {
+        const list = await api.emlList(threadIds);
+        if (!list.files.length) {
+          showToast(i18n.t("app.toast.emlEmpty"));
+          return;
+        }
+        if (list.files.length > 1) {
+          showToast(i18n.t("app.toast.emlExporting", { n: list.files.length }));
+        }
+        const result = await runEmlExport(list.files, (messageId) =>
+          api.messageEml(messageId),
+        );
+        if (result.cancelled) return;
+        if (!result.saved && result.failed) {
+          showToast(i18n.t("app.toast.emlFailed", { n: result.failed }));
+          return;
+        }
+        showToast(
+          i18n.t(
+            result.failed > 0 ? "app.toast.emlExportedFailed" : "app.toast.emlExported",
+            { n: result.saved, failed: result.failed },
+          ),
+        );
+      } catch (error) {
+        showToast(describeError(error));
+      }
+    },
+    [showToast],
+  );
+
   // ------------------------------------------------------------- empty trash
   const emptyTrash = useCallback(async () => {
     if (selection.kind !== "mailbox" || selection.role !== "trash" || emptyingTrash) return;
@@ -2169,6 +2230,7 @@ export default function App() {
           showRestore={showRestore}
           onListAction={(action, ids) => void runListAction(action, ids)}
           onOpenMoveMenu={openMoveMenu}
+          onSaveEml={(threadIds) => void exportEml(threadIds)}
         />
       </main>
 

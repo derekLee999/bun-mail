@@ -43,3 +43,15 @@ export function pruneSelection(
   }
   return changed ? next : (current as Set<number>);
 }
+
+/**
+ * The first `limit` ids, so a Shift range or "select all" stops at the batch
+ * ceiling instead of growing without bound.
+ */
+export function capSelection(ids: readonly number[], limit: number): {
+  ids: number[];
+  dropped: number;
+} {
+  if (ids.length <= limit) return { ids: [...ids], dropped: 0 };
+  return { ids: ids.slice(0, limit), dropped: ids.length - limit };
+}

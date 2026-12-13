@@ -184,6 +184,9 @@ const SHELL_TEXT: &[(&str, &str, &str)] = &[
     ("panel.export_accounts", "导出 Bun Mail 账号", "Export Bun Mail Accounts"),
     ("panel.import_accounts", "导入 Bun Mail 账号", "Import Bun Mail Accounts"),
     ("filter.accounts_backup", "Bun Mail 账号备份", "Bun Mail accounts backup"),
+    ("panel.export_eml", "导出邮件", "Export Mail"),
+    ("panel.export_eml_folder", "选择导出文件夹", "Choose Export Folder"),
+    ("filter.eml", "邮件文件", "Mail message"),
     ("file.accounts_backup", "Bun Mail 账号备份.bmail", "Bun Mail accounts backup.bmail"),
 ];
 
@@ -270,6 +273,121 @@ fn bunmail_data_dir() -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(home).join("Library/Application Support/BunMail"))
+}
+
+// ------------------------------------------------------------- window size
+
+/// The window's own minimums, mirrored from `tauri.conf.json`: a stored size
+/// smaller than these would be snapped by the OS anyway.
+const MIN_WINDOW_WIDTH: f64 = 960.0;
+const MIN_WINDOW_HEIGHT: f64 = 620.0;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedWindowSize {
+    width: f64,
+    height: f64,
+}
+
+fn window_state_path() -> Option<PathBuf> {
+    bunmail_data_dir().map(|dir| dir.join("window.json"))
+}
+
+/// A stored size is usable only when both sides are real numbers at least as
+/// large as the window's minimum.
+fn sanitize_window_size(width: f64, height: f64) -> Option<(f64, f64)> {
+    if !width.is_finite() || !height.is_finite() {
+        return None;
+    }
+    if width < MIN_WINDOW_WIDTH || height < MIN_WINDOW_HEIGHT {
+        return None;
+    }
+    Some((width.round(), height.round()))
+}
+
+/// Reads one stored size; a missing or unreadable file means "no size yet".
+fn read_window_size_file(path: &std::path::Path) -> Option<(f64, f64)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let saved: PersistedWindowSize = serde_json::from_str(&text).ok()?;
+    sanitize_window_size(saved.width, saved.height)
+}
+
+/// The size the last session ended with, if one was stored and still usable.
+fn persisted_window_size() -> Option<(f64, f64)> {
+    read_window_size_file(&window_state_path()?)
+}
+
+/// A size saved on a large display has to fit the one the window opens on.
+fn fit_window_to_screen(
+    window: &tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
+    let Some(monitor) = window.current_monitor().ok().flatten() else {
+        return (width, height);
+    };
+    let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+    (
+        width.min(screen.width).max(MIN_WINDOW_WIDTH),
+        height.min(screen.height).max(MIN_WINDOW_HEIGHT),
+    )
+}
+
+/// Remembers the size the user left the window at. A fullscreen window
+/// reports the whole screen, which is not the size to come back to.
+fn save_window_size(window: &tauri::WebviewWindow) {
+    if window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        return;
+    };
+    let logical = size.to_logical::<f64>(scale);
+    let Some((width, height)) = sanitize_window_size(logical.width, logical.height) else {
+        return;
+    };
+    let Some(path) = window_state_path() else {
+        return;
+    };
+    write_window_size_file(&path, width, height);
+}
+
+/// Writes the stored size, creating the data directory when it is the first
+/// launch. Best effort: a window that cannot record its size still opens.
+fn write_window_size_file(path: &std::path::Path, width: f64, height: f64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec(&PersistedWindowSize { width, height }) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Dragging a window edge fires many resize events; one write every so often
+/// is enough to survive a crash, and the final size lands on close.
+static WINDOW_SAVE_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn save_window_size_throttled(window: &tauri::WebviewWindow) {
+    let now = std::time::Instant::now();
+    if let Ok(mut slot) = WINDOW_SAVE_AT.lock() {
+        if let Some(last) = *slot {
+            if now.duration_since(last) < std::time::Duration::from_millis(400) {
+                return;
+            }
+        }
+        *slot = Some(now);
+    }
+    save_window_size(window);
+}
+
+/// Applies the stored size at launch. The window stays centred, which is what
+/// `tauri.conf.json` asks for, so only the size is restored.
+fn restore_window_size(window: &tauri::WebviewWindow) {
+    let Some((width, height)) = persisted_window_size() else {
+        return;
+    };
+    let (width, height) = fit_window_to_screen(window, width, height);
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    let _ = window.center();
 }
 
 #[derive(serde::Deserialize)]
@@ -683,6 +801,238 @@ struct PickedAccountsFile {
 
 /// Show the real macOS save panel and write the encrypted backup produced by
 /// the Bun server. `Ok(None)` means the user cancelled.
+// ------------------------------------------------------------ eml export
+
+/// The folder the export panel just returned. `write_eml_file` writes only
+/// inside it, so a webview string can never reach another part of the disk.
+struct EmlTarget(Mutex<Option<std::path::PathBuf>>);
+
+/// One exported message may not exceed this; the sidecar checks the same size.
+const MAX_EML_MB: usize = 40;
+const MAX_EML_BYTES: usize = MAX_EML_MB * 1024 * 1024;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedEmlFile {
+    name: String,
+    path: String,
+    size: u64,
+}
+
+/// A subject used as a file name: separators, control characters and the
+/// path-ish pieces macOS rejects are replaced, and a hopeless name falls back
+/// to `mail`.
+fn safe_eml_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => ' ',
+            c => c,
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches('.').trim();
+    let shortened: String = trimmed.chars().take(120).collect();
+    let stem = if shortened.is_empty() {
+        "mail".to_string()
+    } else {
+        shortened
+    };
+    if stem.to_lowercase().ends_with(".eml") {
+        stem
+    } else {
+        format!("{stem}.eml")
+    }
+}
+
+/// `a.eml`, `a (2).eml`, … inside `dir`, so an export never overwrites a file
+/// the user already has.
+fn unique_eml_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = name.strip_suffix(".eml").unwrap_or(name);
+    for index in 2..10_000 {
+        let next = dir.join(format!("{stem} ({index}).eml"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
+fn decode_eml(content: &str) -> Result<Vec<u8>, serde_json::Value> {
+    if content.is_empty() {
+        return Err(shell_error("shell.eml_empty", serde_json::json!({})));
+    }
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = STANDARD.decode(content).map_err(|error| {
+        shell_error(
+            "shell.eml_write_failed",
+            serde_json::json!({ "detail": error.to_string() }),
+        )
+    })?;
+    if bytes.len() > MAX_EML_BYTES {
+        return Err(shell_error(
+            "shell.eml_too_large",
+            serde_json::json!({ "max": megabytes_text(MAX_EML_MB) }),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Save one message. The panel suggests the name the sidecar already built.
+#[tauri::command]
+async fn save_eml_file(
+    locale: tauri::State<'_, ShellLocale>,
+    default_name: String,
+    content: String,
+) -> Result<Option<SavedEmlFile>, serde_json::Value> {
+    let bytes = decode_eml(&content)?;
+    let locale = live_locale(&locale);
+
+    #[cfg(target_os = "macos")]
+    {
+        let suggested = safe_eml_name(&default_name);
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .set_title(tr(locale, "panel.export_eml"))
+                .add_filter(tr(locale, "filter.eml"), &["eml"])
+                .set_file_name(suggested)
+                .save_file()
+        })
+        .await
+        .map_err(|error| {
+            shell_error(
+                "shell.eml_panel_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
+
+        let Some(path) = picked else {
+            return Ok(None);
+        };
+        let path = if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.eq_ignore_ascii_case("eml"))
+            .unwrap_or(false)
+        {
+            path
+        } else {
+            let mut path = path.into_os_string();
+            path.push(".eml");
+            PathBuf::from(path)
+        };
+
+        std::fs::write(&path, &bytes).map_err(|error| {
+            shell_error(
+                "shell.eml_write_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "mail.eml".to_string());
+        return Ok(Some(SavedEmlFile {
+            name,
+            path: path.to_string_lossy().to_string(),
+            size: bytes.len() as u64,
+        }));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (locale, default_name);
+        Err(shell_error("shell.panel_unsupported", serde_json::json!({})))
+    }
+}
+
+/// Let the user pick one folder for a multi-message export.
+#[tauri::command]
+async fn pick_eml_folder(
+    locale: tauri::State<'_, ShellLocale>,
+    target: tauri::State<'_, EmlTarget>,
+) -> Result<Option<String>, serde_json::Value> {
+    let locale = live_locale(&locale);
+
+    #[cfg(target_os = "macos")]
+    {
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .set_title(tr(locale, "panel.export_eml_folder"))
+                .pick_folder()
+        })
+        .await
+        .map_err(|error| {
+            shell_error(
+                "shell.eml_folder_failed",
+                serde_json::json!({ "detail": error.to_string() }),
+            )
+        })?;
+        if let Ok(mut slot) = target.0.lock() {
+            *slot = picked.clone();
+        }
+        return Ok(picked.map(|path| path.to_string_lossy().to_string()));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = locale;
+        Err(shell_error("shell.panel_unsupported", serde_json::json!({})))
+    }
+}
+
+/// Write one message into the folder the user chose.
+#[tauri::command]
+async fn write_eml_file(
+    target: tauri::State<'_, EmlTarget>,
+    folder: String,
+    name: String,
+    content: String,
+) -> Result<SavedEmlFile, serde_json::Value> {
+    let bytes = decode_eml(&content)?;
+    let dir = PathBuf::from(folder);
+    let allowed = target
+        .0
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .map(|path| path == dir)
+        .unwrap_or(false);
+    if !allowed {
+        return Err(shell_error(
+            "shell.eml_folder_not_picked",
+            serde_json::json!({}),
+        ));
+    }
+    if !dir.is_dir() {
+        return Err(shell_error(
+            "shell.eml_write_failed",
+            serde_json::json!({ "detail": "folder not found" }),
+        ));
+    }
+    let path = unique_eml_path(&dir, &safe_eml_name(&name));
+    std::fs::write(&path, &bytes).map_err(|error| {
+        shell_error(
+            "shell.eml_write_failed",
+            serde_json::json!({ "detail": error.to_string() }),
+        )
+    })?;
+    let written = path
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "mail.eml".to_string());
+    Ok(SavedEmlFile {
+        name: written,
+        path: path.to_string_lossy().to_string(),
+        size: bytes.len() as u64,
+    })
+}
+
 #[tauri::command]
 async fn save_accounts_file(
     locale: tauri::State<'_, ShellLocale>,
@@ -1220,14 +1570,26 @@ pub fn run() {
 
     tauri::Builder::default()
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     // macOS convention: the red button closes the window, the
                     // app (and its mail sync sidecar) keeps running. Cmd+Q or
                     // the app menu still quits for real.
                     api.prevent_close();
                     let _ = window.hide();
+                    if let Some(webview) = window.app_handle().get_webview_window("main") {
+                        save_window_size(&webview);
+                    }
                 }
+                WindowEvent::Resized(_) => {
+                    if let Some(webview) = window.app_handle().get_webview_window("main") {
+                        save_window_size_throttled(&webview);
+                    }
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -1254,6 +1616,10 @@ pub fn run() {
             install_app_menu(app.handle(), locale)?;
 
             app.manage(ShellMemoryState::default());
+            app.manage(EmlTarget(Mutex::new(None)));
+            if let Some(window) = app.get_webview_window("main") {
+                restore_window_size(&window);
+            }
             spawn_idle_reclaimer(app.handle().clone());
             Ok(())
         })
@@ -1275,6 +1641,9 @@ pub fn run() {
             pick_image,
             pick_accounts_file,
             save_accounts_file,
+            save_eml_file,
+            pick_eml_folder,
+            write_eml_file,
             restart_to_update,
             set_app_theme,
             set_app_locale,
@@ -1299,6 +1668,9 @@ pub fn run() {
                 }
             }
             RunEvent::Exit | RunEvent::ExitRequested { .. } => {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    save_window_size(&window);
+                }
                 if let Some(state) = app_handle.try_state::<Sidecar>() {
                     if let Ok(mut guard) = state.0.lock() {
                         if let Some(mut child) = guard.take() {
@@ -1315,6 +1687,31 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eml_names_drop_what_macos_rejects() {
+        assert_eq!(safe_eml_name("2026-12-13 1031 hello.eml"), "2026-12-13 1031 hello.eml");
+        // A slash would turn the name into a path; a colon is a Finder separator.
+        assert_eq!(safe_eml_name("Re: a/b"), "Re a b.eml");
+        assert_eq!(safe_eml_name("  ...  "), "mail.eml");
+        assert_eq!(safe_eml_name("no extension"), "no extension.eml");
+        // Control characters never reach the file system.
+        assert_eq!(safe_eml_name("a\u{0}b"), "a b.eml");
+    }
+
+    #[test]
+    fn eml_names_never_overwrite_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("bunmail-eml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = unique_eml_path(&dir, "code.eml");
+        std::fs::write(&first, b"x").unwrap();
+        let second = unique_eml_path(&dir, "code.eml");
+        assert_eq!(second.file_name().unwrap().to_string_lossy(), "code (2).eml");
+        std::fs::write(&second, b"x").unwrap();
+        let third = unique_eml_path(&dir, "code.eml");
+        assert_eq!(third.file_name().unwrap().to_string_lossy(), "code (3).eml");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn resolve_locale_matches_the_shared_rule() {
@@ -1371,6 +1768,48 @@ mod tests {
         assert_eq!(supported_locale("en"), Some(LOCALE_EN));
         assert_eq!(supported_locale("en-US"), None);
         assert_eq!(supported_locale(""), None);
+    }
+
+    #[test]
+    fn window_sizes_outside_the_minimums_are_refused() {
+        assert_eq!(sanitize_window_size(1280.4, 924.6), Some((1280.0, 925.0)));
+        assert_eq!(sanitize_window_size(960.0, 620.0), Some((960.0, 620.0)));
+        assert_eq!(sanitize_window_size(959.0, 900.0), None);
+        assert_eq!(sanitize_window_size(1280.0, 619.0), None);
+        assert_eq!(sanitize_window_size(f64::NAN, 900.0), None);
+        assert_eq!(sanitize_window_size(1280.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_stored_window_size_is_read_back_or_ignored() {
+        let dir = std::env::temp_dir().join(format!("bunmail-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("window.json");
+
+        // Nothing stored yet: the configured default stands.
+        assert_eq!(read_window_size_file(&file), None);
+
+        std::fs::write(&file, "{\"width\":1440,\"height\":960}").unwrap();
+        assert_eq!(read_window_size_file(&file), Some((1440.0, 960.0)));
+
+        // A window dragged smaller than the app's minimum is not restored.
+        std::fs::write(&file, "{\"width\":400,\"height\":300}").unwrap();
+        assert_eq!(read_window_size_file(&file), None);
+
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(read_window_size_file(&file), None);
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_written_window_size_reads_back_unchanged() {
+        let dir = std::env::temp_dir().join(format!("bunmail-window-w-{}", std::process::id()));
+        let file = dir.join("nested/window.json");
+        write_window_size_file(&file, 1312.0, 845.0);
+        assert_eq!(read_window_size_file(&file), Some((1312.0, 845.0)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The sidecar's `locale.json` (see `src/i18n.ts`) decides the menu's

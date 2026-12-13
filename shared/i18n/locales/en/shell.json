@@ -13,6 +13,12 @@
     "shell.backup_read_failed": "Could not read the backup file: {{detail}}",
     "shell.backup_not_utf8": "The backup file is not valid UTF-8 text.",
     "shell.restart_not_bundle": "Bun Mail is not running from an .app bundle, so it cannot restart automatically.",
-    "shell.restart_failed": "Could not start the new version: {{detail}}"
+    "shell.restart_failed": "Could not start the new version: {{detail}}",
+    "shell.eml_empty": "The message is empty.",
+    "shell.eml_too_large": "The message exceeds {{max}} and was not exported.",
+    "shell.eml_panel_failed": "Could not open the save panel: {{detail}}",
+    "shell.eml_folder_failed": "Could not open the folder panel: {{detail}}",
+    "shell.eml_write_failed": "Could not write the file: {{detail}}",
+    "shell.eml_folder_not_picked": "Choose a folder for the export first."
   }
 }

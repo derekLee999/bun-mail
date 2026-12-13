@@ -33,7 +33,8 @@
       "opening": "Opening…",
       "compose": "Compose",
       "markRead": "Mark as read",
-      "markUnread": "Mark as unread"
+      "markUnread": "Mark as unread",
+      "saveEml": "Save as EML"
     }
   }
 }

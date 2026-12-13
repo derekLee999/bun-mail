@@ -41,7 +41,12 @@
       "sentToMore_other": " 等 {{count}} 人",
       "sent": "邮件已发送",
       "accountRenamed": "账号名称已更新",
-      "reauthUpdated": "已更新 {{email}} 的登录授权，正在重新连接"
+      "reauthUpdated": "已更新 {{email}} 的登录授权，正在重新连接",
+      "emlEmpty": "没有可导出的邮件",
+      "emlExporting": "正在导出 {{n}} 封邮件…",
+      "emlExported": "已导出 {{n}} 封邮件",
+      "emlExportedFailed": "已导出 {{n}} 封，另有 {{failed}} 封读取失败",
+      "emlFailed": "未能导出：{{n}} 封邮件都读取失败"
     },
     "confirm": {
       "delete": "删除",
@@ -92,7 +97,8 @@
       "markUnread": "标为未读",
       "star": "星标",
       "deletePermanent": "彻底删除",
-      "delete": "删除"
+      "delete": "删除",
+      "overLimit": "批量操作最多选择 {{max}} 个会话"
     },
     "backendError": "无法连接本地服务：{{error}}",
     "retry": "重试",

@@ -2,6 +2,8 @@ import type {
   Account,
   AutostartStatus,
   BatchThreadResult,
+  EmlContent,
+  EmlExportList,
   CreateAccountInput,
   Draft,
   DraftContent,
@@ -424,6 +426,17 @@ export const api = {
 
   body: (messageId: number) =>
     request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),
+
+  /** The messages of these conversations an export would write, named. */
+  emlList: (threadIds: number[]) =>
+    request<EmlExportList>("/api/threads/eml", {
+      method: "POST",
+      body: JSON.stringify({ threadIds }),
+    }),
+
+  /** One raw message, base64 encoded, ready to be written as .eml. */
+  messageEml: (messageId: number) =>
+    request<EmlContent>(`/api/messages/${messageId}/eml`, { method: "POST" }),
 
   /** "This is not a code": stop reading this sender's mail for codes. */
   dismissOtp: (messageId: number) =>

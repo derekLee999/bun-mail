@@ -103,3 +103,46 @@ export async function notificationBadgeState(): Promise<string | null> {
     return null;
   }
 }
+export interface SavedEmlFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
+/**
+ * The save panel for one exported message. Returns null when the user
+ * cancelled, and null in a plain browser (the caller downloads instead).
+ */
+export async function saveEmlFile(
+  defaultName: string,
+  contentBase64: string,
+): Promise<SavedEmlFile | null> {
+  const invoke = tauriInvoke();
+  if (!invoke) return null;
+  return (await invoke("save_eml_file", {
+    defaultName,
+    content: contentBase64,
+  })) as SavedEmlFile | null;
+}
+
+/** One folder for a multi-message export; null when cancelled or in a browser. */
+export async function pickEmlFolder(): Promise<string | null> {
+  const invoke = tauriInvoke();
+  if (!invoke) return null;
+  return ((await invoke("pick_eml_folder")) as string | null) ?? null;
+}
+
+/** Writes one message into the folder the user chose. */
+export async function writeEmlFile(
+  folder: string,
+  name: string,
+  contentBase64: string,
+): Promise<SavedEmlFile> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("eml export needs the desktop shell");
+  return (await invoke("write_eml_file", {
+    folder,
+    name,
+    content: contentBase64,
+  })) as SavedEmlFile;
+}

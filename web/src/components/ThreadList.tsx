@@ -17,6 +17,7 @@ import type { ListAction } from "../lib/thread-actions.ts";
 import {
   ArchiveIcon,
   EditIcon,
+  SaveIcon,
   FolderIcon,
   InboxIcon,
   MailIcon,
@@ -60,6 +61,8 @@ interface ThreadListProps {
   showRestore: boolean;
   /** One batch action on the rows the context menu stands for. */
   onListAction: (action: ListAction, threadIds: number[]) => void;
+  /** "Save as eml" for the rows the context menu stands for. */
+  onSaveEml: (threadIds: number[]) => void;
   /** Ask the app for the folder list of these rows. */
   onOpenMoveMenu: (threadIds: number[], x: number, y: number) => void;
 }
@@ -102,6 +105,7 @@ export default function ThreadList({
   spamMode,
   showRestore,
   onListAction,
+  onSaveEml,
   onOpenMoveMenu,
 }: ThreadListProps) {
   const { t } = useTranslation();
@@ -192,7 +196,7 @@ export default function ThreadList({
   };
   const spamLabel = t(spamMode ? "app.batch.notSpam" : "app.batch.spam");
   const deleteLabel = t(trashMode ? "app.batch.deletePermanent" : "app.batch.delete");
-  const menuItems = draftMode ? 3 : 7 + (showRestore ? 1 : 0);
+  const menuItems = draftMode ? 3 : 8 + (showRestore ? 1 : 0);
   const menuHeight =
     menuItems * MENU_ITEM_HEIGHT +
     2 * MENU_SEPARATOR_HEIGHT +
@@ -454,6 +458,19 @@ export default function ThreadList({
                 >
                   <StarIcon size={15} />
                   {t("app.batch.star")}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="context-menu-item"
+                  onClick={() => {
+                    const ids = menuIds;
+                    setMenu(null);
+                    onSaveEml(ids);
+                  }}
+                >
+                  <SaveIcon size={15} />
+                  {t("list.menu.saveEml")}
                 </button>
                 <div className="context-menu-separator" />
                 <button

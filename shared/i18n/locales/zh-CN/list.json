@@ -31,7 +31,8 @@
       "opening": "正在打开…",
       "compose": "写邮件",
       "markRead": "设为已读",
-      "markUnread": "标记为未读"
+      "markUnread": "标记为未读",
+      "saveEml": "另存为 eml"
     }
   }
 }

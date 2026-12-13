@@ -1244,6 +1244,20 @@ export function indexMessage(messageId: number): void {
   refreshMessageOtp(messageId);
 }
 
+// ---------------------------------------------------------------- export
+
+/** One row per message, newest first, for the conversations being exported. */
+export function listMessagesForThreads(threadIds: number[]): MessageRow[] {
+  if (!threadIds.length) return [];
+  const placeholders = threadIds.map(() => "?").join(",");
+  return getDb()
+    .query(
+      `SELECT * FROM message WHERE thread_id IN (${placeholders})
+       ORDER BY sort_date DESC, id DESC`,
+    )
+    .all(...threadIds) as MessageRow[];
+}
+
 // --------------------------------------------------------- one-time codes
 
 /** Sender+subject shapes the user said are not codes; a small kv JSON list. */

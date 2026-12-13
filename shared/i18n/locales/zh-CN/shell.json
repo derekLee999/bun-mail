@@ -13,6 +13,12 @@
     "shell.backup_read_failed": "无法读取备份文件：{{detail}}",
     "shell.backup_not_utf8": "备份文件不是有效的 UTF-8 文本",
     "shell.restart_not_bundle": "当前不是 .app 包，无法自动重启",
-    "shell.restart_failed": "启动新版本失败：{{detail}}"
+    "shell.restart_failed": "启动新版本失败：{{detail}}",
+    "shell.eml_empty": "邮件内容为空",
+    "shell.eml_too_large": "邮件超过 {{max}}，未导出",
+    "shell.eml_panel_failed": "无法打开保存面板：{{detail}}",
+    "shell.eml_folder_failed": "无法打开文件夹选择框：{{detail}}",
+    "shell.eml_write_failed": "无法写入文件：{{detail}}",
+    "shell.eml_folder_not_picked": "请先选择导出文件夹"
   }
 }

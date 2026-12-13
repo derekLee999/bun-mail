@@ -8,6 +8,13 @@ import type { Notice } from "./errors.ts";
  */
 export const NO_SUBJECT_SENTINEL = "(无主题)";
 
+/**
+ * Every batch operation works on at most this many conversations. A row is a
+ * conversation however many messages it holds, and exporting one writes all
+ * of its messages.
+ */
+export const MAX_BATCH_THREADS = 50;
+
 export type ProviderId = "gmail" | "outlook" | "icloud" | "qq" | "163" | "imap";
 
 /**
@@ -436,6 +443,24 @@ export interface ThreadQuery {
 
 export interface ApiError {
   error: Notice;
+}
+
+/** One message an export will write, named as the download will be. */
+export interface EmlExportEntry {
+  messageId: number;
+  filename: string;
+}
+
+/** The messages an export would write, newest first. */
+export interface EmlExportList {
+  files: EmlExportEntry[];
+}
+
+/** One raw message, ready to be written to disk. */
+export interface EmlContent {
+  filename: string;
+  /** The RFC 822 source as stored by the server, base64 encoded. */
+  contentBase64: string;
 }
 
 /** What a filing rule looks at. */

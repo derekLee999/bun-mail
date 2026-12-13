@@ -285,6 +285,9 @@
     "mailbox.delete_failed": "The folder could not be removed",
     "mailbox.fixed": "Inbox, sent mail and drafts stay where they are and cannot be moved or removed",
     "mailbox.too_deep": "Folders are at most two levels deep",
-    "mailbox.move_has_children": "This folder holds folders, so moving it would make a third level"
+    "mailbox.move_has_children": "This folder holds folders, so moving it would make a third level",
+    "thread.batch_too_large": "A batch action can touch at most {{max}} messages",
+    "message.source_missing": "The server did not return the original message",
+    "message.eml_too_large": "This message is larger than {{max}} MB and was not exported"
   }
 }

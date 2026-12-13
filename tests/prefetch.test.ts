@@ -7,6 +7,7 @@ import { closeDb, initDb } from "../src/db/index.ts";
 import * as repo from "../src/db/repo.ts";
 import {
   fetchAttachmentPart,
+  fetchRawSource,
   fetchStructure,
   fetchTextBody,
   storeAttachmentPart,
@@ -261,5 +262,40 @@ describe("header sync with BODYSTRUCTURE", () => {
     const updated = repo.getMessageRow(id)!;
     expect(updated.has_attachment).toBe(1);
     expect(updated.structure_json).toContain("invoice.pdf");
+  });
+});
+
+describe("exporting the original message", () => {
+  /** A server that answers the raw-source fetch, and remembers the query. */
+  function sourceClient(source: Buffer | null) {
+    const queries: Array<Record<string, unknown>> = [];
+    const client = {
+      fetchOne: async (_uid: number, query: Record<string, unknown>) => {
+        queries.push(query);
+        return source ? { source } : {};
+      },
+    } as unknown as ImapFlow;
+    return { client, queries };
+  }
+
+  test("asks for the source and returns it untouched", async () => {
+    const id = ingest(1, mixed);
+    const row = repo.getMessageRow(id)!;
+    const raw = Buffer.from(
+      "From: sender@example.com\r\nSubject: =?utf-8?B?6aqM6K+B56CB?=\r\n\r\nbody\r\n",
+      "latin1",
+    );
+    const { client, queries } = sourceClient(raw);
+
+    const result = await fetchRawSource(client, row);
+    expect(result?.equals(raw)).toBe(true);
+    expect(queries[0]).toMatchObject({ source: true });
+  });
+
+  test("a message the server dropped yields null", async () => {
+    const id = ingest(1, mixed);
+    const row = repo.getMessageRow(id)!;
+    const { client } = sourceClient(null);
+    expect(await fetchRawSource(client, row)).toBeNull();
   });
 });
