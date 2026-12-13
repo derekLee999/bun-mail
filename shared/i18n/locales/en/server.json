@@ -6,7 +6,8 @@
       "newMailCount_one": "{{count}} new email",
       "newMailCount_other": "{{count}} new emails",
       "summaryLine": "{{sender}}: {{subject}}",
-      "test": "This is a test notification"
+      "test": "This is a test notification",
+      "otp": "code {{code}}"
     },
     "mail": {
       "inlineImage": "[image]"

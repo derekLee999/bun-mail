@@ -21,7 +21,9 @@
     },
     "row": {
       "selectAria": "选择「{{subject}}」",
-      "flagAlt": "红旗"
+      "flagAlt": "红旗",
+      "otpCopy": "复制验证码 {{code}}",
+      "otpCopied": "已复制"
     },
     "loadMore": "加载更多（{{loaded}}/{{total}}）",
     "menu": {

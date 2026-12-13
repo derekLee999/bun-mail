@@ -22,6 +22,7 @@ import { i18n } from "../i18n.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { describeError } from "../lib/errors.ts";
 import { fullDate, joinNames, personLabel } from "../lib/format.ts";
+import { messageCode } from "../lib/otp.ts";
 import { useCurrentLocale } from "../lib/useLocale.ts";
 import { needsTranslation } from "../lib/translate/language.ts";
 import {
@@ -38,6 +39,7 @@ import { moveFolderOptions } from "../lib/thread-actions.ts";
 import { moveFolderSections } from "../lib/folder-tree.ts";
 import MoveMenu, { type MoveFolderGroup } from "../lib/move-menu.tsx";
 import Avatar from "./Avatar.tsx";
+import { OtpBar } from "./OtpChip.tsx";
 import redFlag from "../assets/red-flag.png";
 import {
   ArchiveIcon,
@@ -571,6 +573,8 @@ function MessageCard({
   const { t } = useTranslation();
   const locale = useCurrentLocale();
   const [expanded, setExpanded] = useState(isLast || isFirst);
+  const [otpHidden, setOtpHidden] = useState(false);
+  const otp = messageCode(message);
 
   useEffect(() => {
     if (expanded && !body && !loading && !bodyError) onLoadBody(message.id);
@@ -681,6 +685,19 @@ function MessageCard({
           )}
         </div>
       </header>
+
+      {otp && !otpHidden ? (
+        <OtpBar
+          code={otp.code}
+          fresh={otp.fresh}
+          onDismiss={() => {
+            setOtpHidden(true);
+            // The sidecar forgets this sender's shape, so the next code from
+            // the same service does not come back either.
+            void api.dismissOtp(message.id).catch(() => {});
+          }}
+        />
+      ) : null}
 
       {expanded || body ? (
         <MessageBodyView

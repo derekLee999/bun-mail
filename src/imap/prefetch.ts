@@ -14,6 +14,7 @@ import {
   type MessageRow,
 } from "../db/repo.ts";
 import { makeSnippet, safeFilename } from "../util.ts";
+import { enrichOtpWithAi } from "../otp.ts";
 import {
   attachmentParts,
   bodyTextParts,
@@ -111,6 +112,7 @@ export function storeTextBody(row: MessageRow, body: TextBody): void {
     updateMessageAttachmentFlag(row.id, attachments.length > 0);
   }
   indexMessage(row.id);
+  void enrichOtpWithAi(row.id).catch(() => {});
 }
 
 /**

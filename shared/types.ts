@@ -137,6 +137,15 @@ export interface ThreadSummary {
   isSpam: boolean;
   /** Newest message in the thread, used to fetch a list preview lazily. */
   latestMessageId: number | null;
+  /**
+   * One-time code carried by the newest message, when the detector is sure
+   * enough to offer it. The UI only shows it while the code can still work.
+   */
+  otpCode?: string | null;
+  /** 0 none, 1 low, 2 medium, 3 high; see `shared/otp.ts`. */
+  otpConfidence?: number;
+  /** When the coded message arrived, so freshness is judged on it, not on the thread. */
+  otpDate?: string | null;
 }
 
 export interface Attachment {
@@ -182,6 +191,9 @@ export interface MessageDetail {
   isDraft: boolean;
   bodyState: number;
   showImages: boolean;
+  /** One-time code of this message, when the detector is sure enough. */
+  otpCode?: string | null;
+  otpConfidence?: number;
   body?: MessageBody | null;
   attachments: Attachment[];
 }

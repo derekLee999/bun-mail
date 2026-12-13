@@ -182,6 +182,28 @@ describe("new mail notification", () => {
     });
   });
 
+  test("a mail that carries a code puts the code in the banner", () => {
+    const result = buildNewMailNotification(
+      [message({ subject: "登录验证码", snippet: "您的验证码 482913，5 分钟内有效", otp_code: "482913", otp_confidence: 3 } as never)],
+      1,
+      { ...on },
+      at(9),
+    );
+    expect(result?.title).toBe("张三");
+    expect(result?.body).toContain("482913");
+    expect(result?.body).not.toContain("5 分钟内有效");
+  });
+
+  test("a weak guess stays out of the banner", () => {
+    const result = buildNewMailNotification(
+      [message({ subject: "账单", snippet: "本期账单已出，请查看详情", otp_code: "1284", otp_confidence: 1 } as never)],
+      1,
+      { ...on },
+      at(9),
+    );
+    expect(result?.body).not.toContain("1284");
+  });
+
   test("several messages become one summary", () => {
     const rows = [
       message({ from_name: "张三", subject: "项目进度" }),

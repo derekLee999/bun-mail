@@ -425,6 +425,10 @@ export const api = {
   body: (messageId: number) =>
     request<MessageBody>(`/api/messages/${messageId}/body`, { method: "POST" }),
 
+  /** "This is not a code": stop reading this sender's mail for codes. */
+  dismissOtp: (messageId: number) =>
+    request<{ ok: true }>(`/api/messages/${messageId}/otp/dismiss`, { method: "POST" }),
+
   /**
    * The Reply-To addresses of a message; the server reads the header from the
    * mail server when the stored copy has none. An empty list means "reply to

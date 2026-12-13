@@ -82,6 +82,22 @@ const demoMessages = [
     minutesAgo: 180,
   },
   {
+    uid: 106,
+    from: { name: "Gravatar", address: "donotreply@gravatar.com" },
+    subject: "KKAGLQ is your Gravatar code",
+    html: `<div style="padding:28px"><h2>Verify your email to continue</h2><p>Your one time code is below.</p><div style="font-size:32px;letter-spacing:14px;padding:16px 0">K K A G L Q</div><p>If you did not request this email, please ignore it. For security reasons, this code will expire in 5 minutes.</p><p>Please do not reply to this automated message.</p></div>`,
+    text: "Verify your email to continue. Your one time code is below. K K A G L Q. This code will expire in 5 minutes.",
+    minutesAgo: 4,
+  },
+  {
+    uid: 107,
+    from: { name: "Steam 客服", address: "noreply@steampowered.com" },
+    subject: "您的 Steam 帐户：来自新网页或移动设备的访问",
+    html: `<div style="padding:28px;background:#1b2838;color:#c7d5e0"><p style="color:#66c0f4;font-size:20px">mygirlcomeon,</p><p>看起来您正在尝试使用新设备登录。此处是您访问帐户所需的 Steam 令牌验证码：</p><div style="background:#171a21;padding:20px;text-align:center"><div>请求来自</div><div style="font-size:18px">香港</div><div style="font-size:40px;color:#66c0f4">35VWX</div></div></div>`,
+    text: "看起来您正在尝试使用新设备登录。此处是您访问帐户所需的 Steam 令牌验证码：请求来自 香港 35VWX",
+    minutesAgo: 2,
+  },
+  {
     uid: 104,
     from: { name: "网易邮箱", address: "service@163.com" },
     subject: "安全提醒：新设备登录",

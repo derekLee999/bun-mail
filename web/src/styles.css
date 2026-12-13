@@ -7604,3 +7604,110 @@ html[data-theme="dark"] .app-tooltip {
   color: #1c1c1e;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
 }
+
+/* A one-time code read out of the mail. The chip lives inside a list row that
+   is itself a button, so it stays a plain element and only borrows the look. */
+.otp-chip {
+  position: relative;
+  top: -1px;
+  padding: 1px 7px;
+  font-family: var(--mono, "SF Mono", ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  cursor: pointer;
+  user-select: none;
+  flex: none;
+}
+
+.otp-chip:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.otp-chip.copied {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+}
+
+/* The reader's bar: the code is the thing to press, the rest is small print. */
+.otp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: var(--accent-soft);
+}
+
+.otp-bar-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex: none;
+}
+
+.otp-bar-code {
+  padding: 1px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--mono, "SF Mono", ui-monospace, monospace);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+}
+
+.otp-bar-code:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.otp-bar-copy {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  cursor: pointer;
+  flex: none;
+}
+
+.otp-bar-copy:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.otp-bar-note {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.otp-bar-dismiss {
+  margin-left: auto;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--faint);
+  font-size: 11px;
+  cursor: pointer;
+  flex: none;
+}
+
+.otp-bar-dismiss:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+html[data-theme="dark"] .otp-chip {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+html[data-theme="dark"] .otp-bar {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}

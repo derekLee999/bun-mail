@@ -771,6 +771,61 @@ async function translateBatch(
   return parseAiTranslations(raw, segments);
 }
 
+const OTP_TIMEOUT_MS = 20_000;
+const OTP_MAX_BODY_CHARS = 2_400;
+
+/** Read the code out of the model's reply; anything else counts as "no code". */
+export function parseOtpReply(raw: string): string | null {
+  let text = raw.trim().replace(/^\uFEFF/, "");
+  text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start >= 0 && end > start) text = text.slice(start, end + 1);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const value = (parsed as { code?: unknown }).code;
+  if (typeof value !== "string") return null;
+  const code = value.replace(/[\s\u00a0]+/g, "").trim();
+  if (!/^[A-Za-z0-9-]{4,12}$/.test(code)) return null;
+  // A code is digits, or all caps when it is letters only; anything else is
+  // the model repeating a word from the mail.
+  if (!/\d/.test(code) && !/^[A-Z]{5,8}$/.test(code)) return null;
+  return code;
+}
+
+/**
+ * Second opinion for mail the local rules could not read (an unknown language,
+ * an unusual layout). Only called when the user has AI turned on, and only for
+ * mail that already looks like it carries a code.
+ */
+export async function extractOtpWithAi(subject: string, body: string): Promise<string | null> {
+  const ai = await getVerifiedAi();
+  if (!ai) return null;
+  const text = body.replace(/\s+/g, " ").trim().slice(0, OTP_MAX_BODY_CHARS);
+  if (!text) return null;
+
+  const system = [
+    "You extract the one-time verification code from an email.",
+    'Reply with JSON only: {"code":"<code>"} or {"code":null}.',
+    "The code is the short string the reader types into another app: 4-8 digits, 5-8 letters, or a mix, without spaces.",
+    "Never return order numbers, tracking numbers, amounts, phone numbers, dates or account ids.",
+    "Copy the characters exactly as shown: drop spaces, but keep a dash that belongs to the code.",
+  ].join("\n");
+  const user = JSON.stringify({ subject: subject.slice(0, 200), body: text });
+
+  try {
+    const raw = await requestAi(ai.config, ai.apiKey, system, user, OTP_TIMEOUT_MS);
+    return parseOtpReply(raw);
+  } catch (error) {
+    log("ai", `code extraction failed: ${errorMessage(error)}`);
+    return null;
+  }
+}
+
 export async function testAiConnection(
   config: AiEndpointConfig,
   apiKey: string,

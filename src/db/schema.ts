@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS message (
   -- Flattened BODYSTRUCTURE leaves; lets the body text be fetched without the
   -- attachments and an attachment be downloaded later by its part id.
   structure_json TEXT,
+  -- The one-time code this mail carries, as the shared detector read it:
+  -- 0 none, 1 low, 2 medium, 3 high. Only medium and up is ever offered.
+  otp_code TEXT,
+  otp_confidence INTEGER NOT NULL DEFAULT 0,
+  -- Sender plus subject shape, so dismissing one code silences the next one
+  -- from the same sender instead of asking again every time.
+  otp_fingerprint TEXT,
   created_at TEXT NOT NULL,
   UNIQUE(account_id, mailbox_path, uid_validity, uid)
 );

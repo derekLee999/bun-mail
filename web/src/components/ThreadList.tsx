@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ThreadSummary } from "@shared/types";
 import { listDate, participantsLabel, subjectWithPrefix } from "../lib/format.ts";
+import { listCode } from "../lib/otp.ts";
 import { groupThreadsByDate } from "../lib/thread-groups.ts";
 import { useCurrentLocale } from "../lib/useLocale.ts";
 import type { ListAction } from "../lib/thread-actions.ts";
@@ -26,6 +27,7 @@ import {
   TrashIcon,
 } from "./Icons.tsx";
 import Avatar from "./Avatar.tsx";
+import { OtpChip } from "./OtpChip.tsx";
 import redFlag from "../assets/red-flag.png";
 
 interface ThreadListProps {
@@ -217,6 +219,7 @@ export default function ThreadList({
             const redFlagged =
               thread.accountProvider === "163" && thread.hasStarred;
             const checked = selectedIds.has(thread.id);
+            const otpCode = listCode(thread);
             return (
               <div
                 className={`thread-row-wrap ${checked ? "is-checked" : ""}`}
@@ -258,6 +261,7 @@ export default function ThreadList({
                       <span className="thread-people">
                         {participantsLabel(thread.participants, 3, locale)}
                       </span>
+                      {otpCode && <OtpChip code={otpCode} />}
                       <span className="thread-flags">
                         {thread.hasStarred &&
                           (thread.accountProvider === "163" ? (

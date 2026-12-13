@@ -65,6 +65,13 @@ export function initDb(path: string = DB_PATH): Database {
   if (!messageColumns.some((column) => column.name === "is_answered")) {
     db.exec("ALTER TABLE message ADD COLUMN is_answered INTEGER NOT NULL DEFAULT 0");
   }
+  if (!messageColumns.some((column) => column.name === "otp_code")) {
+    // Mail stored before this column existed simply has no code until the
+    // next index pass; nothing is lost by starting empty.
+    db.exec("ALTER TABLE message ADD COLUMN otp_code TEXT");
+    db.exec("ALTER TABLE message ADD COLUMN otp_confidence INTEGER NOT NULL DEFAULT 0");
+    db.exec("ALTER TABLE message ADD COLUMN otp_fingerprint TEXT");
+  }
   if (!messageColumns.some((column) => column.name === "reply_to_checked")) {
     // Mail stored before Reply-To was kept has to be asked for once; this
     // remembers that the server has already answered, even when it had none.

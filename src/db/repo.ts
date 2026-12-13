@@ -1,5 +1,6 @@
 import { getDb } from "./index.ts";
 import type { MailboxRole, OutgoingAttachment, ThreadQuery } from "../../shared/types.ts";
+import { detectOtp, otpFingerprint } from "../../shared/otp.ts";
 import { stripHtml } from "../util.ts";
 
 export interface AccountRow {
@@ -62,6 +63,10 @@ export interface ThreadWithAccount extends ThreadRow {
   account_color: string;
   account_provider: string;
   latest_message_id: number | null;
+  /** One-time code of the newest message, when the detector found one. */
+  otp_code: string | null;
+  otp_confidence: number | null;
+  otp_date: string | null;
 }
 
 export interface MessageRow {
@@ -99,6 +104,9 @@ export interface MessageRow {
   body_state: number;
   show_images: number;
   structure_json: string | null;
+  otp_code: string | null;
+  otp_confidence: number;
+  otp_fingerprint: string | null;
   created_at: string;
 }
 
@@ -534,7 +542,19 @@ export function listThreadRows(query: ThreadQuery & { limit: number; offset: num
               a.provider AS account_provider,
               (SELECT m.id FROM message m
                WHERE m.thread_id = t.id
-               ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS latest_message_id
+               ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS latest_message_id,
+              (SELECT m.otp_code FROM message m
+               WHERE m.thread_id = t.id AND m.otp_code IS NOT NULL
+               ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS otp_code,
+              (SELECT m.otp_confidence FROM message m
+               WHERE m.thread_id = t.id AND m.otp_code IS NOT NULL
+               ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS otp_confidence,
+              -- The date of the message that carries the code, not of the
+              -- conversation: a fresh reply must not make an old code look
+              -- fresh, and an old reply must not hide a new one.
+              (SELECT m.sort_date FROM message m
+               WHERE m.thread_id = t.id AND m.otp_code IS NOT NULL
+               ORDER BY m.sort_date DESC, m.id DESC LIMIT 1) AS otp_date
        FROM thread t JOIN account a ON a.id = t.account_id
        ${whereSql}
        ORDER BY t.last_date DESC
@@ -1218,6 +1238,115 @@ export function indexMessage(messageId: number): void {
     row.snippet,
     body,
   );
+
+  // The index pass is also the "we now know what this mail says" moment, so
+  // the code is read here once and stored for the list and the reader.
+  refreshMessageOtp(messageId);
+}
+
+// --------------------------------------------------------- one-time codes
+
+/** Sender+subject shapes the user said are not codes; a small kv JSON list. */
+const OTP_DISMISSED_KEY = "otp.dismissed";
+const OTP_DISMISSED_LIMIT = 500;
+
+export function listOtpDismissed(): string[] {
+  const stored = kvGet(OTP_DISMISSED_KEY);
+  if (!stored) return [];
+  try {
+    const parsed = JSON.parse(stored);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function isOtpDismissed(fingerprint: string): boolean {
+  return listOtpDismissed().includes(fingerprint);
+}
+
+/**
+ * Remember that this sender's mail is not a code, and blank the code already
+ * stored for its siblings so the chip disappears everywhere at once.
+ */
+export function dismissOtpFingerprint(fingerprint: string): void {
+  const list = listOtpDismissed().filter((item) => item !== fingerprint);
+  list.unshift(fingerprint);
+  kvSet(OTP_DISMISSED_KEY, JSON.stringify(list.slice(0, OTP_DISMISSED_LIMIT)));
+  clearOtpByFingerprint(fingerprint);
+}
+
+export function clearOtpByFingerprint(fingerprint: string): void {
+  getDb()
+    .query("UPDATE message SET otp_code = NULL, otp_confidence = 0 WHERE otp_fingerprint = ?")
+    .run(fingerprint);
+}
+
+export function setMessageOtp(
+  messageId: number,
+  code: string | null,
+  confidence: number,
+  fingerprint: string,
+): void {
+  getDb()
+    .query("UPDATE message SET otp_code = ?, otp_confidence = ?, otp_fingerprint = ? WHERE id = ?")
+    .run(code, code ? confidence : 0, fingerprint, messageId);
+}
+
+export interface MessageOtpResult {
+  code: string | null;
+  confidence: number;
+  fingerprint: string;
+}
+
+/**
+ * Read the one-time code out of a stored message and keep it. Called from the
+ * index pass (headers + snippet, then again once the body is cached), so a
+ * mail never needs an extra IMAP fetch just to be recognised.
+ */
+export function refreshMessageOtp(messageId: number): MessageOtpResult | null {
+  const row = getDb()
+    .query(
+      `SELECT m.subject, m.from_address, m.is_draft, m.snippet, m.otp_code,
+              m.otp_confidence, b.text, b.html
+       FROM message m LEFT JOIN message_body b ON b.message_id = m.id
+       WHERE m.id = ?`,
+    )
+    .get(messageId) as {
+    subject: string;
+    from_address: string | null;
+    is_draft: number;
+    snippet: string;
+    otp_code: string | null;
+    otp_confidence: number;
+    text: string | null;
+    html: string | null;
+  } | null;
+  if (!row) return null;
+
+  const fingerprint = otpFingerprint(row.from_address, row.subject);
+  const bodyText = row.text?.trim() ? row.text : null;
+  const detection =
+    row.is_draft || isOtpDismissed(fingerprint)
+      ? null
+      : detectOtp({
+          subject: row.subject,
+          // The body wins; the snippet is the fallback until it is cached.
+          text: bodyText ?? (row.html ? null : row.snippet),
+          html: bodyText ? null : row.html,
+          fromAddress: row.from_address,
+        });
+
+  // A model may have read a code the rules cannot see. Reading the mail again
+  // (the body arrives, a flag changes) must not erase that answer, so the
+  // stored code survives an empty rule pass until the rules do better.
+  if (!detection && row.otp_code) {
+    setMessageOtp(messageId, row.otp_code, row.otp_confidence, fingerprint);
+    return { code: row.otp_code, confidence: row.otp_confidence, fingerprint };
+  }
+
+  setMessageOtp(messageId, detection?.code ?? null, detection?.confidence ?? 0, fingerprint);
+  return { code: detection?.code ?? null, confidence: detection?.confidence ?? 0, fingerprint };
 }
 
 export function deleteFromIndex(messageId: number): void {

@@ -55,6 +55,13 @@
     "star": {
       "remove": "Remove star",
       "add": "Star"
+    },
+    "otp": {
+      "label": "Verification code",
+      "copy": "Copy",
+      "copied": "Copied",
+      "stale": "Older than an hour — it may already have expired",
+      "dismiss": "Not a code"
     }
   }
 }

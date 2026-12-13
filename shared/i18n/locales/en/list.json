@@ -23,7 +23,9 @@
     },
     "row": {
       "selectAria": "Select “{{subject}}”",
-      "flagAlt": "Flag"
+      "flagAlt": "Flag",
+      "otpCopy": "Copy code {{code}}",
+      "otpCopied": "Copied"
     },
     "loadMore": "Load more ({{loaded}}/{{total}})",
     "menu": {

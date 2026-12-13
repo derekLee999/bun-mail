@@ -114,6 +114,16 @@ export function buildNewMailNotification(
   const newest = rows.slice(0, 3);
   if (added <= 1 && newest.length === 1) {
     const row = newest[0];
+    const isCode = row.otp_code && row.otp_confidence >= 2;
+    // A code is the whole point of the mail, and the banner is the one place
+    // it can be read without switching back to the app.
+    if (isCode) {
+      return {
+        title: senderLabel(row),
+        body: truncate(`${subjectLabel(row)} · ${t("server.notify.otp", { code: row.otp_code! })}`),
+        sound,
+      };
+    }
     const snippet = row.snippet?.replace(/\s+/g, " ").trim();
     const body = snippet ? `${subjectLabel(row)} — ${snippet}` : subjectLabel(row);
     return { title: senderLabel(row), body: truncate(body), sound };

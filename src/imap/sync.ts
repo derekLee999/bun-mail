@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { MailboxRole, Participant } from "../../shared/types.ts";
 import { ATTACHMENTS_DIR } from "../config.ts";
+import { enrichOtpWithAi } from "../otp.ts";
 import { getDb } from "../db/index.ts";
 import {
   addAttachment,
@@ -280,6 +281,9 @@ export function ingestMessage(input: IngestInput): number {
   });
 
   indexMessage(id);
+  // The rules read the snippet above; a model gets a say only when they read
+  // nothing and the body turns up later.
+  void enrichOtpWithAi(id).catch(() => {});
   recomputeThread(threadId);
   return id;
 }
@@ -683,6 +687,7 @@ export async function fetchAndStoreBody(
   }
 
   indexMessage(row.id);
+  void enrichOtpWithAi(row.id).catch(() => {});
   recomputeThread(row.thread_id);
   return { html: parsed.html, text: parsed.text };
 }

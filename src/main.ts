@@ -115,6 +115,7 @@ import {
   saveNotificationSettings,
   sendTestNotification,
 } from "./notifications.ts";
+import { dismissOtpForMessage, enrichOtpWithAi } from "./otp.ts";
 import {
   isCustomProvider,
   isOAuthProvider,
@@ -501,6 +502,9 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       isTrash: Boolean(row.is_trash),
       isSpam: Boolean(row.is_spam),
       latestMessageId: row.latest_message_id ?? null,
+      otpCode: row.otp_code ?? null,
+      otpConfidence: row.otp_confidence ?? 0,
+      otpDate: row.otp_date ?? null,
     };
   }
 
@@ -536,6 +540,8 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       isDraft: Boolean(row.is_draft),
       bodyState: row.body_state,
       showImages: Boolean(row.show_images),
+      otpCode: row.otp_code ?? null,
+      otpConfidence: row.otp_confidence ?? 0,
       body: null,
       attachments: listAttachments(row.id).map((att) => ({
         id: att.id,
@@ -1750,7 +1756,31 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
         const cached = getMessageBody(messageId);
         if (cached) return json(cached, 200, cors);
         const body = await manager.loadBody(row.account_id, messageId);
+        // The code is often only in the body. That read just taught the row
+        // something the open reader does not have yet, so tell the UI to pull
+        // the message again instead of leaving the bar empty.
+        const after = getMessageRow(messageId);
+        if (after?.otp_code && !row.otp_code) {
+          broadcast({ type: "thread", accountId: row.account_id, threadId: row.thread_id });
+        }
+        // A model may still be able to read a body the rules could not.
+        void enrichOtpWithAi(messageId)
+          .then((found) => {
+            if (!found) return;
+            broadcast({ type: "thread", accountId: row.account_id, threadId: row.thread_id });
+          })
+          .catch(() => {});
         return json(body, 200, cors);
+      }
+
+      // "This is not a code": the sender's mail of this shape stops being read
+      // for codes, and every copy already stored loses its code.
+      const otpDismissMatch = pathname.match(/^\/api\/messages\/(\d+)\/otp\/dismiss$/);
+      if (otpDismissMatch && method === "POST") {
+        const messageId = Number(otpDismissMatch[1]);
+        dismissOtpForMessage(messageId);
+        broadcast({ type: "mail", accountId: getMessageRow(messageId)?.account_id });
+        return json({ ok: true }, 200, cors);
       }
 
       const draftContentMatch = pathname.match(/^\/api\/messages\/(\d+)\/draft$/);

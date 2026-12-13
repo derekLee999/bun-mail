@@ -13,6 +13,7 @@ import {
   modelsEndpoint,
   parseAiStore,
   parseAiTranslations,
+  parseOtpReply,
   resetAiProbe,
   setAiStorage,
   testAiConnection,
@@ -1037,5 +1038,26 @@ describe("model listing", () => {
       params: { status: 401, detail: "Authentication Fails" },
       upstreamStatus: 401,
     });
+  });
+});
+
+describe("code extraction replies", () => {
+  test("reads the code out of a clean JSON answer", () => {
+    expect(parseOtpReply('{"code":"482913"}')).toBe("482913");
+    expect(parseOtpReply('```json\n{"code": " KKAGLQ "}\n```')).toBe("KKAGLQ");
+  });
+
+  test("keeps a grouped or prefixed code as one token", () => {
+    expect(parseOtpReply('{"code":"123 456"}')).toBe("123456");
+    expect(parseOtpReply('{"code":"G-739104"}')).toBe("G-739104");
+  });
+
+  test("answers that carry no usable code count as nothing", () => {
+    expect(parseOtpReply('{"code":null}')).toBeNull();
+    expect(parseOtpReply('{"code":""}')).toBeNull();
+    expect(parseOtpReply('{"code":"please check the email"}')).toBeNull();
+    expect(parseOtpReply('{"code":"1234567890123"}')).toBeNull();
+    expect(parseOtpReply('{"code":"abc"}')).toBeNull();
+    expect(parseOtpReply("no json here")).toBeNull();
   });
 });

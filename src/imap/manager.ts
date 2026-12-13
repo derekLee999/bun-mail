@@ -100,6 +100,7 @@ import { attachmentParts } from "./structure.ts";
 import { AppError, toNotice } from "../errors.ts";
 import { t } from "../i18n.ts";
 import { errorMessage, log, makeSnippet, sleep, withTimeout } from "../util.ts";
+import { enrichOtpWithAi } from "../otp.ts";
 import { notifyNewMail } from "../notifications.ts";
 
 /**
@@ -888,6 +889,19 @@ export class AccountRuntime {
             try {
               updateMessageSnippet(row.id, snippet);
               indexMessage(row.id);
+              // The rules just had their one look at this mail; a model only
+              // joins in when they came up empty, and the row is refreshed
+              // once it answers so the code shows up without a reload.
+              void enrichOtpWithAi(row.id)
+                .then((found) => {
+                  if (!found) return;
+                  this.emit({
+                    type: "thread",
+                    accountId: this.account.id,
+                    threadId: row.thread_id,
+                  });
+                })
+                .catch(() => {});
               results.push({
                 threadId: row.thread_id,
                 messageId: row.id,

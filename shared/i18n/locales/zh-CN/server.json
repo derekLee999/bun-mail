@@ -5,7 +5,8 @@
       "noSubject": "(无主题)",
       "newMailCount_other": "{{count}} 封新邮件",
       "summaryLine": "{{sender}}：{{subject}}",
-      "test": "这是一条测试通知"
+      "test": "这是一条测试通知",
+      "otp": "验证码 {{code}}"
     },
     "mail": {
       "inlineImage": "[图片]"
