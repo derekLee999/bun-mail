@@ -274,6 +274,9 @@ export default function App() {
   const threadsRef = useRef(threads);
   const selectedRef = useRef(selectedThreadId);
   const anchorRef = useRef(anchorId);
+  const bodiesRef = useRef(bodies);
+  const bodyLoadingRef = useRef(bodyLoading);
+  const bodyErrorsRef = useRef(bodyErrors);
   const syncedMailboxes = useRef(new Set<string>());
   const previewRequested = useRef(new Set<number>());
   /** Latest message ids whose body text was already asked for. */
@@ -300,6 +303,12 @@ export default function App() {
   threadsRef.current = threads;
   selectedRef.current = selectedThreadId;
   anchorRef.current = anchorId;
+  // The body states are read by the loader through refs, so that it keeps
+  // one identity for its whole life. A changing identity would restart the
+  // effect of every message card in the reader on each arriving body.
+  bodiesRef.current = bodies;
+  bodyLoadingRef.current = bodyLoading;
+  bodyErrorsRef.current = bodyErrors;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -597,10 +606,10 @@ export default function App() {
 
   const loadBody = useCallback(
     async (messageId: number, force = false) => {
-      if (bodies[messageId] || bodyLoading[messageId]) return;
+      if (bodiesRef.current[messageId] || bodyLoadingRef.current[messageId]) return;
       // A failed fetch must not be retried by the MessageCard effect forever.
       // The reader shows an inline error with an explicit retry action.
-      if (!force && bodyErrors[messageId]) return;
+      if (!force && bodyErrorsRef.current[messageId]) return;
       setBodyLoading((previous) => ({ ...previous, [messageId]: true }));
       try {
         const body = await api.body(messageId);
@@ -622,7 +631,7 @@ export default function App() {
         });
       }
     },
-    [bodies, bodyErrors, bodyLoading],
+    [],
   );
 
   const retryBody = useCallback(
@@ -634,6 +643,16 @@ export default function App() {
         return next;
       });
       void loadBody(messageId, true);
+    },
+    [loadBody],
+  );
+
+  // The reader's message cards run an effect on this callback. A new
+  // function on every render would restart that effect for every card each
+  // time a body arrives.
+  const onLoadBody = useCallback(
+    (messageId: number) => {
+      void loadBody(messageId);
     },
     [loadBody],
   );
@@ -2198,7 +2217,7 @@ export default function App() {
           bodies={bodies}
           bodyLoading={bodyLoading}
           bodyErrors={bodyErrors}
-            onLoadBody={(messageId) => void loadBody(messageId)}
+          onLoadBody={onLoadBody}
           onRetryBody={retryBody}
           onToggleStar={(message) => void toggleStar(message)}
           onToggleUnread={(message) => void toggleUnread(message)}

@@ -107,6 +107,10 @@ CREATE INDEX IF NOT EXISTS message_message_id ON message(account_id, message_id)
 CREATE INDEX IF NOT EXISTS message_mailbox_unread ON message(account_id, mailbox_path, is_unread);
 CREATE INDEX IF NOT EXISTS message_inbox_unread ON message(account_id, in_inbox, is_unread);
 CREATE INDEX IF NOT EXISTS message_mailbox_sort ON message(account_id, mailbox_path, sort_date);
+-- The folder view asks which threads hold a message of this folder. Without
+-- this index SQLite looks the folder up and compares thread_id row by row,
+-- which grows with the number of messages in the mailbox.
+CREATE INDEX IF NOT EXISTS message_mailbox_thread ON message(account_id, mailbox_path, thread_id);
 
 CREATE TABLE IF NOT EXISTS message_body (
   message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,

@@ -4,6 +4,35 @@ import { fixedT } from "./i18n-fixed.ts";
 
 export { NO_SUBJECT_SENTINEL };
 
+/**
+ * Formatting the same shape over and over is common: every thread row shows a
+ * date, and the reader shows one per message. Building an `Intl` object costs
+ * about 80 times more than using a ready one, so the objects are built once
+ * per locale and kept.
+ */
+const listFormatters = new Map<Locale, Intl.ListFormat>();
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function listFormatter(locale: Locale): Intl.ListFormat {
+  let formatter = listFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.ListFormat(locale, { style: "long", type: "conjunction" });
+    listFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+/** One formatter per locale and date shape; the key names the shape. */
+function dateFormatter(locale: Locale, shape: string, options: Intl.DateTimeFormatOptions) {
+  const key = `${locale}|${shape}`;
+  let formatter = dateFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    dateFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function listDate(iso: string, locale: Locale): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
@@ -13,34 +42,37 @@ export function listDate(iso: string, locale: Locale): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+    return dateFormatter(locale, "time", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
   }
   const diffDays = (now.getTime() - date.getTime()) / 86_400_000;
   if (diffDays < 7 && diffDays >= 0) {
-    return date.toLocaleDateString(locale, { weekday: "short" });
+    return dateFormatter(locale, "weekday", { weekday: "short" }).format(date);
   }
   if (date.getFullYear() === now.getFullYear()) {
-    return date.toLocaleDateString(locale, { month: "numeric", day: "numeric" });
+    return dateFormatter(locale, "monthday", { month: "numeric", day: "numeric" }).format(date);
   }
-  return date.toLocaleDateString(locale, {
+  return dateFormatter(locale, "ymd", {
     year: "numeric",
     month: "numeric",
     day: "numeric",
-  });
+  }).format(date);
 }
 
 export function fullDate(iso: string | null | undefined, locale: Locale): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString(locale, {
+  return dateFormatter(locale, "full", {
     year: "numeric",
     month: "long",
     day: "numeric",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
-  });
+  }).format(date);
 }
 
 export function personLabel(person: Participant): string {
@@ -61,7 +93,7 @@ export function initialsFor(person: Participant): string {
 /** Names in a list: Chinese enumeration commas, an English list otherwise. */
 export function joinNames(labels: string[], locale: Locale): string {
   if (locale === "zh-CN") return labels.join("、");
-  return new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(labels);
+  return listFormatter(locale).format(labels);
 }
 
 export function participantsLabel(people: Participant[], max = 3, locale: Locale): string {
