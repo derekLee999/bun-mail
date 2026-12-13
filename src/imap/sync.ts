@@ -536,42 +536,106 @@ export async function fetchReplyTo(
   return parseAddressList(headers["reply-to"]);
 }
 
+/**
+ * The parts tried for a list preview, best first. Part "1" covers most
+ * text/plain and text/html messages. "1.1" is the common text/plain leaf
+ * inside multipart/alternative. "TEXT" is the last resort.
+ */
+const PREVIEW_PARTS = ["1", "1.1", "TEXT"];
+/** Bytes asked for per part; a preview never needs more. */
+const PREVIEW_LENGTH = 1_600;
+/**
+ * UIDs per FETCH. A command line stays well below the 1000 octets every
+ * server has to accept, even with ten-digit UIDs.
+ */
+const PREVIEW_BATCH = 50;
+
+const previewQuery = (key: string) => ({
+  bodyParts: [{ key, start: 0, maxLength: PREVIEW_LENGTH }],
+});
+
 export async function fetchPreview(
   client: ImapFlow,
   row: MessageRow,
 ): Promise<string> {
-  const partial = (key: string) => ({
-    bodyParts: [{ key, start: 0, maxLength: 1_600 }],
-  });
+  const previews = await fetchPreviews(client, [row]);
+  return previews.get(row.id) ?? "";
+}
 
-  // Part "1" covers most text/plain and text/html messages. "1.1" is the
-  // common text/plain leaf inside multipart/alternative.
-  for (const key of ["1", "1.1"]) {
+/**
+ * Reads the list previews of several messages of one mailbox.
+ *
+ * Asking for one message at a time costs up to three round trips per message,
+ * so a list of 80 costs up to 240. Asking for the same part of many messages
+ * at once costs one round trip per part whatever the number of messages, and
+ * a message only moves on to the next part when the previous one gave nothing.
+ *
+ * Returns the preview per message id; messages without usable text are absent.
+ */
+export async function fetchPreviews(
+  client: ImapFlow,
+  rows: MessageRow[],
+): Promise<Map<number, string>> {
+  const previews = new Map<number, string>();
+  let pending = rows;
+  for (const key of PREVIEW_PARTS) {
+    if (!pending.length) break;
+    const parts = await fetchPartialParts(client, pending, key);
+    const next: MessageRow[] = [];
+    for (const row of pending) {
+      const part = parts.get(row.uid);
+      const preview = part ? extractPreview(part) : "";
+      if (preview) previews.set(row.id, preview);
+      else next.push(row);
+    }
+    pending = next;
+  }
+  return previews;
+}
+
+/** Fetches one part of many messages, chunked; returns the bytes per UID. */
+async function fetchPartialParts(
+  client: ImapFlow,
+  rows: MessageRow[],
+  key: string,
+): Promise<Map<number, Buffer>> {
+  const parts = new Map<number, Buffer>();
+  const query = previewQuery(key);
+  // imapflow answers with the section name in lower case ("text" for TEXT),
+  // whatever case the request used.
+  const answered = key.toLowerCase();
+  for (let index = 0; index < rows.length; index += PREVIEW_BATCH) {
+    const batch = rows.slice(index, index + PREVIEW_BATCH);
     try {
-      const message = await client.fetchOne(row.uid, partial(key), { uid: true });
-      const part = message ? message.bodyParts?.get(key) : undefined;
-      if (part) {
-        const preview = extractPreview(part);
-        if (preview) return preview;
+      const messages = await client.fetchAll(
+        batch.map((row) => row.uid),
+        query,
+        { uid: true },
+      );
+      for (const message of messages) {
+        // A part the message does not have comes back as NIL, which is false here.
+        const part = message.bodyParts?.get(answered);
+        if (message.uid && part) parts.set(message.uid, part);
       }
-    } catch {
-      // the part does not exist for this message; try the next one
+    } catch (error) {
+      // A server that refuses the part for one message fails the whole
+      // command. Asking one message at a time then loses only that message.
+      log(
+        "imap",
+        `preview batch (${key}, ${batch.length} messages) failed: ${errorMessage(error)}`,
+      );
+      for (const row of batch) {
+        try {
+          const message = await client.fetchOne(row.uid, query, { uid: true });
+          const part = message ? message.bodyParts?.get(answered) : undefined;
+          if (part) parts.set(row.uid, part);
+        } catch {
+          // the part does not exist for this message; the next part is tried
+        }
+      }
     }
   }
-
-  try {
-    const message = await client.fetchOne(
-      row.uid,
-      { bodyParts: [{ key: "TEXT", start: 0, maxLength: 1_600 }] },
-      { uid: true },
-    );
-    const part = message ? message.bodyParts?.get("TEXT") : undefined;
-    if (part) return extractPreview(part);
-  } catch {
-    // no usable text part
-  }
-
-  return "";
+  return parts;
 }
 
 export async function fetchAndStoreBody(

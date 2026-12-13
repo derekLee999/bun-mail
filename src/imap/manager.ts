@@ -68,6 +68,7 @@ import {
 import {
   fetchAndStoreBody,
   fetchPreview,
+  fetchPreviews,
   fetchReplyTo,
   ingestMessage,
   mailboxRole,
@@ -879,10 +880,12 @@ export class AccountRuntime {
         if (this.stopped) break;
         const lock = await client.getMailboxLock(path);
         try {
+          // One round trip per part for the whole folder, not per message.
+          const previews = await fetchPreviews(client, group);
           for (const row of group) {
+            const snippet = previews.get(row.id);
+            if (!snippet) continue;
             try {
-              const snippet = await fetchPreview(client, row);
-              if (!snippet) continue;
               updateMessageSnippet(row.id, snippet);
               indexMessage(row.id);
               results.push({
