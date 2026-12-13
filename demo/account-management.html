@@ -1,0 +1,2055 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bun Mail · 账号管理（布局 Demo）</title>
+    <style>
+      :root {
+        --bg: #f4f4f2;
+        --text: #1d1d1b;
+        --muted: #6f6f68;
+        --faint: #9a9a92;
+        --accent: #2f6ff0;
+        --accent-soft: #e8eefc;
+        --danger: #c93b3b;
+        --border: #e2e2de;
+        --hairline: rgba(0, 0, 0, 0.07);
+        --hairline-soft: rgba(0, 0, 0, 0.05);
+        --glass: rgb(250 250 252 / 0.56);
+        --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+          "Helvetica Neue", "Segoe UI", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+      }
+
+      body {
+        margin: 0;
+        font-family: var(--font);
+        font-size: 13px;
+        color: var(--text);
+        background: radial-gradient(
+            1100px 620px at 18% -12%,
+            #dde7fa 0%,
+            transparent 58%
+          ),
+          radial-gradient(900px 520px at 92% 112%, #e8e2f6 0%, transparent 55%),
+          var(--bg);
+        -webkit-font-smoothing: antialiased;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: 0;
+        padding: 0;
+        cursor: pointer;
+      }
+
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 6px 9px;
+        outline: none;
+      }
+
+      input:focus,
+      select:focus,
+      textarea:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+      }
+
+      svg {
+        flex: none;
+      }
+
+      /* ---------------------------------------------------------- settings shell */
+
+      .settings-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: rgba(14, 14, 18, 0.16);
+      }
+
+      .settings-overlay-blur {
+        position: absolute;
+        inset: 0;
+        -webkit-backdrop-filter: blur(4px) saturate(115%);
+        backdrop-filter: blur(4px) saturate(115%);
+      }
+
+      .settings-modal {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        width: 940px;
+        max-width: 100%;
+        height: min(660px, calc(100vh - 72px));
+        border-radius: 18px;
+        overflow: hidden;
+        background: var(--glass);
+        -webkit-backdrop-filter: blur(24px) saturate(115%);
+        backdrop-filter: blur(24px) saturate(115%);
+        box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08),
+          0 1px 3px rgba(0, 0, 0, 0.08), 0 42px 110px rgba(12, 12, 18, 0.28);
+      }
+
+      .settings-header {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin: 0;
+        padding: 18px 22px 15px;
+        border-bottom: 1px solid var(--hairline);
+      }
+
+      .modal-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .modal-title h2 {
+        margin: 0;
+        font-size: 17px;
+        letter-spacing: -0.24px;
+      }
+
+      .settings-mark {
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        border-radius: 9px;
+        background: linear-gradient(160deg, #6ea2ff 0%, #2f6ff0 100%);
+        color: #fff;
+        box-shadow: 0 3px 10px rgba(47, 111, 240, 0.32),
+          0 1px 0 rgba(255, 255, 255, 0.35) inset;
+      }
+
+      .icon-button {
+        display: inline-grid;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+        color: var(--muted);
+      }
+
+      .icon-button:hover {
+        background: rgba(0, 0, 0, 0.05);
+        color: var(--text);
+      }
+
+      .settings-body {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+
+      .settings-nav {
+        flex: none;
+        width: 182px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding: 12px 10px;
+        border-right: 1px solid var(--hairline-soft);
+        background: rgba(0, 0, 0, 0.025);
+      }
+
+      .settings-nav-item {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 9px;
+        text-align: left;
+        font-size: 12.5px;
+        color: var(--muted);
+        transition: background 0.14s ease, color 0.14s ease;
+      }
+
+      .settings-nav-item:hover {
+        background: rgba(0, 0, 0, 0.045);
+      }
+
+      .settings-nav-item.active {
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        color: var(--text);
+        font-weight: 600;
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+      }
+
+      .settings-nav-item.active svg {
+        color: var(--accent);
+      }
+
+      .settings-panel {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 18px 22px 20px;
+        overflow: hidden;
+      }
+
+      /* ------------------------------------------------------------ panel head */
+
+      .panel-head {
+        flex: none;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .panel-title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+
+      .panel-hint {
+        margin: 4px 0 0;
+        color: var(--faint);
+        font-size: 11.5px;
+        line-height: 1.5;
+      }
+
+      /* ------------------------------------------------------- master / detail */
+
+      .master {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: 212px minmax(0, 1fr);
+        gap: 14px;
+      }
+
+      .account-col {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        gap: 8px;
+      }
+
+      .list-card {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.46);
+        border: 1px solid var(--hairline-soft);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+        overflow: hidden;
+      }
+
+      .list-head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 12px 8px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: var(--faint);
+      }
+
+      .account-list {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 7px 8px;
+      }
+
+      .account-item {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        padding: 8px 8px;
+        border-radius: 10px;
+        text-align: left;
+        transition: background 0.14s ease;
+      }
+
+      .account-item:hover {
+        background: rgba(0, 0, 0, 0.035);
+      }
+
+      .account-item.active {
+        background: color-mix(in srgb, var(--accent) 13%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+      }
+
+      .account-item .meta {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+
+      .account-item .name {
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .account-item .email {
+        font-size: 11px;
+        color: var(--faint);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .account-item .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        margin-left: auto;
+        background: #34a853;
+      }
+
+      .account-item .dot.warn {
+        background: #d9a021;
+      }
+
+      .avatar {
+        flex: none;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: hidden;
+        user-select: none;
+      }
+
+      .avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      /* --------------------------------------------------------------- detail */
+
+      .detail {
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .detail-head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .detail-head .meta {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .detail-head .name {
+        font-size: 13.5px;
+        font-weight: 650;
+      }
+
+      .detail-head .sub {
+        font-size: 11.5px;
+        color: var(--faint);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .chip {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        color: var(--muted);
+        background: rgba(0, 0, 0, 0.045);
+      }
+
+      .chip .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #34a853;
+      }
+
+      .tabs {
+        flex: none;
+        display: flex;
+        gap: 2px;
+        width: max-content;
+        padding: 3px;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.07);
+        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.07),
+          0 1px 0 rgba(255, 255, 255, 0.55);
+      }
+
+      .tab {
+        padding: 6px 14px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        color: var(--muted);
+        transition: color 0.14s ease, background 0.14s ease;
+      }
+
+      .tab:hover {
+        color: var(--text);
+      }
+
+      .tab.active {
+        background: #fff;
+        color: var(--accent);
+        font-weight: 600;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+      }
+
+      .detail-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding-right: 4px;
+        padding-bottom: 4px;
+      }
+
+      /* ----------------------------------------------------------- glass groups */
+
+      .group + .group {
+        margin-top: 18px;
+      }
+
+      .group-title {
+        margin: 0 0 8px;
+        padding-left: 2px;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: var(--faint);
+      }
+
+      .group-glass {
+        border-radius: 14px;
+        padding: 2px 14px;
+        background: rgba(255, 255, 255, 0.5);
+        border: 1px solid var(--hairline-soft);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 11px 0;
+      }
+
+      .row + .row {
+        border-top: 1px solid var(--hairline);
+      }
+
+      .row-copy {
+        display: flex;
+        min-width: 0;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .row-label {
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+
+      .row-hint {
+        color: var(--faint);
+        font-size: 11.5px;
+        line-height: 1.45;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      .field input {
+        width: 210px;
+        font-size: 12.5px;
+        color: var(--text);
+      }
+
+      .field.wide input {
+        width: 100%;
+      }
+
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      /* -------------------------------------------------------------- buttons */
+
+      .btn {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 999px;
+        font-size: 12.5px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        background: rgba(255, 255, 255, 0.55);
+        border: 1px solid var(--hairline);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06),
+          inset 0 1px 0 rgba(255, 255, 255, 0.75);
+        color: var(--text);
+      }
+
+      .btn:hover {
+        background: rgba(255, 255, 255, 0.78);
+      }
+
+      .btn.primary {
+        background: linear-gradient(180deg, #4f8cff 0%, #2f6ff0 100%);
+        color: #fff;
+        border-color: transparent;
+        box-shadow: 0 2px 8px rgba(47, 111, 240, 0.32),
+          inset 0 1px 0 rgba(255, 255, 255, 0.3);
+      }
+
+      .btn.primary:hover {
+        background: linear-gradient(180deg, #5f97ff 0%, #3a79f5 100%);
+      }
+
+      .btn.danger {
+        color: var(--danger);
+        background: rgba(201, 59, 59, 0.08);
+        border-color: rgba(201, 59, 59, 0.22);
+      }
+
+      .btn.ghost {
+        background: transparent;
+        border-color: transparent;
+        box-shadow: none;
+        color: var(--muted);
+      }
+
+      .btn.ghost:hover {
+        background: rgba(0, 0, 0, 0.05);
+        color: var(--text);
+      }
+
+      .btn.small {
+        height: 24px;
+        padding: 0 9px;
+        font-size: 11.5px;
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+
+      /* --------------------------------------------------------------- switch */
+
+      .switch {
+        position: relative;
+        flex: none;
+        width: 40px;
+        height: 24px;
+        padding: 0;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.16);
+        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.1),
+          0 1px 0 rgba(255, 255, 255, 0.65);
+        transition: background 0.18s ease;
+      }
+
+      .switch .thumb {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.26);
+        transition: transform 0.2s cubic-bezier(0.3, 0.9, 0.3, 1);
+      }
+
+      .switch[aria-checked="true"] {
+        background: linear-gradient(180deg, #4f8cff 0%, #2f6ff0 100%);
+        box-shadow: inset 0 1px 2px rgba(18, 58, 150, 0.22),
+          0 1px 0 rgba(255, 255, 255, 0.35);
+      }
+
+      .switch[aria-checked="true"] .thumb {
+        transform: translateX(16px);
+      }
+
+      /* --------------------------------------------------------------- select */
+
+      .select {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .select select {
+        appearance: none;
+        min-width: 150px;
+        padding-right: 26px;
+        font-size: 12.5px;
+        background: rgba(255, 255, 255, 0.7);
+      }
+
+      .select svg {
+        position: absolute;
+        right: 8px;
+        pointer-events: none;
+        color: var(--faint);
+      }
+
+      /* ---------------------------------------------------------- folder tree */
+
+      .folder-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 0;
+        position: relative;
+      }
+
+      .folder-row + .folder-row {
+        border-top: 1px solid var(--hairline-soft);
+      }
+
+      .folder-row .folder-name {
+        font-size: 12.5px;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .folder-row .folder-name.child {
+        color: var(--muted);
+      }
+
+      .folder-row .spacer {
+        flex: 1;
+      }
+
+      .folder-tag {
+        flex: none;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        color: var(--faint);
+        background: rgba(0, 0, 0, 0.05);
+      }
+
+      .folder-tag.count {
+        color: var(--muted);
+        background: rgba(47, 111, 240, 0.12);
+      }
+
+      .folder-row .mini {
+        flex: none;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        color: var(--muted);
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: rgba(255, 255, 255, 0.6);
+        border: 1px solid var(--hairline-soft);
+      }
+
+      .folder-row .mini:hover {
+        color: var(--text);
+        background: #fff;
+      }
+
+      .folder-row .mini.locked {
+        color: var(--faint);
+        background: transparent;
+        border-color: transparent;
+        cursor: default;
+      }
+
+      .folder-icon {
+        flex: none;
+        display: grid;
+        place-items: center;
+        color: var(--accent);
+      }
+
+      .folder-icon.locked {
+        color: var(--faint);
+      }
+
+      .tree-indent {
+        flex: none;
+        display: flex;
+        align-items: center;
+      }
+
+      .rule-note {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+        padding: 9px 11px;
+        border-radius: 10px;
+        font-size: 11.5px;
+        line-height: 1.5;
+        color: var(--muted);
+        background: rgba(47, 111, 240, 0.07);
+        border: 1px solid rgba(47, 111, 240, 0.12);
+      }
+
+      .rule-note svg {
+        margin-top: 1px;
+        color: var(--accent);
+      }
+
+      /* -------------------------------------------------------------- new row */
+
+      .new-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 0;
+        border-top: 1px solid var(--hairline);
+      }
+
+      .new-row input {
+        flex: 1;
+        min-width: 0;
+        font-size: 12.5px;
+      }
+
+      /* ------------------------------------------------------------ signatures */
+
+      .sig-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 0;
+      }
+
+      .sig-row + .sig-row {
+        border-top: 1px solid var(--hairline);
+      }
+
+      .sig-row .meta {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .sig-row .name {
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+
+      .sig-row .preview {
+        font-size: 11.5px;
+        color: var(--faint);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .sig-editor {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 0;
+      }
+
+      .sig-editor textarea {
+        width: 100%;
+        resize: vertical;
+        font-size: 12.5px;
+        line-height: 1.5;
+      }
+
+      .sig-editor .actions {
+        justify-content: flex-end;
+      }
+
+      /* --------------------------------------------------------------- danger */
+
+      .danger-zone {
+        border-radius: 14px;
+        padding: 2px 14px;
+        background: rgba(201, 59, 59, 0.05);
+        border: 1px solid rgba(201, 59, 59, 0.16);
+      }
+
+      /* --------------------------------------------------------------- dialog */
+
+      .dialog-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: auto;
+        display: grid;
+        place-items: center;
+        background: rgba(14, 14, 18, 0.22);
+        -webkit-backdrop-filter: blur(3px);
+        backdrop-filter: blur(3px);
+      }
+
+      .dialog {
+        width: 340px;
+        border-radius: 16px;
+        padding: 18px 20px 16px;
+        background: rgb(252 252 253 / 0.9);
+        -webkit-backdrop-filter: blur(24px);
+        backdrop-filter: blur(24px);
+        box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08),
+          0 30px 80px rgba(12, 12, 18, 0.3);
+      }
+
+      .dialog h3 {
+        margin: 0 0 6px;
+        font-size: 14px;
+      }
+
+      .dialog p {
+        margin: 0 0 16px;
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+
+      .dialog .actions {
+        justify-content: flex-end;
+      }
+
+      /* ----------------------------------------------------------- floating menu */
+
+      #layer {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        pointer-events: none;
+      }
+
+      .menu-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        pointer-events: auto;
+      }
+
+      .menu {
+        position: absolute;
+        z-index: 1;
+        pointer-events: auto;
+        min-width: 208px;
+        max-width: 280px;
+        padding: 6px;
+        border-radius: 12px;
+        background: rgb(250 250 252 / 0.92);
+        -webkit-backdrop-filter: blur(24px) saturate(140%);
+        backdrop-filter: blur(24px) saturate(140%);
+        box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.09),
+          0 16px 40px rgba(12, 12, 18, 0.22);
+      }
+
+      .menu-note {
+        padding: 6px 9px 8px;
+        font-size: 11px;
+        line-height: 1.45;
+        color: var(--faint);
+        border-bottom: 1px solid var(--hairline-soft);
+        margin-bottom: 4px;
+      }
+
+      .menu-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 7px 9px;
+        border-radius: 8px;
+        text-align: left;
+        font-size: 12.5px;
+        color: var(--text);
+      }
+
+      .menu-item:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+
+      .menu-item:disabled {
+        color: var(--faint);
+        cursor: default;
+      }
+
+      .menu-item .why {
+        margin-left: auto;
+        font-size: 10.5px;
+        color: var(--faint);
+        white-space: nowrap;
+      }
+
+      .menu-item.danger {
+        color: var(--danger);
+      }
+
+      .menu-item .indent {
+        display: inline-block;
+        width: 14px;
+        flex: none;
+      }
+
+      /* ---------------------------------------------------------------- toast */
+
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 26px;
+        transform: translateX(-50%);
+        z-index: 60;
+        padding: 9px 16px;
+        border-radius: 999px;
+        font-size: 12.5px;
+        color: #fff;
+        background: rgba(28, 28, 30, 0.9);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+      }
+
+      .placeholder {
+        flex: 1;
+        display: grid;
+        place-items: center;
+        border-radius: 14px;
+        border: 1px dashed var(--hairline);
+        color: var(--faint);
+        font-size: 12.5px;
+      }
+
+      .muted {
+        color: var(--faint);
+      }
+
+      .saved {
+        font-size: 11.5px;
+        color: #34a853;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="settings-overlay">
+      <div class="settings-overlay-blur"></div>
+
+      <div class="settings-modal" role="dialog" aria-modal="true" aria-label="设置">
+        <header class="settings-header">
+          <div class="modal-title">
+            <span class="settings-mark" id="mark-icon"></span>
+            <h2>设置</h2>
+          </div>
+          <button class="icon-button" type="button" aria-label="关闭" id="close-btn"></button>
+        </header>
+
+        <div class="settings-body">
+          <nav class="settings-nav" id="nav" aria-label="设置分类"></nav>
+          <div class="settings-panel" id="panel"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="layer"></div>
+
+    <script>
+      // ----------------------------------------------------------------- icons
+      const svg = (path, size = 16) =>
+        `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+
+      const ICON = {
+        gear: `<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6h.09A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`,
+        sliders: `<path d="M4 6h10"/><path d="M18 6h2"/><circle cx="16" cy="6" r="2"/><path d="M4 12h4"/><path d="M12 12h8"/><circle cx="10" cy="12" r="2"/><path d="M4 18h10"/><path d="M18 18h2"/><circle cx="16" cy="18" r="2"/>`,
+        translate: `<path d="M4 5h9"/><path d="M8.5 3v2"/><path d="M11 5c0 4-3 7-7 8"/><path d="M6 10c1.2 2.2 3.3 3.8 6 4.5"/><path d="M13 20l4.2-9 4.2 9"/><path d="M14.6 17h5.2"/>`,
+        user: `<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>`,
+        link: `<path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 19V8a1.5 1.5 0 0 1 1.5-1.5H11"/>`,
+        close: `<path d="M6 6l12 12"/><path d="M18 6L6 18"/>`,
+        plus: `<path d="M12 5v14"/><path d="M5 12h14"/>`,
+        trash: `<path d="M4 7h16"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M6.5 7l.8 12.1A1.5 1.5 0 0 0 8.8 20.5h6.4a1.5 1.5 0 0 0 1.5-1.4L17.5 7"/>`,
+        edit: `<path d="M4 20h4l10-10a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/>`,
+        camera: `<path d="M4 8.5h3l1.5-2.5h7L17 8.5h3a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.2"/>`,
+        folder: `<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h3.6l1.6 2H19a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>`,
+        inbox: `<path d="M4 13h4l1.5 2.5h5L16 13h4"/><path d="M4 13l2-6.5A1.5 1.5 0 0 1 7.4 5.5h9.2A1.5 1.5 0 0 1 18 6.5L20 13v4.5A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5z"/>`,
+        send: `<path d="M4 12l16-7-7 16-2.5-6.5z"/><path d="M10.5 14.5L20 5"/>`,
+        file: `<path d="M13 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V9z"/><path d="M13 3.5V9h5.5"/>`,
+        archive: `<rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5 8.5v9.5A1.5 1.5 0 0 0 6.5 19.5h11a1.5 1.5 0 0 0 1.5-1.5V8.5"/><path d="M10 12h4"/>`,
+        chevron: `<path d="M6 9.5l6 6 6-6"/>`,
+        move: `<path d="M4 12h11"/><path d="M11 8l4 4-4 4"/><path d="M19 5v14"/>`,
+        lock: `<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>`,
+        info: `<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.8v.2"/>`,
+        check: `<path d="M5 12.5l4.5 4.5L19 7"/>`,
+        back: `<path d="M10 7l-4 5 4 5"/><path d="M6 12h12"/>`,
+      };
+
+      // ----------------------------------------------------------------- state
+      const state = {
+        nav: "accounts",
+        accountId: "acc-1",
+        tab: "profile",
+        belowQuote: false,
+        editingSignatureId: null,
+        newFolder: "",
+        newSignature: "",
+        targets: {},
+        accounts: [
+          {
+            id: "acc-1",
+            email: "zhangsan@gmail.com",
+            displayName: "张三",
+            senderName: "张三",
+            provider: "Gmail",
+            color: "#2f6ff0",
+            status: "idle",
+            statusText: "同步正常 · 3 分钟前",
+            avatar: null,
+            defaults: { new: "sig-2", reply: "sig-1" },
+            folders: [
+              { id: "f-1", name: "收件箱", role: "inbox", locked: true, unread: 12, children: [] },
+              { id: "f-2", name: "已发送", role: "sent", locked: true, children: [] },
+              { id: "f-3", name: "草稿箱", role: "drafts", locked: true, unread: 2, children: [] },
+              {
+                id: "f-4",
+                name: "工作",
+                role: "custom",
+                children: [
+                  { id: "f-4-1", name: "2024 报价", role: "custom", children: [] },
+                  { id: "f-4-2", name: "合同", role: "custom", children: [] },
+                ],
+              },
+              { id: "f-5", name: "账单", role: "custom", children: [] },
+              { id: "f-6", name: "归档箱", role: "custom", children: [] },
+            ],
+          },
+          {
+            id: "acc-2",
+            email: "work@163.com",
+            displayName: "工作邮箱",
+            senderName: "李四",
+            provider: "163 邮箱",
+            color: "#d95f36",
+            status: "warn",
+            statusText: "需要重新授权",
+            avatar: null,
+            defaults: { new: "", reply: "" },
+            folders: [
+              { id: "g-1", name: "收件箱", role: "inbox", locked: true, unread: 34, children: [] },
+              { id: "g-2", name: "已发送", role: "sent", locked: true, children: [] },
+              { id: "g-3", name: "草稿箱", role: "drafts", locked: true, children: [] },
+              { id: "g-4", name: "项目 A", role: "custom", children: [] },
+              { id: "g-5", name: "项目 B", role: "custom", children: [] },
+            ],
+          },
+          {
+            id: "acc-3",
+            email: "me@outlook.com",
+            displayName: "Outlook",
+            senderName: "拼命宝宝",
+            provider: "Outlook",
+            color: "#1f7ae0",
+            status: "idle",
+            statusText: "同步正常 · 12 分钟前",
+            avatar: null,
+            defaults: { new: "sig-3", reply: "sig-3" },
+            folders: [
+              { id: "h-1", name: "收件箱", role: "inbox", locked: true, unread: 5, children: [] },
+              { id: "h-2", name: "已发送", role: "sent", locked: true, children: [] },
+              { id: "h-3", name: "草稿箱", role: "drafts", locked: true, children: [] },
+              { id: "h-4", name: "订阅", role: "custom", children: [] },
+            ],
+          },
+        ],
+        signatures: [
+          { id: "sig-1", name: "工作签名", text: "张三\n产品经理 · 某某科技\nzhangsan@example.com" },
+          { id: "sig-2", name: "简短签名", text: "张三" },
+          { id: "sig-3", name: "私人签名", text: "祝好\n—— 宝宝" },
+        ],
+      };
+
+      const current = () => state.accounts.find((a) => a.id === state.accountId) || state.accounts[0];
+
+      // -------------------------------------------------------------- helpers
+      const esc = (value) =>
+        String(value).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+      function avatarHtml(account, size) {
+        const style = `width:${size}px;height:${size}px;background:${account.color}`;
+        if (account.avatar) {
+          return `<span class="avatar" style="${style}"><img src="${account.avatar}" alt="" /></span>`;
+        }
+        const initial = (account.displayName || account.email).trim().charAt(0).toUpperCase();
+        return `<span class="avatar" style="${style}">${esc(initial)}</span>`;
+      }
+
+      const FOLDER_ICON = {
+        inbox: ICON.inbox,
+        sent: ICON.send,
+        drafts: ICON.file,
+        archive: ICON.archive,
+        trash: ICON.trash,
+      };
+
+      function folderIcon(folder) {
+        return FOLDER_ICON[folder.role] || ICON.folder;
+      }
+
+      function isTopLevel(account, folderId) {
+        return account.folders.some((f) => f.id === folderId);
+      }
+
+      function findFolder(account, folderId) {
+        for (const folder of account.folders) {
+          if (folder.id === folderId) return { folder, parent: null };
+          for (const child of folder.children) {
+            if (child.id === folderId) return { folder: child, parent: folder };
+          }
+        }
+        return null;
+      }
+
+      // ------------------------------------------------------------- rendering
+      const NAV_ITEMS = [
+        { id: "general", label: "通用设置", icon: ICON.sliders },
+        { id: "translate", label: "翻译设置", icon: ICON.translate },
+        { id: "accounts", label: "账号管理", icon: ICON.user },
+        { id: "outlook", label: "Outlook(未验证)", icon: ICON.link },
+      ];
+
+      function renderNav() {
+        document.getElementById("nav").innerHTML = NAV_ITEMS.map(
+          (item) => `
+            <button type="button" class="settings-nav-item ${
+              state.nav === item.id ? "active" : ""
+            }" data-nav="${item.id}">
+              ${svg(item.icon, 16)}
+              <span>${item.label}</span>
+            </button>`,
+        ).join("");
+      }
+
+      function renderPanel() {
+        const panel = document.getElementById("panel");
+        if (state.nav !== "accounts") {
+          panel.innerHTML = `
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">${NAV_ITEMS.find((i) => i.id === state.nav).label}</h3>
+                <p class="panel-hint">这个 Demo 只实现了「账号管理」页。</p>
+              </div>
+            </div>
+            <div class="placeholder">（未实现）</div>`;
+          return;
+        }
+
+        const account = current();
+        if (!account) {
+          panel.innerHTML = `
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">账号管理</h3>
+                <p class="panel-hint">还没有添加任何邮箱账号。</p>
+              </div>
+              <button type="button" class="btn primary" data-act="add-account">
+                ${svg(ICON.plus, 14)} 添加账号
+              </button>
+            </div>
+            <div class="placeholder">（没有账号，先添加一个）</div>`;
+          return;
+        }
+
+        panel.innerHTML = `
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">账号管理</h3>
+              <p class="panel-hint">管理邮箱账号、每个账号自己的文件夹，以及每个账号的默认签名。</p>
+            </div>
+            <button type="button" class="btn primary" data-act="add-account">
+              ${svg(ICON.plus, 14)} 添加账号
+            </button>
+          </div>
+
+          <div class="master">
+            <div class="account-col">
+              <div class="list-card">
+                <div class="list-head"><span>账号</span><span>${state.accounts.length}</span></div>
+                <div class="account-list">
+                  ${state.accounts.map(renderAccountItem).join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="detail">
+              <div class="detail-head">
+                ${avatarHtml(account, 34)}
+                <div class="meta">
+                  <span class="name">${esc(account.displayName || account.email)}</span>
+                  <span class="sub">${esc(account.email)} · ${esc(account.provider)}</span>
+                </div>
+                <span class="chip"><span class="dot ${
+                  account.status === "warn" ? "warn" : ""
+                }"></span>${esc(account.statusText)}</span>
+              </div>
+
+              <div class="tabs">
+                ${[
+                  { id: "profile", label: "资料" },
+                  { id: "folders", label: "文件夹" },
+                  { id: "signature", label: "签名" },
+                ]
+                  .map(
+                    (tab) =>
+                      `<button type="button" class="tab ${
+                        state.tab === tab.id ? "active" : ""
+                      }" data-tab="${tab.id}">${tab.label}</button>`,
+                  )
+                  .join("")}
+              </div>
+
+              <div class="detail-body">${
+                state.tab === "profile"
+                  ? renderProfile(account)
+                  : state.tab === "folders"
+                    ? renderFolders(account)
+                    : renderSignature(account)
+              }</div>
+            </div>
+          </div>`;
+      }
+
+      function renderAccountItem(account) {
+        return `
+          <button type="button" class="account-item ${
+            account.id === state.accountId ? "active" : ""
+          }" data-account="${account.id}">
+            ${avatarHtml(account, 30)}
+            <span class="meta">
+              <span class="name">${esc(account.displayName || account.email)}</span>
+              <span class="email">${esc(account.email)}</span>
+            </span>
+            <span class="dot ${account.status === "warn" ? "warn" : ""}"></span>
+          </button>`;
+      }
+
+      // ----------------------------------------------------------- profile tab
+      function renderProfile(account) {
+        return `
+          <div class="group">
+            <h4 class="group-title">头像</h4>
+            <div class="group-glass">
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">账号头像</span>
+                  <span class="row-hint">显示在左侧边栏、写信人和账号列表里；不上传服务器。</span>
+                </div>
+                <div class="actions">
+                  ${avatarHtml(account, 40)}
+                  <button type="button" class="btn small" data-act="pick-avatar">
+                    ${svg(ICON.camera, 13)} 选择图片
+                  </button>
+                  ${
+                    account.avatar
+                      ? `<button type="button" class="btn small ghost" data-act="clear-avatar">移除</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h4 class="group-title">名称</h4>
+            <div class="group-glass">
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">账号名称</span>
+                  <span class="row-hint">侧边栏和账号列表里显示的名字。</span>
+                </div>
+                <label class="field">
+                  <input type="text" id="display-name" value="${esc(account.displayName)}" maxlength="60" />
+                </label>
+              </div>
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">发件人名称</span>
+                  <span class="row-hint">收件人看到的 From 名称；留空则使用账号名称。</span>
+                </div>
+                <label class="field">
+                  <input type="text" id="sender-name" value="${esc(account.senderName)}" maxlength="60" />
+                </label>
+              </div>
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">邮箱地址</span>
+                  <span class="row-hint">登录用的地址，修改需要重新授权。</span>
+                </div>
+                <span class="muted" style="font-size: 12.5px">${esc(account.email)}</span>
+              </div>
+              <div class="new-row">
+                <div class="actions">
+                  <button type="button" class="btn primary small" data-act="save-names">保存</button>
+                  <span class="saved" id="saved-hint" hidden>已保存</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h4 class="group-title">危险操作</h4>
+            <div class="danger-zone">
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">移除账号</span>
+                  <span class="row-hint">移除后，本地邮件、附件和该账号的签名选择都会一并删除，且无法恢复。</span>
+                </div>
+                <button type="button" class="btn danger small" data-act="remove-account">
+                  ${svg(ICON.trash, 13)} 移除账号
+                </button>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      // ----------------------------------------------------------- folders tab
+      function renderFolders(account) {
+        return `
+          <div class="group">
+            <h4 class="group-title">文件夹（${esc(account.displayName || account.email)}）</h4>
+            <div class="group-glass">
+              ${account.folders.map((folder) => renderFolderRow(account, folder, null, 0)).join("")}
+              <div class="new-row">
+                <input type="text" id="new-folder" placeholder="新建文件夹名称" value="${esc(
+                  state.newFolder,
+                )}" maxlength="60" />
+                <button type="button" class="btn small primary" data-act="add-folder">
+                  ${svg(ICON.plus, 13)} 新建
+                </button>
+              </div>
+            </div>
+            <div class="rule-note">
+              ${svg(ICON.info, 14)}
+              <span>
+                每个账号的文件夹单独管理。收件箱、已发送、草稿箱固定不动；其余文件夹可以「移入」某个新建的一级文件夹下形成二级文件夹。文件夹最多两级，带子文件夹的一级不能再被移动。
+              </span>
+            </div>
+          </div>
+
+          <div class="group">
+            <h4 class="group-title">邮件移动到哪里</h4>
+            <div class="group-glass">
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">邮件移动目标</span>
+                  <span class="row-hint">
+                    文件夹下面没有二级文件夹时，邮件可以直接移进来；有二级文件夹时，邮件只能移到二级文件夹里。
+                  </span>
+                </div>
+                <button type="button" class="btn small" data-act="open-target-menu">
+                  <span id="target-label">${
+                    state.targets[account.id] || "选择目标文件夹…"
+                  }</span>
+                  ${svg(ICON.chevron, 13)}
+                </button>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      function renderFolderRow(account, folder, parent, depth) {
+        const locked = Boolean(folder.locked);
+        const hasChildren = folder.children.length > 0;
+        const icon = locked ? folderIcon(folder) : ICON.folder;
+        return `
+          <div class="folder-row" data-folder="${folder.id}">
+            <span class="tree-indent" style="width:${depth * 20}px">${
+              depth ? svg(ICON.chevron, 12) : ""
+            }</span>
+            <span class="folder-icon ${locked ? "locked" : ""}">${svg(icon, 15)}</span>
+            <span class="folder-name ${depth ? "child" : ""}">${esc(folder.name)}</span>
+            ${
+              folder.unread
+                ? `<span class="folder-tag count">${folder.unread}</span>`
+                : ""
+            }
+            ${
+              locked
+                ? `<span class="folder-tag">固定</span>`
+                : hasChildren
+                  ? `<span class="folder-tag" title="下面还有子文件夹，移动会产生三级">含 ${folder.children.length} 个子文件夹</span>`
+                  : ""
+            }
+            <span class="spacer"></span>
+            ${
+              locked
+                ? ""
+                : depth
+                  ? `<button type="button" class="mini" data-act="move-out" data-folder="${folder.id}">
+                       ${svg(ICON.back, 12)} 移出
+                     </button>`
+                  : `<button type="button" class="mini" data-act="open-move-menu" data-folder="${folder.id}">
+                       ${svg(ICON.move, 12)} 移入
+                     </button>`
+            }
+            ${
+              locked
+                ? ""
+                : `<button type="button" class="mini" data-act="open-folder-menu" data-folder="${folder.id}">
+                     ${svg(ICON.folder, 12)} 更多
+                   </button>`
+            }
+          </div>
+          ${folder.children
+            .map((child) => renderFolderRow(account, child, folder, depth + 1))
+            .join("")}`;
+      }
+
+      // --------------------------------------------------------- signature tab
+      function renderSignature(account) {
+        const options = [
+          `<option value="">无</option>`,
+          ...state.signatures.map(
+            (sig) =>
+              `<option value="${sig.id}" ${
+                account.defaults.new === sig.id ? "selected" : ""
+              }>${esc(sig.name)}</option>`,
+          ),
+        ].join("");
+        const replyOptions = [
+          `<option value="">无</option>`,
+          ...state.signatures.map(
+            (sig) =>
+              `<option value="${sig.id}" ${
+                account.defaults.reply === sig.id ? "selected" : ""
+              }>${esc(sig.name)}</option>`,
+          ),
+        ].join("");
+
+        return `
+          <div class="group">
+            <h4 class="group-title">当前账号</h4>
+            <div class="group-glass">
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">新邮件默认签名</span>
+                  <span class="row-hint">写新邮件时自动附上的签名。</span>
+                </div>
+                <span class="select">
+                  <select data-act="default-new">${options}</select>
+                  ${svg(ICON.chevron, 13)}
+                </span>
+              </div>
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">回复和转发默认签名</span>
+                  <span class="row-hint">回复或转发已有邮件时附上的签名。</span>
+                </div>
+                <span class="select">
+                  <select data-act="default-reply">${replyOptions}</select>
+                  ${svg(ICON.chevron, 13)}
+                </span>
+              </div>
+              <div class="row">
+                <div class="row-copy">
+                  <span class="row-label">签名置于引用文本下方</span>
+                  <span class="row-hint">回复和转发时，把签名放在引用原文的下面；关闭时放在上面。</span>
+                </div>
+                <button type="button" class="switch" role="switch" aria-checked="${state.belowQuote}" data-act="toggle-below-quote">
+                  <span class="thumb"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h4 class="group-title">签名库（所有账号共用）</h4>
+            <div class="group-glass">
+              ${state.signatures.map((sig) => renderSignatureRow(sig)).join("")}
+              <div class="new-row">
+                <input type="text" id="new-signature" placeholder="新签名名称" value="${esc(
+                  state.newSignature,
+                )}" maxlength="60" />
+                <button type="button" class="btn small primary" data-act="add-signature">
+                  ${svg(ICON.plus, 13)} 添加
+                </button>
+              </div>
+            </div>
+            <div class="rule-note">
+              ${svg(ICON.info, 14)}
+              <span>签名内容由所有账号共用，但每个账号可以单独选择默认使用哪一个签名。</span>
+            </div>
+          </div>`;
+      }
+
+      function renderSignatureRow(sig) {
+        const editing = state.editingSignatureId === sig.id;
+        if (editing) {
+          return `
+            <div class="sig-editor" data-sig="${sig.id}">
+              <label class="field wide">
+                <span>名称</span>
+                <input type="text" data-sig-name value="${esc(sig.name)}" maxlength="60" />
+              </label>
+              <label class="field wide">
+                <span>内容</span>
+                <textarea data-sig-text rows="4">${esc(sig.text)}</textarea>
+              </label>
+              <div class="actions">
+                <button type="button" class="btn small primary" data-act="save-signature" data-sig="${sig.id}">保存</button>
+                <button type="button" class="btn small ghost" data-act="cancel-signature">取消</button>
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="sig-row" data-sig="${sig.id}">
+            <div class="meta">
+              <span class="name">${esc(sig.name)}</span>
+              <span class="preview">${esc(sig.text.replace(/\n/g, " · "))}</span>
+            </div>
+            <button type="button" class="btn small" data-act="edit-signature" data-sig="${sig.id}">
+              ${svg(ICON.edit, 12)} 编辑
+            </button>
+            <button type="button" class="btn small ghost" data-act="delete-signature" data-sig="${sig.id}">
+              ${svg(ICON.trash, 12)} 删除
+            </button>
+          </div>`;
+      }
+
+      // ------------------------------------------------------------ menu layer
+      const layer = document.getElementById("layer");
+
+      function closeMenus() {
+        layer.innerHTML = "";
+      }
+
+      /** True when the menu fits under its anchor; otherwise it opens upward. */
+      function menuFitsBelow(rect, height) {
+        return window.innerHeight - rect.bottom >= height + 12 || rect.top < height + 20;
+      }
+
+      function openMenu(anchor, items) {
+        layer.innerHTML = `<div class="menu-layer" data-close="1"></div>`;
+        const rect = anchor.getBoundingClientRect();
+        const menu = document.createElement("div");
+        menu.className = "menu";
+        menu.innerHTML = items
+          .map((item, index) => {
+            if (item.note) return `<div class="menu-note">${item.note}</div>`;
+            return `<button type="button" class="menu-item ${item.danger ? "danger" : ""}" data-menu-index="${index}" ${
+              item.disabled ? "disabled" : ""
+            }>
+              ${item.icon ? svg(item.icon, 14) : ""}
+              ${item.indent ? `<span class="indent"></span>` : ""}
+              <span>${esc(item.label)}</span>
+              ${item.why ? `<span class="why">${esc(item.why)}</span>` : ""}
+            </button>`;
+          })
+          .join("");
+        layer.appendChild(menu);
+
+        const top = menuFitsBelow(rect, menu.offsetHeight)
+          ? rect.bottom + 6
+          : rect.top - menu.offsetHeight - 6;
+        menu.style.top = `${Math.max(10, Math.min(top, window.innerHeight - menu.offsetHeight - 10))}px`;
+        menu.style.left = `${Math.max(10, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 10))}px`;
+
+        menu.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-menu-index]");
+          if (!button) return;
+          const item = items[Number(button.dataset.menuIndex)];
+          closeMenus();
+          if (item && item.onSelect) item.onSelect();
+        });
+
+        layer.addEventListener("mousedown", (event) => {
+          if (event.target.dataset.close) closeMenus();
+        });
+        document.addEventListener("keydown", function onKey(event) {
+          if (event.key === "Escape") {
+            closeMenus();
+            document.removeEventListener("keydown", onKey);
+          }
+        });
+      }
+
+      function moveMenuItems(account, folderId) {
+        const found = findFolder(account, folderId);
+        if (!found) return [];
+        const { folder, parent } = found;
+        const items = [];
+
+        if (parent) {
+          items.push({
+            label: `移回一级（${parent.name}）`,
+            icon: ICON.back,
+            onSelect: () => moveToTopLevel(account, folderId),
+          });
+          items.push({ note: "" });
+          return items;
+        }
+
+        if (folder.children.length > 0) {
+          items.push({
+            note: `「${folder.name}」下还有 ${folder.children.length} 个子文件夹，再移入会变成三级，已锁定。`,
+          });
+          items.push({ label: folder.name, icon: ICON.folder, disabled: true, why: "含子文件夹" });
+          return items;
+        }
+
+        const parents = account.folders.filter(
+          (candidate) => !candidate.locked && candidate.id !== folder.id,
+        );
+        if (parents.length === 0) {
+          items.push({ note: "还没有可以容纳它的一级文件夹，先新建一个。" });
+          return items;
+        }
+        items.push({ note: "移入后成为二级文件夹（最多两级）。" });
+        for (const candidate of parents) {
+          items.push({
+            label: candidate.name,
+            icon: ICON.folder,
+            why: candidate.children.length ? `已有 ${candidate.children.length} 个子文件夹` : "",
+            onSelect: () => moveInto(account, folderId, candidate.id),
+          });
+        }
+        return items;
+      }
+
+      function moveInto(account, folderId, parentId) {
+        const found = findFolder(account, folderId);
+        const parent = account.folders.find((f) => f.id === parentId);
+        if (!found || !parent) return;
+        const index = account.folders.findIndex((f) => f.id === folderId);
+        account.folders.splice(index, 1);
+        parent.children.push(found.folder);
+        render();
+        toast(`「${found.folder.name}」已移入「${parent.name}」`);
+      }
+
+      function moveToTopLevel(account, folderId) {
+        const found = findFolder(account, folderId);
+        if (!found || !found.parent) return;
+        const parent = found.parent;
+        parent.children = parent.children.filter((child) => child.id !== folderId);
+        account.folders.push(found.folder);
+        render();
+        toast(`「${found.folder.name}」已移回一级`);
+      }
+
+      function targetMenuItems(account) {
+        const items = [{ note: "有二级文件夹的一级文件夹不能直接接收邮件，需要选择它的二级文件夹。" }];
+        for (const folder of account.folders) {
+          const locked = Boolean(folder.locked);
+          const hasChildren = folder.children.length > 0;
+          if (locked) {
+            items.push({ label: folder.name, icon: folderIcon(folder), disabled: true, why: "系统文件夹" });
+            continue;
+          }
+          items.push({
+            label: folder.name,
+            icon: ICON.folder,
+            disabled: hasChildren,
+            why: hasChildren ? "有二级文件夹" : "",
+            onSelect: () => {
+              state.targets[account.id] = folder.name;
+              render();
+              toast(`邮件将移动到「${folder.name}」`);
+            },
+          });
+          for (const child of folder.children) {
+            items.push({
+              label: child.name,
+              icon: ICON.folder,
+              indent: true,
+              onSelect: () => {
+                state.targets[account.id] = `${folder.name} / ${child.name}`;
+                render();
+                toast(`邮件将移动到「${folder.name} / ${child.name}」`);
+              },
+            });
+          }
+        }
+        return items;
+      }
+
+      // ----------------------------------------------------------------- toast
+      let toastTimer = null;
+      function toast(text) {
+        let node = document.getElementById("toast");
+        if (!node) {
+          node = document.createElement("div");
+          node.id = "toast";
+          node.className = "toast";
+          document.body.appendChild(node);
+        }
+        node.textContent = text;
+        node.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          node.hidden = true;
+        }, 2200);
+      }
+
+      // --------------------------------------------------------------- dialogs
+      function confirmRemove(account) {
+        const overlay = document.createElement("div");
+        overlay.className = "dialog-layer";
+        const dialog = document.createElement("div");
+        dialog.className = "dialog";
+        dialog.innerHTML = `
+          <h3>移除账号「${esc(account.displayName || account.email)}」？</h3>
+          <p>这个账号的本地邮件、附件和签名选择都会一起删除，且无法恢复。</p>
+          <div class="actions">
+            <button type="button" class="btn" data-act="cancel-remove">取消</button>
+            <button type="button" class="btn danger" data-act="confirm-remove">移除</button>
+          </div>`;
+        overlay.appendChild(dialog);
+        overlay.addEventListener("mousedown", (event) => {
+          if (event.target === overlay) closeMenus();
+        });
+        layer.innerHTML = "";
+        layer.appendChild(overlay);
+      }
+
+      // ---------------------------------------------------------------- events
+      document.getElementById("mark-icon").innerHTML = svg(ICON.gear, 17);
+      document.getElementById("close-btn").innerHTML = svg(ICON.close, 18);
+
+      document.addEventListener("click", (event) => {
+        const nav = event.target.closest("[data-nav]");
+        if (nav) {
+          state.nav = nav.dataset.nav;
+          renderNav();
+          renderPanel();
+          return;
+        }
+
+        const tab = event.target.closest("[data-tab]");
+        if (tab) {
+          state.tab = tab.dataset.tab;
+          renderPanel();
+          return;
+        }
+
+        const accountButton = event.target.closest("[data-account]");
+        if (accountButton) {
+          state.accountId = accountButton.dataset.account;
+          renderPanel();
+          return;
+        }
+
+        const action = event.target.closest("[data-act]");
+        if (!action) return;
+        const account = current();
+        const kind = action.dataset.act;
+
+        if (kind === "add-account") {
+          toast("Demo：这里会打开「添加账号」面板");
+          return;
+        }
+        if (kind === "pick-avatar") {
+          const picker = document.createElement("input");
+          picker.type = "file";
+          picker.accept = "image/*";
+          picker.onchange = () => {
+            const file = picker.files && picker.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              account.avatar = String(reader.result);
+              renderPanel();
+              toast("头像已更新");
+            };
+            reader.readAsDataURL(file);
+          };
+          picker.click();
+          return;
+        }
+        if (kind === "clear-avatar") {
+          account.avatar = null;
+          renderPanel();
+          toast("已移除头像");
+          return;
+        }
+        if (kind === "save-names") {
+          const displayName = document.getElementById("display-name").value.trim();
+          const senderName = document.getElementById("sender-name").value.trim();
+          if (!displayName) {
+            toast("请填写账号名称");
+            return;
+          }
+          account.displayName = displayName;
+          account.senderName = senderName;
+          renderPanel();
+          toast("已保存");
+          return;
+        }
+        if (kind === "remove-account") {
+          confirmRemove(account);
+          return;
+        }
+        if (kind === "cancel-remove") {
+          closeMenus();
+          return;
+        }
+        if (kind === "confirm-remove") {
+          closeMenus();
+          state.accounts = state.accounts.filter((item) => item.id !== account.id);
+          if (!state.accounts.length) {
+            state.accounts = [];
+            state.accountId = null;
+          } else if (state.accountId === account.id) {
+            state.accountId = state.accounts[0].id;
+          }
+          renderPanel();
+          toast("账号已移除");
+          return;
+        }
+        if (kind === "add-folder") {
+          const input = document.getElementById("new-folder");
+          const name = input.value.trim();
+          if (!name) {
+            toast("请填写文件夹名称");
+            return;
+          }
+          account.folders.push({
+            id: `f-new-${Date.now()}`,
+            name,
+            role: "custom",
+            children: [],
+          });
+          state.newFolder = "";
+          renderPanel();
+          toast(`已新建文件夹「${name}」`);
+          return;
+        }
+        if (kind === "open-move-menu") {
+          openMenu(action, moveMenuItems(account, action.dataset.folder));
+          return;
+        }
+        if (kind === "move-out") {
+          moveToTopLevel(account, action.dataset.folder);
+          return;
+        }
+        if (kind === "open-folder-menu") {
+          const found = findFolder(account, action.dataset.folder);
+          if (!found) return;
+          const items = [];
+          if (!found.parent && found.folder.children.length === 0) {
+            items.push({
+              label: "新建子文件夹",
+              icon: ICON.plus,
+              onSelect: () => {
+                const name = prompt("子文件夹名称");
+                if (!name) return;
+                found.folder.children.push({
+                  id: `f-new-${Date.now()}`,
+                  name,
+                  role: "custom",
+                  children: [],
+                });
+                render();
+              },
+            });
+          }
+          items.push({
+            label: "重命名",
+            icon: ICON.edit,
+            onSelect: () => {
+              const name = prompt("新的名称", found.folder.name);
+              if (!name) return;
+              found.folder.name = name;
+              render();
+            },
+          });
+          items.push({
+            label: "删除文件夹",
+            icon: ICON.trash,
+            danger: true,
+            onSelect: () => {
+              if (found.parent) {
+                found.parent.children = found.parent.children.filter(
+                  (child) => child.id !== found.folder.id,
+                );
+              } else {
+                account.folders = account.folders.filter((f) => f.id !== found.folder.id);
+              }
+              render();
+              toast("文件夹已删除");
+            },
+          });
+          openMenu(action, items);
+          return;
+        }
+        if (kind === "open-target-menu") {
+          openMenu(action, targetMenuItems(account));
+          return;
+        }
+        if (kind === "toggle-below-quote") {
+          state.belowQuote = !state.belowQuote;
+          renderPanel();
+          return;
+        }
+        if (kind === "add-signature") {
+          const input = document.getElementById("new-signature");
+          const name = input.value.trim();
+          if (!name) {
+            toast("请填写签名名称");
+            return;
+          }
+          state.signatures.push({ id: `sig-${Date.now()}`, name, text: "" });
+          state.newSignature = "";
+          renderPanel();
+          toast("已添加签名");
+          return;
+        }
+        if (kind === "edit-signature") {
+          state.editingSignatureId = action.dataset.sig;
+          renderPanel();
+          return;
+        }
+        if (kind === "cancel-signature") {
+          state.editingSignatureId = null;
+          renderPanel();
+          return;
+        }
+        if (kind === "save-signature") {
+          const row = action.closest(".sig-editor");
+          const name = row.querySelector("[data-sig-name]").value.trim();
+          const text = row.querySelector("[data-sig-text]").value;
+          if (!name) {
+            toast("请填写签名名称");
+            return;
+          }
+          const sig = state.signatures.find((item) => item.id === action.dataset.sig);
+          if (sig) {
+            sig.name = name;
+            sig.text = text;
+          }
+          state.editingSignatureId = null;
+          renderPanel();
+          toast("签名已保存");
+          return;
+        }
+        if (kind === "delete-signature") {
+          state.signatures = state.signatures.filter((item) => item.id !== action.dataset.sig);
+          for (const item of state.accounts) {
+            if (item.defaults.new === action.dataset.sig) item.defaults.new = "";
+            if (item.defaults.reply === action.dataset.sig) item.defaults.reply = "";
+          }
+          renderPanel();
+          toast("签名已删除");
+          return;
+        }
+      });
+
+      document.addEventListener("change", (event) => {
+        const account = current();
+        const target = event.target.closest("[data-act]");
+        if (!target) return;
+        if (target.dataset.act === "default-new") {
+          account.defaults.new = target.value;
+        }
+        if (target.dataset.act === "default-reply") {
+          account.defaults.reply = target.value;
+        }
+        renderPanel();
+      });
+
+      document.addEventListener("input", (event) => {
+        if (event.target.id === "new-folder") state.newFolder = event.target.value;
+        if (event.target.id === "new-signature") state.newSignature = event.target.value;
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        const id = event.target.id;
+        if (id === "new-folder") {
+          event.preventDefault();
+          document.querySelector('[data-act="add-folder"]').click();
+        }
+        if (id === "new-signature") {
+          event.preventDefault();
+          document.querySelector('[data-act="add-signature"]').click();
+        }
+      });
+
+      function render() {
+        renderNav();
+        renderPanel();
+      }
+
+      render();
+    </script>
+  </body>
+</html>
