@@ -24,7 +24,7 @@ Bun Mail 是 macOS 上的本地优先多账号 IMAP 邮件客户端（GPL-3.0-or
 - macOS 13+（只构建 macOS，当前产物为 Apple Silicon `aarch64-apple-darwin`）
 - Bun 1.4+
 - Node 26（Vite / tsc / Tauri CLI）
-- Rust 1.95.0（`src-tauri/rust-toolchain.toml` 已锁定，rustup 会自动选用）+ Xcode Command Line Tools（编译 `src-tauri/src/notifications.m`）
+- Rust 1.100.1（`src-tauri/rust-toolchain.toml` 已锁定，rustup 会自动选用）+ Xcode Command Line Tools（编译 `src-tauri/src/notifications.m`）
 
 ## 3. 常用命令
 

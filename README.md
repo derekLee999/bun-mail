@@ -141,7 +141,7 @@ docs/                截图与设计文档
 
 ## 快速开始
 
-要求：macOS 13+、Bun 1.4+、Rust 1.95（见 `src-tauri/rust-toolchain.toml`）、Xcode Command Line Tools。
+要求：macOS 13+、Bun 1.4+、Rust 1.100（见 `src-tauri/rust-toolchain.toml`）、Xcode Command Line Tools。
 
 ```bash
 bun install
@@ -632,7 +632,7 @@ bun run scripts/preview-smoke.ts
 | 发信提示找不到发件服务器 | 检查网络/代理是否拦截 465 端口；客户端使用隐式 TLS |
 | 检查更新失败 | 确认能访问 GitHub；公司网络或代理可能拦截 `releases/latest/download` |
 | open 调试 App 后一直“无法连接本地服务” | debug 外壳会依次尝试 `~/.bun/bin/bun`、`/opt/homebrew/bin/bun`、`/usr/local/bin/bun`；仍找不到时可用 `BUN_MAIL_BUN=/path/to/bun open ...` |
-| Tauri 构建报 rustc 版本低 | 项目已锁 `1.95.0`；执行 `rustup toolchain install 1.95.0` |
+| Tauri 构建报 rustc 版本低 | 项目已锁 `1.100.1`；执行 `rustup toolchain install 1.100.1` |
 | 钥匙串弹窗 | 首次读写凭据时允许 `security` 访问 |
 | 界面空白 | 确认 API 在 `http://127.0.0.1:43117/api/health` 可访问 |
 
