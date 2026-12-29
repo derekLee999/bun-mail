@@ -101,6 +101,9 @@ CREATE TABLE IF NOT EXISTS message (
   -- 0 none, 1 low, 2 medium, 3 high. Only medium and up is ever offered.
   otp_code TEXT,
   otp_confidence INTEGER NOT NULL DEFAULT 0,
+  -- Where the stored code came from: 'rule' (detectOtp) or 'ai' (the model).
+  -- NULL when no code is stored, or for rows stored before this marker.
+  otp_source TEXT,
   -- Sender plus subject shape, so dismissing one code silences the next one
   -- from the same sender instead of asking again every time.
   otp_fingerprint TEXT,

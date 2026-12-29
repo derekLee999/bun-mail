@@ -29,14 +29,24 @@ export function tauriInvoke(): TauriInvoke | null {
 }
 
 export interface ShellVisibility {
+  /** The window is ordered in (even if another app covers it). */
   visible: boolean;
   minimized: boolean;
+  /** The app is frontmost. */
+  active: boolean;
+  /** None of the window is on screen. */
+  occluded: boolean;
+  /**
+   * The window is actually being used: visible, not minimized, app active and
+   * not occluded. A window left open behind another app is not in use.
+   */
+  inUse: boolean;
 }
 
 /**
- * Native truth about the shell window. The hidden-window memory reclaimer
- * lives in the Rust shell because a hidden page cannot run its own timers, so
- * the web layer also asks the shell instead of trusting `document.hidden`
+ * Native truth about the shell window. The background-window memory reclaimer
+ * lives in the Rust shell because a background page cannot run its own timers,
+ * so the web layer also asks the shell instead of trusting `document.hidden`
  * alone. Returns null in a plain browser (Vite development).
  */
 export async function shellVisibility(): Promise<ShellVisibility | null> {
@@ -49,17 +59,102 @@ export async function shellVisibility(): Promise<ShellVisibility | null> {
   }
 }
 
+const reloadGuardSources = new Set<string>();
+/** The last value the shell accepted, or null when the next state must be sent. */
+let lastReloadGuardSent: boolean | null = null;
+let guardSendInFlight = false;
+let guardSendPending = false;
+let guardSendAttempt = 0;
+let guardRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const RELOAD_GUARD_RETRY_MS = [500, 1_000, 2_000];
+
+function pushReloadGuard(): void {
+  guardSendPending = true;
+  void pumpReloadGuard();
+}
+
+/**
+ * Sends the guard one call at a time and retries a failed call with a short
+ * backoff. A state change while a call is in flight becomes the next value,
+ * so the shell can never end up with an older busy flag winning the race.
+ */
+async function pumpReloadGuard(): Promise<void> {
+  if (guardSendInFlight) return;
+  const invoke = tauriInvoke();
+  if (!invoke) {
+    guardSendPending = false;
+    return;
+  }
+  guardSendInFlight = true;
+  try {
+    while (guardSendPending) {
+      guardSendPending = false;
+      const busy = reloadGuardSources.size > 0;
+      if (busy === lastReloadGuardSent) {
+        guardSendAttempt = 0;
+        continue;
+      }
+      if (guardRetryTimer !== null) {
+        clearTimeout(guardRetryTimer);
+        guardRetryTimer = null;
+      }
+      try {
+        await invoke("set_reload_guard", { busy });
+        lastReloadGuardSent = busy;
+        guardSendAttempt = 0;
+      } catch {
+        // If the guard changed while the call was failing, send the new value
+        // at once instead of retrying the one that is already stale.
+        const desired = reloadGuardSources.size > 0;
+        if (desired !== busy) {
+          guardSendPending = true;
+          guardSendAttempt = 0;
+          continue;
+        }
+        lastReloadGuardSent = null;
+        if (guardSendAttempt >= RELOAD_GUARD_RETRY_MS.length) {
+          // Bounded retries; a later guard change starts a fresh sequence.
+          guardSendAttempt = 0;
+          guardSendPending = false;
+          break;
+        }
+        const wait = RELOAD_GUARD_RETRY_MS[guardSendAttempt]!;
+        guardSendAttempt += 1;
+        await new Promise<void>((resolve) => {
+          guardRetryTimer = setTimeout(() => {
+            guardRetryTimer = null;
+            resolve();
+          }, wait);
+        });
+        guardSendPending = true;
+      }
+    }
+  } finally {
+    guardSendInFlight = false;
+    if (guardSendPending) void pumpReloadGuard();
+  }
+}
+
+/**
+ * Marks one source of unsaved state as busy. Several parts of the UI can hold
+ * the reload back independently (the app's modals and the reader's image
+ * viewer); the shell only reloads when every source has released its guard.
+ */
+export function setReloadGuardSource(source: string, busy: boolean): void {
+  if (busy) {
+    reloadGuardSources.add(source);
+  } else {
+    reloadGuardSources.delete(source);
+  }
+  pushReloadGuard();
+}
+
 /**
  * Tells the shell whether a reload would discard unsaved state (open composer
  * or modal). The shell skips its idle webview reload while this is set.
  */
 export function setReloadGuard(busy: boolean): void {
-  const invoke = tauriInvoke();
-  if (!invoke) return;
-  void Promise.resolve(invoke("set_reload_guard", { busy })).catch(() => {
-    // The guard is best effort; the idle reload also waits for a day-long idle
-    // window, so a failed call must not break the page.
-  });
+  setReloadGuardSource("app", busy);
 }
 
 /**

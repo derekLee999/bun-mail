@@ -97,6 +97,14 @@ export const SearchIcon = (p: IconProps) => (
   </Icon>
 );
 
+/** The AI mark: one four-point sparkle and a smaller companion. */
+export const SparklesIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 2.8 13.9 8.1 19.2 10 13.9 11.9 12 17.2 10.1 11.9 4.8 10 10.1 8.1Z" />
+    <path d="M19.2 15.4l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8Z" />
+  </Icon>
+);
+
 export const StarIcon = ({ filled, ...p }: IconProps & { filled?: boolean }) => (
   <Icon {...p} fill={filled ? "currentColor" : "none"}>
     <path d="m12 2 3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z" />

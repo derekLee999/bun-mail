@@ -348,17 +348,50 @@ function negativeNear(text: string, start: number, end: number): NegativeHit | n
   return best;
 }
 
-/** The candidate fills its line on its own, give or take a label. */
-function standsAlone(text: string, start: number, end: number): boolean {
+/**
+ * Punctuation ignored when deciding what else shares a candidate's line.
+ * The general check keeps its original set so numeric candidates score as
+ * they always did; letters also drop typographic quotes (`“ABCDEF”`).
+ */
+const ALONE_PUNCTUATION = /[\s:：\-—·【】\[\]()（）「」"'"'<>。，,.!！?？]/g;
+const LETTERS_PUNCTUATION = /[\s:：\-—·【】\[\]()（）「」"'“”‘’<>。，,.!！?？]/g;
+
+/** The line around a candidate, and that line without the candidate or punctuation. */
+function lineParts(
+  text: string,
+  start: number,
+  end: number,
+  punctuation: RegExp,
+): { line: string; rest: string } {
   const lineStart = text.lastIndexOf("\n", start - 1) + 1;
   const lineEndRaw = text.indexOf("\n", end);
   const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
-  const line = text.slice(lineStart, lineEnd).trim();
-  if (!line) return false;
+  const line = text.slice(lineStart, lineEnd);
   const rest = line
     .replace(text.slice(start, end), "")
-    .replace(/[\s:：\-—·【】\[\]()（）「」"'"'<>。，,.!！?？]/g, "");
+    .replace(punctuation, "");
+  return { line, rest };
+}
+
+/** The candidate fills its line on its own, give or take a label. */
+function standsAlone(text: string, start: number, end: number): boolean {
+  const { line, rest } = lineParts(text, start, end, ALONE_PUNCTUATION);
+  if (!line.trim()) return false;
   return rest.length <= 3 && line.replace(/\s/g, "").length <= 24;
+}
+
+/**
+ * Letters-only tokens show up in running text much more than numbers do: in
+ * `天机 TIANJI`, the Latin word is the brand next to its Chinese name, not a
+ * code. A letters candidate may keep the ordinary "alone" credit only when
+ * the line holds nothing beyond the token and, optionally, its keyword label
+ * (`验证码 ABCDEF`). Other words on the line mean the token is part of a name.
+ */
+function lettersStandalone(text: string, start: number, end: number): boolean {
+  const { rest } = lineParts(text, start, end, LETTERS_PUNCTUATION);
+  if (!rest) return true;
+  const lower = rest.toLowerCase();
+  return KEYWORDS.some((word) => lower.includes(word));
 }
 
 const ASCII_WORD = /^[a-z0-9 .-]+$/;
@@ -426,6 +459,12 @@ export interface DetectInput {
    * from eevpn.com) shows up in the header right next to the wording.
    */
   fromAddress?: string | null;
+  /**
+   * Re-read with the letters-only rule as it was before v2. The one-time
+   * rules refresh uses this to tell a code the old rules produced (safe to
+   * clear) from one the model found, which the rules never saw.
+   */
+  legacyLetterStandalone?: boolean;
 }
 
 /**
@@ -505,7 +544,18 @@ export function detectOtp(input: DetectInput): OtpDetection | null {
       }
     }
 
-    const standalone = standsAlone(text, span.start, span.end);
+    let standalone = standsAlone(text, span.start, span.end);
+    // `alone` says the number-filled line is only a label and a value. For a
+    // letters-only candidate it must not also accept a brand line such as
+    // `天机 TIANJI`: the Latin word there is the sender's name.
+    if (
+      span.kind === "letters" &&
+      standalone &&
+      !input.legacyLetterStandalone &&
+      !lettersStandalone(text, span.start, span.end)
+    ) {
+      standalone = false;
+    }
     if (standalone) {
       score += 2;
       reasons.push("alone");

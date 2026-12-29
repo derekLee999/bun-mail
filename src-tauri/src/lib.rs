@@ -8,15 +8,16 @@ use tauri::{Manager, RunEvent, WindowEvent};
 
 struct Sidecar(Mutex<Option<Child>>);
 
-/// Memory-reclamation state for the hidden window.
+/// Memory-reclamation state for the background window.
 ///
-/// Closing the red button hides the window but keeps the app (and its mail
-/// sync) alive. WebKit keeps the hidden page's DOM, decoded images and layer
+/// Closing the red button hides the window, and switching to another app
+/// leaves it open behind that app; either way the app keeps its mail sync
+/// alive. WebKit keeps the background page's DOM, decoded images and layer
 /// backings in memory, which adds up to hundreds of megabytes over a long
-/// session. After the window has been hidden for a while, this app reloads
-/// the webview once: the fresh document starts from the empty shell, and the
-/// web layer restores the remembered mailbox/thread/scroll from
-/// `sessionStorage` when the window is shown again.
+/// session. After the window has not been in use for a while, this app
+/// reloads the webview once: the fresh document starts from the empty shell,
+/// and the web layer restores the remembered mailbox/thread/scroll from
+/// `sessionStorage` when the window is used again.
 ///
 /// `reload_guard` is set by the web layer while a modal or composer owns
 /// unsaved state, so the reload can never discard typed mail.
@@ -47,6 +48,8 @@ extern "C" {
     fn bunmail_notifications_authorization_status() -> std::ffi::c_int;
     fn bunmail_notifications_badge_enabled() -> std::ffi::c_int;
     fn bunmail_set_dock_badge(label: *const std::ffi::c_char);
+    /// Bitmask from `window_state.m`: visible, minimized, app active, occluded.
+    fn bunmail_window_flags(ns_window: *mut std::ffi::c_void) -> std::ffi::c_int;
     /// `NULL`, or a malloc'd NUL-terminated string owned by the caller:
     /// every preferred language joined by `\n`, empty when there is none.
     fn bunmail_preferred_language() -> *mut std::ffi::c_char;
@@ -1194,7 +1197,64 @@ async fn pick_accounts_file(
     }
 }
 
-/// Whether the shell window is currently on screen. The web layer uses this
+/// Native state of the shell window.
+///
+/// `in_use` is the value the web layer and the idle reclaimer act on: the
+/// window is open and on screen, the app is frontmost, and none of the window
+/// is occluded. An app that was left open behind another window is visible
+/// but not in use, which is what lets a long-running background session
+/// release WebKit's memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WindowUseState {
+    visible: bool,
+    minimized: bool,
+    active: bool,
+    occluded: bool,
+}
+
+impl WindowUseState {
+    fn in_use(&self) -> bool {
+        self.visible && !self.minimized && self.active && !self.occluded
+    }
+}
+
+/// Reads the window state from AppKit on macOS. The Objective-C shim hops to
+/// the main thread when called from the idle monitor; if no native window is
+/// available yet, fall back to the window's focus/minimize state.
+#[cfg(target_os = "macos")]
+fn window_use_state(window: &tauri::WebviewWindow) -> WindowUseState {
+    match window.ns_window() {
+        Ok(pointer) => {
+            // SAFETY: Tauri hands us the live NSWindow pointer, and the shim
+            // reads it on the main thread while the window is alive.
+            let flags = unsafe { bunmail_window_flags(pointer) };
+            WindowUseState {
+                visible: flags & 1 != 0,
+                minimized: flags & 2 != 0,
+                active: flags & 4 != 0,
+                occluded: flags & 8 != 0,
+            }
+        }
+        Err(_) => WindowUseState {
+            visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(false),
+            active: window.is_focused().unwrap_or(false),
+            occluded: false,
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_use_state(window: &tauri::WebviewWindow) -> WindowUseState {
+    WindowUseState {
+        visible: window.is_visible().unwrap_or(false),
+        minimized: window.is_minimized().unwrap_or(false),
+        active: window.is_focused().unwrap_or(false),
+        occluded: false,
+    }
+}
+
+/// Whether the shell window is currently in use. The web layer uses this
 /// instead of relying on `document.hidden` alone: it is the native truth the
 /// idle reclaimer compares against.
 #[derive(serde::Serialize)]
@@ -1202,22 +1262,30 @@ async fn pick_accounts_file(
 struct ShellVisibility {
     visible: bool,
     minimized: bool,
+    active: bool,
+    occluded: bool,
+    in_use: bool,
 }
 
 #[tauri::command]
 fn shell_visibility(app: tauri::AppHandle) -> ShellVisibility {
     match app.get_webview_window("main") {
         Some(window) => {
-            let visible = window.is_visible().unwrap_or(true);
-            let minimized = window.is_minimized().unwrap_or(false);
+            let state = window_use_state(&window);
             ShellVisibility {
-                visible: visible && !minimized,
-                minimized,
+                visible: state.visible,
+                minimized: state.minimized,
+                active: state.active,
+                occluded: state.occluded,
+                in_use: state.in_use(),
             }
         }
         None => ShellVisibility {
             visible: false,
             minimized: false,
+            active: false,
+            occluded: true,
+            in_use: false,
         },
     }
 }
@@ -1229,10 +1297,10 @@ fn set_reload_guard(state: tauri::State<'_, ShellMemoryState>, busy: bool) {
     state.reload_guard.store(busy, Ordering::Relaxed);
 }
 
-/// How long the window may stay hidden before the webview is reloaded.
+/// How long the window may stay out of use before the webview is reloaded.
 /// `BUN_MAIL_IDLE_RELOAD_MS=0` disables the reclaimer; the value only exists
 /// so the desktop shell can be exercised with a short delay.
-fn hidden_reload_after() -> Duration {
+fn idle_reload_after() -> Duration {
     let millis = std::env::var("BUN_MAIL_IDLE_RELOAD_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
@@ -1248,12 +1316,13 @@ fn idle_check_every() -> Duration {
     Duration::from_millis(millis.max(500))
 }
 
-/// Watches the window and reloads the hidden webview once per hidden period.
-/// The app-state report reaches the Bun sidecar separately; this thread only
-/// handles the renderer, which a hidden page cannot clean up itself (WebKit
-/// suspends its timers, so JavaScript cannot schedule the reload).
+/// Watches the window and reloads the webview once per background period.
+/// The app can be hidden, minimized, occluded or simply behind another app;
+/// all four count as not in use. The app-state report reaches the Bun sidecar
+/// separately; this thread only handles the renderer, because WebKit suspends
+/// the timers of a background page, so JavaScript cannot schedule the reload.
 fn spawn_idle_reclaimer(app: tauri::AppHandle) {
-    let reload_after = hidden_reload_after();
+    let reload_after = idle_reload_after();
     if reload_after.is_zero() {
         return;
     }
@@ -1261,21 +1330,19 @@ fn spawn_idle_reclaimer(app: tauri::AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("bunmail-idle".to_string())
         .spawn(move || {
-            let mut hidden_since: Option<Instant> = None;
+            let mut inactive_since: Option<Instant> = None;
             let mut reclaimed = false;
             loop {
                 std::thread::sleep(check_every);
                 let Some(window) = app.get_webview_window("main") else {
                     continue;
                 };
-                let visible = window.is_visible().unwrap_or(true)
-                    && !window.is_minimized().unwrap_or(false);
-                if visible {
-                    hidden_since = None;
+                if window_use_state(&window).in_use() {
+                    inactive_since = None;
                     reclaimed = false;
                     continue;
                 }
-                let since = *hidden_since.get_or_insert_with(Instant::now);
+                let since = *inactive_since.get_or_insert_with(Instant::now);
                 if reclaimed || since.elapsed() < reload_after {
                     continue;
                 }
@@ -1290,14 +1357,14 @@ fn spawn_idle_reclaimer(app: tauri::AppHandle) {
                     Ok(()) => {
                         reclaimed = true;
                         eprintln!(
-                            "[idle] reloaded the hidden webview after {}s to release memory",
+                            "[idle] reloaded the background webview after {}s to release memory",
                             since.elapsed().as_secs()
                         );
                     }
                     Err(error) => {
                         // Retried on the next tick; a transient failure must not
-                        // leave a hidden renderer holding the session forever.
-                        eprintln!("[idle] could not reload the hidden webview: {error}");
+                        // leave a background renderer holding the session forever.
+                        eprintln!("[idle] could not reload the background webview: {error}");
                     }
                 }
             }
@@ -1810,6 +1877,40 @@ mod tests {
         write_window_size_file(&file, 1312.0, 845.0);
         assert_eq!(read_window_size_file(&file), Some((1312.0, 845.0)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_open_behind_another_app_is_not_in_use() {
+        // The common case: the window is still on screen behind another app,
+        // so the old `is_visible && !is_minimized` check kept it "visible"
+        // forever and the idle reclaimer never ran.
+        let background = WindowUseState {
+            visible: true,
+            minimized: false,
+            active: false,
+            occluded: false,
+        };
+        assert!(!background.in_use());
+    }
+
+    #[test]
+    fn a_window_is_in_use_only_when_foreground_visible_and_not_occluded() {
+        let in_use = WindowUseState {
+            visible: true,
+            minimized: false,
+            active: true,
+            occluded: false,
+        };
+        assert!(in_use.in_use());
+
+        for state in [
+            WindowUseState { visible: false, ..in_use },
+            WindowUseState { minimized: true, ..in_use },
+            WindowUseState { active: false, ..in_use },
+            WindowUseState { occluded: true, ..in_use },
+        ] {
+            assert!(!state.in_use(), "{state:?}");
+        }
     }
 
     /// The sidecar's `locale.json` (see `src/i18n.ts`) decides the menu's

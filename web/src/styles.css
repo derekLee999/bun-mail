@@ -1083,6 +1083,8 @@ a {
 
 .mail-html a {
   color: var(--accent);
+  /* Selecting a link's words beats dragging the link out of the app. */
+  -webkit-user-drag: none;
 }
 
 .mail-html pre {
@@ -3604,9 +3606,6 @@ select {
   user-select: text;
 }
 
-.selection-context-menu {
-  min-width: 206px;
-}
 
 /* ==========================================================================
    Add-account sheet: split layout with provider marks and guides
@@ -7710,4 +7709,892 @@ html[data-theme="dark"] .otp-chip {
 html[data-theme="dark"] .otp-bar {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+/* ==========================================================================
+   Text selection: action pill and floating explanation card
+   ========================================================================== */
+
+/* The subject is selectable like the body. The `data-tauri-drag-region="false"`
+   on the h1 keeps the header's deep drag region from swallowing the mousedown. */
+.reader-title h1.reader-subject {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+.selection-toolbar {
+  position: fixed;
+  z-index: 260;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(252, 252, 253, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 16px 44px rgba(16, 16, 22, 0.18),
+    0 1px 0 rgba(255, 255, 255, 0.62) inset;
+  -webkit-backdrop-filter: blur(34px) saturate(190%);
+  backdrop-filter: blur(34px) saturate(190%);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.selection-toolbar.is-placed {
+  animation: selection-pop 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+@keyframes selection-pop {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.selection-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.selection-action:hover,
+.selection-action:focus-visible {
+  background: rgba(0, 0, 0, 0.055);
+  outline: none;
+}
+
+.selection-action.is-copy {
+  min-width: 66px;
+}
+
+.selection-toolbar-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border-strong);
+  opacity: 0.65;
+}
+
+.selection-action.is-ai {
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.selection-action.is-ai:hover,
+.selection-action.is-ai:focus-visible {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* A tiny gradient tile gives Explain a distinct AI mark without making the
+   pill feel like an advertisement. */
+.selection-ai-mark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 7px;
+  color: #fff;
+  background: linear-gradient(140deg, #8b5cf6, #0a7aff 78%);
+  box-shadow:
+    0 1px 3px rgba(84, 70, 220, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+html[data-theme="dark"] .selection-toolbar {
+  background: rgba(31, 31, 36, 0.84);
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.5),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+}
+
+html[data-theme="dark"] .selection-action:hover,
+html[data-theme="dark"] .selection-action:focus-visible {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+html[data-theme="dark"] .selection-action.is-ai:hover,
+html[data-theme="dark"] .selection-action.is-ai:focus-visible {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+html[data-theme="dark"] .selection-toolbar-divider {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* ------------------------------------------------------------- insight card */
+
+.selection-panel {
+  position: fixed;
+  z-index: 261;
+  display: flex;
+  flex-direction: column;
+  width: min(412px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 24px));
+  overflow: hidden;
+  border-radius: 18px;
+  background: rgba(252, 252, 253, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 36px 100px rgba(12, 12, 18, 0.28),
+    0 2px 0 rgba(255, 255, 255, 0.55) inset;
+  -webkit-backdrop-filter: blur(48px) saturate(190%);
+  backdrop-filter: blur(48px) saturate(190%);
+}
+
+.selection-panel:focus {
+  outline: none;
+}
+
+/* Programmatic focus returned to the mail after a panel closes is context,
+   not a control; do not draw a ring around the whole message body. */
+[data-selection-return-focus]:focus {
+  outline: none;
+}
+
+.selection-panel.is-placed {
+  animation: selection-panel-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+@keyframes selection-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.selection-panel-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: none;
+  padding: 14px 12px 10px 16px;
+}
+
+.selection-panel-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  color: #fff;
+  background: linear-gradient(140deg, #8b5cf6, #0a7aff 78%);
+  box-shadow:
+    0 4px 14px rgba(84, 70, 220, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.selection-panel-mark.is-translate {
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--accent) 72%, #fff),
+    var(--accent)
+  );
+  box-shadow:
+    0 4px 14px color-mix(in srgb, var(--accent) 24%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.selection-panel-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.selection-panel-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.selection-panel-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.15px;
+  color: var(--text);
+}
+
+.selection-panel-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+.selection-panel-subtitle {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selection-panel-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--muted);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.selection-panel-close:hover,
+.selection-panel-close:focus-visible {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+  outline: none;
+}
+
+.selection-panel-quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: none;
+  margin: 0 14px 12px;
+  padding: 9px 11px;
+  overflow: hidden;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 8%, transparent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.selection-panel-quote svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--faint);
+}
+
+.selection-panel-quote span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.selection-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 16px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.selection-result-label {
+  display: block;
+  margin: 0 0 5px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.selection-result-translation {
+  margin-bottom: 14px;
+  padding: 11px 13px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 10%, transparent),
+    color-mix(in srgb, var(--accent) 4%, transparent)
+  );
+}
+
+.selection-result-translation .selection-result-label {
+  margin-bottom: 3px;
+  color: color-mix(in srgb, var(--accent) 72%, var(--muted));
+}
+
+.selection-result-translation p {
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 560;
+  letter-spacing: -0.1px;
+  line-height: 1.55;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.selection-result-translation.is-primary p {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.selection-result-block + .selection-result-block {
+  margin-top: 16px;
+}
+
+.selection-result-meaning {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.72;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.selection-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.selection-notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.selection-notes li > span {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 62%, transparent);
+}
+
+.selection-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.selection-panel-note {
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.selection-copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.5);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.selection-copy-button:hover,
+.selection-copy-button:focus-visible {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.8);
+  outline: none;
+}
+
+.selection-copy-button.is-copied {
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Loading keeps the card's shape; the polished reveal lands when the answer
+   replaces the skeleton, instead of an empty box growing under the pill. */
+.selection-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 4px 0 2px;
+}
+
+.selection-loading-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.selection-skeleton {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.045),
+    rgba(0, 0, 0, 0.085),
+    rgba(0, 0, 0, 0.045)
+  );
+  background-size: 200% 100%;
+  animation: selection-shimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes selection-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.selection-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 4px 0 2px;
+}
+
+.selection-error-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.selection-error-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.selection-error-copy strong {
+  display: block;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.selection-error-copy p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.selection-error .secondary {
+  flex: none;
+  align-self: center;
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+
+.selection-needs-ai {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 2px 0 4px;
+}
+
+.selection-needs-ai p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.selection-needs-ai-button {
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+html[data-theme="dark"] .selection-panel {
+  background: rgba(31, 31, 36, 0.94);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 40px 110px rgba(0, 0, 0, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.06) inset;
+}
+
+html[data-theme="dark"] .selection-panel-quote {
+  border-color: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+html[data-theme="dark"] .selection-panel-close:hover,
+html[data-theme="dark"] .selection-panel-close:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+html[data-theme="dark"] .selection-panel-foot {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+html[data-theme="dark"] .selection-copy-button {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+html[data-theme="dark"] .selection-copy-button:hover,
+html[data-theme="dark"] .selection-copy-button:focus-visible {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="dark"] .selection-copy-button.is-copied {
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: var(--accent-soft);
+}
+
+html[data-theme="dark"] .selection-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.055),
+    rgba(255, 255, 255, 0.1),
+    rgba(255, 255, 255, 0.055)
+  );
+  background-size: 200% 100%;
+}
+
+/* ==========================================================================
+   In-window picture viewer (see components/ImageLightbox.tsx)
+   ========================================================================== */
+
+/* Above the reader, the selection pill (260) and the settings modal, below the
+   button tooltips (1000). The overlay covers the whole window, so the drag
+   strip underneath is intentionally not reachable while it is open. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.lightbox-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 10, 12, 0.86);
+  /* The backdrop exists as soon as the viewer opens, even while the picture
+     is still loading or fails: the spinner/error must sit on a dimmed mail. */
+  opacity: 1;
+  transition: opacity 180ms ease;
+}
+
+.lightbox.is-closing .lightbox-backdrop {
+  opacity: 0;
+}
+
+/* The fitted picture. Its transform carries the zoom and the drag offset; the
+   enter/leave animation lives on the wrapper inside so the two never fight. */
+.lightbox-anchor {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.lightbox.is-animated .lightbox-anchor {
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.lightbox-picture {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transform: scale(0.96);
+  transition:
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 160ms ease;
+}
+
+.lightbox.is-entered .lightbox-picture {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.lightbox.is-closing .lightbox-picture {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+.lightbox-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  -webkit-user-drag: none;
+}
+
+/* Dragging only does something once the picture is larger than the window. */
+.lightbox.is-zoomed {
+  cursor: grab;
+}
+
+.lightbox.is-zoomed:active {
+  cursor: grabbing;
+}
+
+.lightbox-loading {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: rgba(255, 255, 255, 0.82);
+  pointer-events: none;
+}
+
+.lightbox-loading .spinner {
+  width: 18px;
+  height: 18px;
+  border-color: rgba(255, 255, 255, 0.2);
+  border-top-color: rgba(255, 255, 255, 0.9);
+}
+
+.lightbox-error {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 22px;
+  border-radius: 12px;
+  background: rgba(28, 28, 32, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12.5px;
+  text-align: center;
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+
+.lightbox-error .secondary {
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lightbox-nav {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(30, 30, 34, 0.58);
+  color: #fff;
+  transform: translateY(-50%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  backdrop-filter: blur(24px) saturate(170%);
+  transition:
+    background 140ms ease,
+    opacity 140ms ease;
+}
+
+.lightbox-nav:hover:not(:disabled) {
+  background: rgba(56, 56, 62, 0.72);
+}
+
+.lightbox-nav:disabled {
+  opacity: 0.28;
+}
+
+.lightbox-nav.is-previous {
+  left: 18px;
+}
+
+.lightbox-nav.is-next {
+  right: 18px;
+}
+
+.lightbox-nav svg {
+  transform: rotate(90deg);
+}
+
+.lightbox-nav.is-next svg {
+  transform: rotate(-90deg);
+}
+
+.lightbox-counter {
+  position: absolute;
+  left: 50%;
+  bottom: 68px;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(20, 20, 24, 0.52);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(32, 32, 36, 0.62);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(30px) saturate(180%);
+}
+
+.lightbox-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 10px;
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background 130ms ease;
+}
+
+.lightbox-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.lightbox-button.is-icon {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.lightbox-separator {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.lightbox-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 100px;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.72);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 11.5px;
+  pointer-events: none;
+}
+
+.lightbox-notice:empty {
+  display: none;
+}
+
+/* Attachment chips that are pictures get a second, explicit action: the chip
+   itself keeps downloading the file. */
+.attachment-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.attachment-preview {
+  display: inline-grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.attachment-preview:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+/* Right-click menu over a picture in the body. */
+.image-menu {
+  padding: 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selection-toolbar.is-placed,
+  .selection-panel.is-placed,
+  .selection-skeleton {
+    animation: none !important;
+  }
+  .lightbox-anchor,
+  .lightbox-picture,
+  .lightbox-backdrop,
+  .lightbox-nav {
+    transition: none !important;
+  }
 }

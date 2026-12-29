@@ -298,6 +298,36 @@ describe("shapes a real mailbox threw at it", () => {
     expect(result?.code).toBe("886904");
   });
 
+  test("a Latin brand beside its Chinese name is not a letters code", () => {
+    const result = detectOtp({
+      subject: "【天机 TIANJI】注册验证码",
+      text:
+        "您好：\n\n您正在进行注册账号，本次验证码为：178752\n\n" +
+        "验证码有效期至 2026-12-23 22:25:16（北京时间），请尽快使用。\n" +
+        "请勿将验证码泄露给他人。如非本人操作，请忽略本邮件。\n\n天机 TIANJI\n",
+      fromAddress: "no-reply@tianjiyun.org",
+    });
+    expect(result?.code).toBe("178752");
+  });
+
+  test("a labelled letters-only code keeps its alone credit", () => {
+    const result = detectOtp({
+      subject: "Your verification code",
+      text: "Your verification code:\nABCDEF\nUse it within 10 minutes.",
+      fromAddress: "no-reply@example.com",
+    });
+    expect(result?.code).toBe("ABCDEF");
+  });
+
+  test("a letters-only code in typographic quotes is still read", () => {
+    const result = detectOtp({
+      subject: "Your verification code",
+      text: "Your verification code:\n“ABCDEF”\nUse it within 10 minutes.",
+      fromAddress: "no-reply@example.com",
+    });
+    expect(result?.code).toBe("ABCDEF");
+  });
+
   test("a ten-digit code right behind the wording still counts", () => {
     const result = detectOtp({
       subject: "9848281854 是你的 Example 验证码",

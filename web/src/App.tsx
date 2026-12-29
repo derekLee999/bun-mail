@@ -25,7 +25,7 @@ import AddAccountModal from "./components/AddAccountModal.tsx";
 import Composer, { type ComposerSeed } from "./components/Composer.tsx";
 import ReauthModal from "./components/ReauthModal.tsx";
 import RenameAccountModal from "./components/RenameAccountModal.tsx";
-import SettingsModal from "./components/SettingsModal.tsx";
+import SettingsModal, { type SettingsSection } from "./components/SettingsModal.tsx";
 import ExportAccountsModal from "./components/ExportAccountsModal.tsx";
 import ImportAccountsModal from "./components/ImportAccountsModal.tsx";
 import UpdateStatus from "./components/UpdateStatus.tsx";
@@ -134,7 +134,7 @@ const LIST_FILTER_LABEL: Record<ListFilter, string> = {
 
 /**
  * UI state left behind by the previous renderer. The Rust shell reloads a
- * hidden webview after a long absence to give WebKit's memory back; the
+ * background webview after a long absence to give WebKit's memory back; the
  * snapshot lets the fresh page reopen the same mailbox, conversation and
  * reading position. A relaunch starts with an empty sessionStorage and
  * therefore keeps the default inbox.
@@ -215,6 +215,7 @@ export default function App() {
   const { localePreference, changeLocalePreference } = useLocalePreference();
   const { themePreference, changeThemePreference } = useThemePreference();
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
   const [selection, setSelection] = useState<Selection>(
     () => bootSession?.selection ?? { kind: "unified" },
@@ -244,6 +245,23 @@ export default function App() {
   const [translateTarget, setTranslateTarget] = useState<TranslateTarget>(loadTranslateTarget);
   const [translatedThreads, setTranslatedThreads] = useState<Set<number>>(() => new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
+  /** True when an AI provider is active and verified; Explain needs one. */
+  const [aiAvailable, setAiAvailable] = useState(false);
+  const refreshAiAvailability = useCallback(async () => {
+    try {
+      const status = await api.aiStatus();
+      const active = status.providers.find((provider) => provider.id === status.active);
+      setAiAvailable(Boolean(active?.verified));
+    } catch {
+      // A sidecar that is still starting will answer on the next refresh.
+      setAiAvailable(false);
+    }
+  }, []);
+  const openSettings = useCallback((section: SettingsSection = "appearance") => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
   const [exportOpen, setExportOpen] = useState(false);
   const [importFile, setImportFile] = useState<PickedAccountsFile | null>(null);
   const [translationRevision, setTranslationRevision] = useState(0);
@@ -261,9 +279,9 @@ export default function App() {
   // default for the current window size.
   const [storedListWidth, setStoredListWidth] = useState<number | null>(loadListWidth);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  // `ready` is false until the shell reports its window as visible. A renderer
-  // that was reloaded while the window was hidden boots behind the scenes and
-  // defers all fetching until the user is actually looking at it.
+  // `ready` is false until the shell reports that the window is in use. A
+  // renderer reloaded in the background boots behind the scenes and defers
+  // all fetching until the user is actually looking at it.
   const [ready, setReady] = useState(false);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -293,6 +311,8 @@ export default function App() {
   const confirmOverlayRef = useRef<HTMLDivElement>(null);
   useModalFocus(confirmOverlayRef, confirmRequest !== null);
   const readyRef = useRef(false);
+  /** Mirrors the last native in-use state, so polling pauses in the background. */
+  const windowInUseRef = useRef(false);
   const scrollRef = useRef<ScrollPositions>({
     ...(bootSession?.scroll ?? EMPTY_SCROLL),
   });
@@ -434,7 +454,8 @@ export default function App() {
   const handleAiChanged = useCallback(() => {
     clearClientTranslationCache();
     setTranslationRevision((value) => value + 1);
-  }, []);
+    void refreshAiAvailability();
+  }, [refreshAiAvailability]);
 
   useEffect(() => {
     try {
@@ -462,6 +483,7 @@ export default function App() {
     try {
       const list = await api.accounts();
       setAccounts(list);
+      setAccountsLoaded(true);
       setBackendError(null);
       return true;
     } catch (error) {
@@ -1505,29 +1527,32 @@ export default function App() {
     [showToast],
   );
 
-  // The shell reloads a hidden webview after a long absence to release the
-  // WebKit process's memory. A page that boots while the window is still
-  // hidden must not fetch, poll or render the mailbox: it waits (polling the
-  // native window state, which resumes even when WebKit suspends the page)
-  // until the user can actually see it.
+  // The shell reloads a background webview after a long absence to release
+  // the WebKit process's memory. A page that boots while the app is not in use
+  // must not fetch, poll or render the mailbox: it waits (polling the native
+  // window state, which resumes even when WebKit suspends the page) until the
+  // user can actually see it.
   useEffect(() => {
     let cancelled = false;
     let resolved = false;
     let lastReported: boolean | null = null;
+    let latest = 0;
     let timer: ReturnType<typeof setInterval> | null = null;
 
-    const report = (visible: boolean) => {
-      if (lastReported === visible) return;
-      lastReported = visible;
-      reportAppVisibility(visible);
+    const report = (inUse: boolean) => {
+      if (lastReported === inUse) return;
+      lastReported = inUse;
+      reportAppVisibility(inUse);
     };
 
     const check = async () => {
+      const ticket = ++latest;
       const shell = await shellVisibility();
-      const visible = shell ? shell.visible : !document.hidden;
-      if (cancelled) return;
-      report(visible);
-      if (!visible || resolved) return;
+      const inUse = shell ? shell.inUse : !document.hidden;
+      if (cancelled || ticket !== latest) return;
+      windowInUseRef.current = inUse;
+      report(inUse);
+      if (!inUse || resolved) return;
       resolved = true;
       if (timer) {
         clearInterval(timer);
@@ -1540,16 +1565,21 @@ export default function App() {
     timer = setInterval(() => {
       if (!resolved) void check();
     }, 4_000);
-    const onVisibilityChange = () => {
-      if (!document.hidden) void check();
+    // Once the page is ready, the effect below owns activity changes.
+    const onActivity = () => {
+      if (!resolved) void check();
     };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("visibilitychange", onActivity);
+    window.addEventListener("focus", onActivity);
+    window.addEventListener("pageshow", onActivity);
     void check();
 
     return () => {
       cancelled = true;
       if (timer) clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", onActivity);
+      window.removeEventListener("focus", onActivity);
+      window.removeEventListener("pageshow", onActivity);
     };
   }, []);
 
@@ -1568,43 +1598,64 @@ export default function App() {
       });
   }, [ready]);
 
-  // Window visibility after boot: tell the sidecar so it can reclaim caches
-  // while the window stays closed, and refresh stale data when it comes back.
+  // Window usage after boot: tell the sidecar so it can reclaim caches while
+  // the app is hidden, minimized, occluded or simply behind another app, and
+  // refresh stale data when it comes back. DOM focus/blur usually arrive
+  // immediately; the interval is the fallback for occlusion changes that do
+  // not move keyboard focus.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
-    // Boot already reported the visible window, so start from that state and
+    // Boot already reported the in-use window, so start from that state and
     // only report actual transitions.
-    let lastVisible: boolean | null = true;
+    let lastInUse: boolean | null = true;
+    let latest = 0;
     let timer: ReturnType<typeof setInterval> | null = null;
+    windowInUseRef.current = true;
 
     const check = async () => {
+      const ticket = ++latest;
       const shell = await shellVisibility();
-      const visible = shell ? shell.visible : !document.hidden;
-      if (cancelled || visible === lastVisible) return;
-      lastVisible = visible;
-      reportAppVisibility(visible);
-      if (!visible) return;
+      const inUse = shell ? shell.inUse : !document.hidden;
+      if (cancelled || ticket !== latest || inUse === lastInUse) return;
+      lastInUse = inUse;
+      windowInUseRef.current = inUse;
+      reportAppVisibility(inUse);
+      if (!inUse) return;
       void refreshAccounts();
       void refreshMailboxes();
       void refreshThreads(false);
+      void refreshAiAvailability();
       const threadId = selectedRef.current;
       if (threadId != null) {
         void loadThread(threadId, { silent: true, markRead: false });
       }
     };
 
-    const onVisibilityChange = () => void check();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    timer = setInterval(() => void check(), 20_000);
+    const onActivity = () => void check();
+    document.addEventListener("visibilitychange", onActivity);
+    window.addEventListener("focus", onActivity);
+    window.addEventListener("blur", onActivity);
+    window.addEventListener("pageshow", onActivity);
+    timer = setInterval(() => void check(), 5_000);
     void check();
 
     return () => {
       cancelled = true;
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", onActivity);
+      window.removeEventListener("focus", onActivity);
+      window.removeEventListener("blur", onActivity);
+      window.removeEventListener("pageshow", onActivity);
       if (timer) clearInterval(timer);
     };
-  }, [ready, refreshAccounts, refreshMailboxes, refreshThreads, loadThread]);
+  }, [
+    ready,
+    refreshAccounts,
+    refreshMailboxes,
+    refreshThreads,
+    loadThread,
+    refreshAiAvailability,
+  ]);
 
   // initial load
   // The debug shell starts the Bun sidecar next to the webview, so the first
@@ -1628,6 +1679,7 @@ export default function App() {
       }
       void refreshMailboxes();
       void refreshThreads(false);
+      void refreshAiAvailability();
     };
 
     void boot();
@@ -1635,7 +1687,7 @@ export default function App() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [ready, refreshAccounts, refreshMailboxes, refreshThreads]);
+  }, [ready, refreshAccounts, refreshMailboxes, refreshThreads, refreshAiAvailability]);
 
   // lazily sync non-INBOX folders the first time they are opened
   useEffect(() => {
@@ -1660,9 +1712,9 @@ export default function App() {
   useEffect(() => {
     if (!ready) return;
     const timer = setInterval(() => {
-      // A hidden page has no reason to poll; the visibility effect refreshes
-      // everything when the window comes back.
-      if (document.hidden) return;
+      // A background page has no reason to poll; the usage effect refreshes
+      // everything when the app comes back to the foreground.
+      if (!windowInUseRef.current || document.hidden) return;
       void refreshAccounts();
     }, 15_000);
     return () => clearInterval(timer);
@@ -2027,7 +2079,7 @@ export default function App() {
         onReauth={(account) => setReauthAccount(account)}
         onCopyAccount={(account) => void copyAccountAddress(account)}
         onChangeName={(account) => setRenameAccount(account)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettings()}
       />
 
       <main className="list-pane" ref={listPaneRef}>
@@ -2253,7 +2305,14 @@ export default function App() {
         onReset={resetListWidth}
       />
 
-      {accounts.length === 0 ? (
+      {!ready || !accountsLoaded ? (
+        // The renderer can be reloaded while the app is not in use (hidden,
+        // minimized, behind another app). Do not show onboarding before the
+        // first account list arrives; that would tell an existing user to add
+        // their first account. Waiting for the list also avoids the same
+        // flash while the app is starting in front.
+        <section className="reader" aria-hidden="true" />
+      ) : accounts.length === 0 ? (
         <section className="reader welcome">
           <div className="welcome-card">
             <div className="welcome-mark app-mark">
@@ -2309,6 +2368,9 @@ export default function App() {
           onToggleTranslate={toggleTranslation}
           onTranslateError={showToast}
           translationRevision={translationRevision}
+          aiAvailable={aiAvailable}
+          onAiStatusRefresh={refreshAiAvailability}
+          onOpenSettings={() => openSettings("translate")}
         />
       )}
 
@@ -2320,6 +2382,7 @@ export default function App() {
           onThemeChange={changeThemePreference}
           target={translateTarget}
           onChange={changeTranslateTarget}
+          initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}
           onAiChanged={handleAiChanged}
           onAccountsChanged={() => {
@@ -2346,7 +2409,7 @@ export default function App() {
         onAdded={(account) => void handleAccountAdded(account)}
         onOpenSettings={() => {
           setAddOpen(false);
-          setSettingsOpen(true);
+          openSettings("accounts");
         }}
       />
 

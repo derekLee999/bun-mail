@@ -234,6 +234,31 @@ export interface AiTestResult {
   sample: string;
 }
 
+/** Selected text that the AI is asked to explain in the mail's context. */
+export interface AiExplainInput {
+  text: string;
+  target: TranslateTarget;
+  /** The sentence or paragraph around the selection, for disambiguation. */
+  context?: string;
+  /** The thread subject; useful when the selection is a name or a title. */
+  subject?: string;
+}
+
+/**
+ * What the reader shows in its floating explanation card. Empty optional
+ * fields are left out rather than filled with placeholder text.
+ */
+export interface AiSelectionExplanation {
+  /** Dictionary or base form when the selection is an inflected word. */
+  term?: string;
+  /** A short translation into the target language, when one is useful. */
+  translation?: string;
+  /** What the selection means in this specific mail. */
+  meaning: string;
+  /** Up to three short notes about nuance, tone or background. */
+  notes: string[];
+}
+
 /** Language name used inside the translation prompt. */
 export function targetLanguageName(target: TranslateTarget): string {
   switch (target) {

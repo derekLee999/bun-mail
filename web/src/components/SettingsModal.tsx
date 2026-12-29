@@ -36,7 +36,7 @@ import AiSettings from "./AiSettings.tsx";
 import AccountManagement from "./AccountManagement.tsx";
 import { THEME_OPTIONS, type ThemePreference } from "../lib/theme.ts";
 
-type SettingsSection = "appearance" | "accountManagement" | "translate" | "accounts";
+export type SettingsSection = "appearance" | "accountManagement" | "translate" | "accounts";
 
 interface SettingsModalProps {
   localePreference: LocalePreference;
@@ -45,6 +45,8 @@ interface SettingsModalProps {
   onThemeChange: (preference: ThemePreference) => void;
   target: TranslateTarget;
   onChange: (target: TranslateTarget) => void;
+  /** Opens on this section instead of the general page. */
+  initialSection?: SettingsSection;
   onClose: () => void;
   /** Called after the AI provider in use changed, so open threads refresh. */
   onAiChanged?: () => void;
@@ -98,6 +100,7 @@ export default function SettingsModal({
   onThemeChange,
   target,
   onChange,
+  initialSection,
   onClose,
   onAiChanged,
   onAccountsChanged,
@@ -105,7 +108,7 @@ export default function SettingsModal({
   onFoldersChanged,
 }: SettingsModalProps) {
   const { t } = useTranslation();
-  const [section, setSection] = useState<SettingsSection>("appearance");
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? "appearance");
   const overlayRef = useRef<HTMLDivElement>(null);
   useModalFocus(overlayRef);
   const [oauth, setOauth] = useState<MicrosoftOAuthConfig | null>(null);

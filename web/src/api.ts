@@ -29,8 +29,10 @@ import type { NotificationSettings } from "@shared/notify";
 import type { AccountExportResult, AccountImportResult } from "@shared/bmail";
 import type {
   AiConfigInput,
+  AiExplainInput,
   AiModelListInput,
   AiProviderId,
+  AiSelectionExplanation,
   AiTestResult,
   AiTranslationConfig,
   TranslateFormat,
@@ -46,6 +48,15 @@ export { isTauri };
 export const API_BASE: string =
   (import.meta.env.VITE_API_BASE as string | undefined) ??
   (isTauri() ? "http://127.0.0.1:43117" : "");
+
+/**
+ * A remote image URL as the local image proxy expects it. The proxy rejects
+ * private hosts and caps the response, so email images and the larger
+ * originals behind image links must all go through this one form.
+ */
+export function imageProxyUrl(src: string): string {
+  return `${API_BASE}/api/image?url=${encodeURIComponent(src)}`;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
@@ -392,6 +403,14 @@ export const api = {
     request<{ translations: string[]; provider: "ai" | "google" }>("/api/translate", {
       method: "POST",
       body: JSON.stringify(input),
+    }),
+
+  /** Explains selected mail text in context; needs a connected AI model. */
+  explain: (input: AiExplainInput, signal?: AbortSignal) =>
+    request<AiSelectionExplanation>("/api/translate/explain", {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
     }),
 
   aiStatus: () => request<AiTranslationConfig>("/api/translate/ai"),

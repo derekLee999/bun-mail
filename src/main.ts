@@ -118,7 +118,7 @@ import {
   saveNotificationSettings,
   sendTestNotification,
 } from "./notifications.ts";
-import { dismissOtpForMessage, enrichOtpWithAi } from "./otp.ts";
+import { dismissOtpForMessage, enrichOtpWithAi, refreshStoredOtpCodes } from "./otp.ts";
 import {
   isCustomProvider,
   isOAuthProvider,
@@ -152,6 +152,7 @@ import { senderNameFor as resolveSenderName } from "../shared/account.ts";
 import {
   clearAi,
   disableAi,
+  explainSelectionWithAi,
   getAiStatus,
   listAiModels,
   testAndSaveAi,
@@ -294,10 +295,12 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
 
   // ------------------------------------------------------- idle reclamation
   //
-  // A mail window that has been closed (hidden) for a while is not reading
-  // anything, but its renderer and this sidecar still hold every cache the
-  // last session warmed up. The renderer reports visibility through
-  // `/api/app-state`; the tier below then gives the memory back:
+  // A mail window that is not in use for a while (closed, minimized, occluded,
+  // or open behind another app) is not reading anything, but its renderer and
+  // this sidecar still hold every cache the last session warmed up. The
+  // renderer reports whether the app is in use through `/api/app-state` (the
+  // wire field keeps its `visible` name); the tier below then gives the
+  // memory back:
   //
   //   * after HIDDEN_CACHE_TRIM_MS the byte caches (proxied images, sender
   //     favicons, hot translation strings) are dropped.
@@ -308,8 +311,8 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
   //
   // The tier is disabled by setting its threshold to 0.
   const idle: IdleWindow = { hiddenSince: null, lastRequestAt: Date.now() };
-  // Trimming once per hidden period is enough: no renderer requests refill the
-  // caches while the window is closed.
+  // Trimming once per background period is enough: no renderer requests refill
+  // the caches while the app is not in use.
   let trimmedForHiddenSince: number | null = null;
   // When the last sweep ran; a long gap means the machine was asleep.
   let lastSweepAt = Date.now();
@@ -372,7 +375,7 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       const bytes = trimCaches();
       if (bytes > 0) {
         const minutes = Math.round((hiddenForMs(now) ?? 0) / 60_000);
-        log("idle", `released ${(bytes / 1_048_576).toFixed(1)} MB of caches after ${minutes} min hidden`);
+        log("idle", `released ${(bytes / 1_048_576).toFixed(1)} MB of caches after ${minutes} min out of use`);
       }
     }
   }
@@ -380,18 +383,18 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
   function setWindowVisible(visible: boolean): void {
     if (visible) {
       if (idle.hiddenSince !== null) {
-        log("idle", `window visible again after ${Math.round((hiddenForMs() ?? 0) / 1000)} s hidden`);
+        log("idle", `window in use again after ${Math.round((hiddenForMs() ?? 0) / 1000)} s background`);
       }
       idle.hiddenSince = null;
       trimmedForHiddenSince = null;
       return;
     }
-    // Repeated `false` reports (a reloaded renderer boots hidden) must keep the
-    // original hide time: the long tiers are measured from when the user
-    // closed the window, not from when the page was last reloaded.
+    // Repeated `false` reports (a reloaded renderer boots in the background)
+    // must keep the original timestamp: the tiers are measured from when the
+    // window stopped being in use, not from when the page was last reloaded.
     if (idle.hiddenSince === null) {
       idle.hiddenSince = Date.now();
-      log("idle", "window hidden; caches will be reclaimed if it stays closed");
+      log("idle", "window out of use; caches will be reclaimed if it stays in the background");
     }
   }
 
@@ -1648,6 +1651,35 @@ export function startServer(manager: AccountManager, updates: UpdateManager): Se
       }
 
       // -------------------------------------------------------- translation
+      if (pathname === "/api/translate/explain" && method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          text?: unknown;
+          target?: unknown;
+          context?: unknown;
+          subject?: unknown;
+        } | null;
+        if (!isTranslateTarget(body?.target)) {
+          return fail("translate.target_unsupported", 400, cors);
+        }
+        const text = typeof body.text === "string" ? body.text.trim() : "";
+        if (!text) return fail("ai.selection_required", 400, cors);
+        if (text.length > 3_000) {
+          return fail("ai.selection_too_long", 400, cors);
+        }
+        try {
+          const explanation = await explainSelectionWithAi({
+            text,
+            target: body.target,
+            context: typeof body.context === "string" ? body.context : undefined,
+            subject: typeof body.subject === "string" ? body.subject : undefined,
+          });
+          return json(explanation, 200, cors);
+        } catch (error) {
+          log("api", `AI explanation failed: ${errorMessage(error)}`);
+          return failFromError(error, cors, 502);
+        }
+      }
+
       if (pathname === "/api/translate/ai" && method === "GET") {
         return json(await getAiStatus(), 200, cors);
       }
@@ -2954,6 +2986,12 @@ async function syncPendingDrafts(manager: AccountManager, delay = 4_000): Promis
 if (import.meta.main) {
   mkdirSync(ATTACHMENTS_DIR, { recursive: true });
   initDb();
+  try {
+    refreshStoredOtpCodes();
+  } catch (error) {
+    // A rules refresh is an upgrade, never a startup requirement.
+    log("otp", `rules refresh skipped: ${errorMessage(error)}`);
+  }
   // The shell shows the Dock badge from the first moment, if it is enabled.
   refreshDockBadge();
 

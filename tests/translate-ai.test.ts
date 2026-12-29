@@ -3,6 +3,7 @@ import {
   aiEndpoint,
   clearAi,
   disableAi,
+  explainSelectionWithAi,
   exportAiBackup,
   getAiStatus,
   getVerifiedAi,
@@ -1059,5 +1060,142 @@ describe("code extraction replies", () => {
     expect(parseOtpReply('{"code":"1234567890123"}')).toBeNull();
     expect(parseOtpReply('{"code":"abc"}')).toBeNull();
     expect(parseOtpReply("no json here")).toBeNull();
+  });
+});
+
+describe("selected-text explanation", () => {
+  const store = {
+    active: "deepseek",
+    providers: {
+      deepseek: {
+        protocol: "openai-chat",
+        baseUrl: "https://api.deepseek.com",
+        model: "deepseek-flash",
+        thinking: "off",
+        verified: true,
+      },
+    },
+  };
+
+  function verifiedExplain(): ReturnType<typeof fakeStorage> {
+    const fake = fakeStorage(
+      { [STORE_KEY]: JSON.stringify(store) },
+      { "translate:ai:deepseek": "sk-explain" },
+    );
+    setAiStorage(fake.storage);
+    return fake;
+  }
+
+  function explanationReply(content = '{"meaning":"一段解释。","notes":[]}'): Response {
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  test("rejects an empty or oversized selection before calling the provider", async () => {
+    verifiedExplain();
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      return explanationReply();
+    }) as unknown as typeof fetch;
+
+    await expect(
+      explainSelectionWithAi({ text: "   ", target: "zh-Hans" }),
+    ).rejects.toMatchObject({ code: "ai.selection_required" });
+    await expect(
+      explainSelectionWithAi({ text: "x".repeat(3001), target: "zh-Hans" }),
+    ).rejects.toMatchObject({ code: "ai.selection_too_long" });
+    expect(called).toBe(false);
+  });
+
+  test("says no model is connected when none is verified", async () => {
+    setAiStorage(fakeStorage().storage);
+    await expect(
+      explainSelectionWithAi({ text: "reconcile", target: "zh-Hans" }),
+    ).rejects.toMatchObject({ code: "ai.not_configured" });
+  });
+
+  test("sends the selection with its context and returns the explanation", async () => {
+    verifiedExplain();
+    let messages: Array<{ role: string; content: string }> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      messages = body.messages;
+      return explanationReply(
+        JSON.stringify({
+          term: "reconcile",
+          translation: "核对",
+          meaning: "在这封邮件里指把两边的账目对上。",
+          notes: ["常用于财务。"],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const explanation = await explainSelectionWithAi({
+      text: "  reconcile  ",
+      target: "zh-Hans",
+      context: "Please reconcile the accounts before Friday.",
+      subject: "Weekly report",
+    });
+
+    expect(explanation.term).toBe("reconcile");
+    expect(explanation.translation).toBe("核对");
+    expect(explanation.meaning).toContain("账目");
+    expect(explanation.notes).toEqual(["常用于财务。"]);
+    expect(JSON.parse(messages[1]!.content)).toEqual({
+      subject: "Weekly report",
+      context: "Please reconcile the accounts before Friday.",
+      selection: "reconcile",
+    });
+  });
+
+  test("a rejected key disables the provider and maps to ai.not_configured", async () => {
+    const fake = verifiedExplain();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: { message: "invalid key" } }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    await expect(
+      explainSelectionWithAi({ text: "reconcile", target: "zh-Hans" }),
+    ).rejects.toMatchObject({ code: "ai.not_configured" });
+
+    const status = await getAiStatus();
+    expect(status.active).toBeNull();
+    expect(provider(status, "deepseek")).toMatchObject({
+      verified: false,
+      hasKey: true,
+    });
+    expect(fake.keychain["translate:ai:deepseek"]).toBe("sk-explain");
+  });
+
+  test("uses the shared AI concurrency limit", async () => {
+    verifiedExplain();
+    let inFlight = 0;
+    let peak = 0;
+    globalThis.fetch = (async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      // Long enough that the first four calls all overlap even with the
+      // storage lookups before fetch().
+      await Bun.sleep(80);
+      inFlight -= 1;
+      return explanationReply();
+    }) as unknown as typeof fetch;
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        explainSelectionWithAi({ text: `word ${index}`, target: "zh-Hans" }),
+      ),
+    );
+
+    expect(peak).toBe(4);
+    expect(results).toHaveLength(6);
+    expect(results.every((item) => item.meaning === "一段解释。")).toBe(true);
   });
 });

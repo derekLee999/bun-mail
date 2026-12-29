@@ -4,10 +4,11 @@ import type { Selection } from "../types.ts";
 /**
  * UI state that survives a renderer reload.
  *
- * The Rust shell reloads a hidden webview after a long absence to give the
- * WebKit process's memory back. A reload is invisible while the window is
- * closed, but it must not lose the mailbox, open conversation or reading
- * position the user left behind, so those are mirrored into
+ * The Rust shell reloads a background webview after a long absence to give
+ * the WebKit process's memory back. A reload is invisible while the window is
+ * closed or behind another app, but it must not lose the mailbox, open
+ * conversation or reading position the user left behind, so those are
+ * mirrored into
  * `sessionStorage`:
  *
  *   * `sessionStorage` lives as long as the window, so it survives the idle

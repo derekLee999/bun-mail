@@ -72,6 +72,11 @@ export function initDb(path: string = DB_PATH): Database {
     db.exec("ALTER TABLE message ADD COLUMN otp_confidence INTEGER NOT NULL DEFAULT 0");
     db.exec("ALTER TABLE message ADD COLUMN otp_fingerprint TEXT");
   }
+  if (!messageColumns.some((column) => column.name === "otp_source")) {
+    // Existing codes have no source yet. The first rules refresh works it out
+    // from the old rules and then keeps the marker for every later pass.
+    db.exec("ALTER TABLE message ADD COLUMN otp_source TEXT");
+  }
   if (!messageColumns.some((column) => column.name === "reply_to_checked")) {
     // Mail stored before Reply-To was kept has to be asked for once; this
     // remembers that the server has already answered, even when it had none.

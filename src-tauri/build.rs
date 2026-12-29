@@ -5,6 +5,7 @@ fn main() {
     {
         cc::Build::new()
             .file("src/notifications.m")
+            .file("src/window_state.m")
             .flag("-fobjc-arc")
             .compile("bunmail_notifications");
         println!("cargo:rustc-link-lib=objc");

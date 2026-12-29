@@ -69,6 +69,9 @@ export interface ThreadWithAccount extends ThreadRow {
   otp_date: string | null;
 }
 
+/** Where the stored one-time code came from: the local rules or the model. */
+export type OtpSource = "rule" | "ai";
+
 export interface MessageRow {
   id: number;
   account_id: string;
@@ -106,6 +109,7 @@ export interface MessageRow {
   structure_json: string | null;
   otp_code: string | null;
   otp_confidence: number;
+  otp_source: OtpSource | null;
   otp_fingerprint: string | null;
   created_at: string;
 }
@@ -1292,7 +1296,9 @@ export function dismissOtpFingerprint(fingerprint: string): void {
 
 export function clearOtpByFingerprint(fingerprint: string): void {
   getDb()
-    .query("UPDATE message SET otp_code = NULL, otp_confidence = 0 WHERE otp_fingerprint = ?")
+    .query(
+      "UPDATE message SET otp_code = NULL, otp_confidence = 0, otp_source = NULL WHERE otp_fingerprint = ?",
+    )
     .run(fingerprint);
 }
 
@@ -1301,16 +1307,28 @@ export function setMessageOtp(
   code: string | null,
   confidence: number,
   fingerprint: string,
+  source: OtpSource | null,
 ): void {
   getDb()
-    .query("UPDATE message SET otp_code = ?, otp_confidence = ?, otp_fingerprint = ? WHERE id = ?")
-    .run(code, code ? confidence : 0, fingerprint, messageId);
+    .query(
+      "UPDATE message SET otp_code = ?, otp_confidence = ?, otp_fingerprint = ?, otp_source = ? WHERE id = ?",
+    )
+    .run(code, code ? confidence : 0, fingerprint, code ? source : null, messageId);
 }
 
 export interface MessageOtpResult {
   code: string | null;
   confidence: number;
   fingerprint: string;
+}
+
+/** Messages that carry a stored code, for a re-read after the rules change. */
+export function listOtpMessageIds(): number[] {
+  return (
+    getDb().query("SELECT id FROM message WHERE otp_code IS NOT NULL").all() as Array<{
+      id: number;
+    }>
+  ).map((row) => row.id);
 }
 
 /**
@@ -1322,7 +1340,7 @@ export function refreshMessageOtp(messageId: number): MessageOtpResult | null {
   const row = getDb()
     .query(
       `SELECT m.subject, m.from_address, m.is_draft, m.snippet, m.otp_code,
-              m.otp_confidence, b.text, b.html
+              m.otp_confidence, m.otp_source, b.text, b.html
        FROM message m LEFT JOIN message_body b ON b.message_id = m.id
        WHERE m.id = ?`,
     )
@@ -1333,6 +1351,7 @@ export function refreshMessageOtp(messageId: number): MessageOtpResult | null {
     snippet: string;
     otp_code: string | null;
     otp_confidence: number;
+    otp_source: OtpSource | null;
     text: string | null;
     html: string | null;
   } | null;
@@ -1340,27 +1359,60 @@ export function refreshMessageOtp(messageId: number): MessageOtpResult | null {
 
   const fingerprint = otpFingerprint(row.from_address, row.subject);
   const bodyText = row.text?.trim() ? row.text : null;
-  const detection =
-    row.is_draft || isOtpDismissed(fingerprint)
-      ? null
-      : detectOtp({
-          subject: row.subject,
-          // The body wins; the snippet is the fallback until it is cached.
-          text: bodyText ?? (row.html ? null : row.snippet),
-          html: bodyText ? null : row.html,
-          fromAddress: row.from_address,
-        });
+  const input = {
+    subject: row.subject,
+    // The body wins; the snippet is the fallback until it is cached.
+    text: bodyText ?? (row.html ? null : row.snippet),
+    html: bodyText ? null : row.html,
+    fromAddress: row.from_address,
+  };
 
-  // A model may have read a code the rules cannot see. Reading the mail again
-  // (the body arrives, a flag changes) must not erase that answer, so the
-  // stored code survives an empty rule pass until the rules do better.
-  if (!detection && row.otp_code) {
-    setMessageOtp(messageId, row.otp_code, row.otp_confidence, fingerprint);
-    return { code: row.otp_code, confidence: row.otp_confidence, fingerprint };
+  // A draft has no code to offer, and a dismissed sender shape means the user
+  // said this mail is not a code. A stored code from before either state
+  // cannot survive this pass.
+  if (row.is_draft || isOtpDismissed(fingerprint)) {
+    if (row.otp_code) setMessageOtp(messageId, null, 0, fingerprint, null);
+    return { code: null, confidence: 0, fingerprint };
   }
 
-  setMessageOtp(messageId, detection?.code ?? null, detection?.confidence ?? 0, fingerprint);
-  return { code: detection?.code ?? null, confidence: detection?.confidence ?? 0, fingerprint };
+  const detection = detectOtp(input);
+  if (detection) {
+    setMessageOtp(messageId, detection.code, detection.confidence, fingerprint, "rule");
+    return { code: detection.code, confidence: detection.confidence, fingerprint };
+  }
+
+  if (row.otp_code) {
+    // A model may have read a code the rules cannot see. Reading the mail
+    // again (the body arrives, a flag changes) must not erase that answer.
+    if (row.otp_source === "ai") {
+      setMessageOtp(messageId, row.otp_code, row.otp_confidence, fingerprint, "ai");
+      return { code: row.otp_code, confidence: row.otp_confidence, fingerprint };
+    }
+
+    if (row.otp_source === null) {
+      // A code stored before the source existed. The v2 rules only removed
+      // credit from letters-only candidates, so a code the v1 rules would
+      // also have found is an old rule hit; one the old rules never found
+      // came from the model and is kept (and marked as such).
+      const legacy = detectOtp({ ...input, legacyLetterStandalone: true });
+      if (legacy && otpKey(legacy.code) === otpKey(row.otp_code)) {
+        setMessageOtp(messageId, null, 0, fingerprint, null);
+        return { code: null, confidence: 0, fingerprint };
+      }
+      setMessageOtp(messageId, row.otp_code, row.otp_confidence, fingerprint, "ai");
+      return { code: row.otp_code, confidence: row.otp_confidence, fingerprint };
+    }
+    // A code the rules stored under v2 that the rules no longer accept is a
+    // false positive (for example a v1 letters-only brand). Clear it.
+  }
+
+  setMessageOtp(messageId, null, 0, fingerprint, null);
+  return { code: null, confidence: 0, fingerprint };
+}
+
+/** Compare codes the way detectOtp deduplicates its candidates. */
+function otpKey(code: string): string {
+  return code.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
 }
 
 export function deleteFromIndex(messageId: number): void {

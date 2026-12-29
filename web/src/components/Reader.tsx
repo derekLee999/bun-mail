@@ -6,7 +6,6 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import type {
   Attachment,
@@ -17,10 +16,16 @@ import type {
 } from "@shared/types";
 import { useTranslation } from "react-i18next";
 import { targetLabelKey, type TranslateTarget } from "@shared/translate";
-import { API_BASE, api } from "../api.ts";
+import { API_BASE, api, imageProxyUrl } from "../api.ts";
 import { i18n } from "../i18n.ts";
-import { copyText } from "../lib/clipboard.ts";
 import { describeError } from "../lib/errors.ts";
+import { setReloadGuardSource } from "../lib/native.ts";
+import { emailLinkTarget } from "../lib/selection-text.ts";
+import { isImageHref } from "../lib/lightbox.ts";
+import {
+  buildImageGallery,
+  type LightboxItem,
+} from "../lib/image-gallery.ts";
 import { fullDate, joinNames, personLabel } from "../lib/format.ts";
 import { messageCode } from "../lib/otp.ts";
 import { useCurrentLocale } from "../lib/useLocale.ts";
@@ -39,14 +44,16 @@ import { moveFolderOptions } from "../lib/thread-actions.ts";
 import { moveFolderSections } from "../lib/folder-tree.ts";
 import MoveMenu, { type MoveFolderGroup } from "../lib/move-menu.tsx";
 import Avatar from "./Avatar.tsx";
+import ImageLightbox from "./ImageLightbox.tsx";
+import ImageMenu from "./ImageMenu.tsx";
 import { OtpBar } from "./OtpChip.tsx";
+import ReaderSelection from "./ReaderSelection.tsx";
 import redFlag from "../assets/red-flag.png";
 import {
   ArchiveIcon,
-  CopyIcon,
   DownloadIcon,
   EditIcon,
-  ExternalLinkIcon,
+  EyeIcon,
   FolderIcon,
   ForwardIcon,
   ImageIcon,
@@ -94,6 +101,12 @@ interface ReaderProps {
   onToggleTranslate: () => void;
   onTranslateError: (message: string) => void;
   translationRevision: number;
+  /** An AI provider is active and verified; without one Explain is hidden. */
+  aiAvailable: boolean;
+  /** Asks the app to re-read the AI provider status after a request fails. */
+  onAiStatusRefresh?: () => void;
+  /** Opens the settings window on the AI/translation section. */
+  onOpenSettings?: () => void;
 }
 
 
@@ -138,9 +151,12 @@ function prepareHtml(
         img.style.display = "none";
         img.setAttribute("alt", "");
       }
-    } else if (/^https?:/i.test(src)) {
+    } else if (/^(https?:)?\/\//i.test(src)) {
+      // Protocol-relative URLs are remote too; normalize them to https so
+      // the proxy sees an absolute URL and the block rule catches them.
+      const remote = src.startsWith("//") ? `https:${src}` : src;
       if (!showImages) {
-        img.setAttribute("data-blocked-src", src);
+        img.setAttribute("data-blocked-src", remote);
         img.removeAttribute("src");
         img.setAttribute("alt", "");
         // Avoid leaving an empty broken-image oval in the signature; the
@@ -151,10 +167,7 @@ function prepareHtml(
         // Remote images are proxied through the local Bun server: it avoids
         // Tauri/WKWebView ATS blocking plain-http images and strips cookies
         // and referrer from the request.
-        img.setAttribute(
-          "src",
-          `${API_BASE}/api/image?url=${encodeURIComponent(src)}`,
-        );
+        img.setAttribute("src", imageProxyUrl(remote));
       }
     }
     img.setAttribute("loading", "lazy");
@@ -162,6 +175,9 @@ function prepareHtml(
   fragment.querySelectorAll("a").forEach((anchor) => {
     anchor.setAttribute("target", "_blank");
     anchor.setAttribute("rel", "noreferrer noopener");
+    // A draggable anchor starts a link drag instead of selecting its text, so
+    // selecting the words of a link would raise no selection pill.
+    anchor.setAttribute("draggable", "false");
   });
   const holder = document.createElement("div");
   holder.appendChild(fragment);
@@ -214,28 +230,6 @@ function preparedHtmlFor(
   return prepared;
 }
 
-function selectedUrl(text: string): string | null {
-  const trimmed = text.trim();
-  if (!trimmed || /\s/.test(trimmed)) return null;
-  const candidate = trimmed.replace(/[.,;:!?)\]}。，、；：！？]+$/, "");
-  if (/^https?:\/\/[^\s]+$/i.test(candidate)) return candidate;
-  if (/^www\.[^\s]+$/i.test(candidate)) return `https://${candidate}`;
-  if (
-    /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(candidate)
-  ) {
-    return `https://${candidate}`;
-  }
-  return null;
-}
-
-function emailLinkTarget(href: string): string | null {
-  const trimmed = href.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("//")) return `https:${trimmed}`;
-  if (/^www\.[^\s]+$/i.test(trimmed)) return `https://${trimmed}`;
-  return null;
-}
-
 type TranslateStatus = "idle" | "working" | "done" | "partial" | "error";
 
 function MessageBodyView({
@@ -252,6 +246,8 @@ function MessageBodyView({
   translationRevision,
   onTranslateStatus,
   onTranslateError,
+  onImagePreview,
+  onImageMenu,
 }: {
   messageId: number;
   body: MessageBody | null;
@@ -268,6 +264,15 @@ function MessageBodyView({
   translationRevision: number;
   onTranslateStatus: (messageId: number, status: TranslateStatus) => void;
   onTranslateError: (message: string) => void;
+  /** A picture in the body was clicked. */
+  onImagePreview: (image: HTMLImageElement) => void;
+  /** A picture in the body was right-clicked, with the link behind it. */
+  onImageMenu: (
+    image: HTMLImageElement,
+    x: number,
+    y: number,
+    link: string | null,
+  ) => void;
 }) {
   const { t } = useTranslation();
   const locale = useCurrentLocale();
@@ -277,35 +282,55 @@ function MessageBodyView({
     if (initialShowImages) setShowImages(true);
   }, [initialShowImages]);
 
-  const [selectionMenu, setSelectionMenu] = useState<{
-    x: number;
-    y: number;
-    text: string;
-    url: string | null;
-  } | null>(null);
+  /** Where the last left mousedown on the body began. */
+  const bodyPress = useRef<{ x: number; y: number; selected: boolean } | null>(null);
 
-  useEffect(() => {
-    if (!selectionMenu) return;
-    const close = () => setSelectionMenu(null);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("blur", close);
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [selectionMenu]);
+  const onBodyMouseDown = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button !== 0) {
+      bodyPress.current = null;
+      return;
+    }
+    // Selecting words and then clicking a picture should not open it: the
+    // click is the end of the selection, not a request for the picture.
+    const selection = window.getSelection();
+    const selected = Boolean(selection && !selection.isCollapsed && selection.rangeCount > 0);
+    bodyPress.current = { x: event.clientX, y: event.clientY, selected };
+  };
 
   const onBodyClick = (event: ReactMouseEvent<HTMLElement>) => {
-    const anchor = (event.target as Element | null)?.closest?.("a");
+    const press = bodyPress.current;
+    bodyPress.current = null;
+    // A drag can still deliver a click, especially across a link. Opening the
+    // browser on the way to selecting the link's words is never intended.
+    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 5) {
+      // The click still bubbles to the anchor (or is dispatched on it); cancel
+      // the default action so the browser does not navigate while selecting.
+      event.preventDefault();
+      return;
+    }
+    const clicked = event.target as Element | null;
+    const image = clicked?.closest?.("img") as HTMLImageElement | null;
+    if (image && press?.selected) {
+      // The click only ends a selection that was already active. Do not open
+      // the picture or the article link behind it.
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (image && !press?.selected) {
+      const pictureLink = image.closest("a[href]");
+      const href = pictureLink?.getAttribute("href") ?? "";
+      const link = href ? emailLinkTarget(href) : null;
+      // A picture with no link opens in the viewer; one whose link points at
+      // the image itself does too. Any other link still opens in the browser.
+      if (!pictureLink || (link && isImageHref(link))) {
+        event.preventDefault();
+        event.stopPropagation();
+        onImagePreview(image);
+        return;
+      }
+    }
+    const anchor = clicked?.closest?.("a");
     if (!anchor) return;
     const target = emailLinkTarget(anchor.getAttribute("href") ?? "");
     if (!target) return;
@@ -315,21 +340,16 @@ function MessageBodyView({
   };
 
   const onBodyContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
-    const text = window.getSelection()?.toString().trim() ?? "";
+    const clicked = event.target as Element | null;
+    const image = clicked?.closest?.("img") as HTMLImageElement | null;
+    if (!image) return;
     event.preventDefault();
-    if (!text) {
-      setSelectionMenu(null);
-      return;
-    }
-    const url = selectedUrl(text);
-    const width = 214;
-    const height = url ? 94 : 64;
-    setSelectionMenu({
-      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
-      text,
-      url,
-    });
+    event.stopPropagation();
+    const pictureLink = image.closest("a[href]");
+    const link = pictureLink?.getAttribute("href")
+      ? emailLinkTarget(pictureLink.getAttribute("href") ?? "")
+      : null;
+    onImageMenu(image, event.clientX, event.clientY, link);
   };
 
   const inlineMap = useMemo(() => buildInlineAttachmentMap(attachments), [attachments]);
@@ -473,52 +493,15 @@ function MessageBodyView({
         <div
           className="mail-html"
           onClick={onBodyClick}
+          onMouseDown={onBodyMouseDown}
           onContextMenu={onBodyContextMenu}
           dangerouslySetInnerHTML={{ __html: shownHtml }}
         />
       ) : shownText ? (
-        <pre className="mail-text" onContextMenu={onBodyContextMenu}>
-          {shownText}
-        </pre>
+        <pre className="mail-text">{shownText}</pre>
       ) : (
         <div className="body-empty">{t("reader.body.empty")}</div>
       )}
-
-      {selectionMenu &&
-        createPortal(
-          <div
-            className="account-context-menu selection-context-menu"
-            style={{ left: selectionMenu.x, top: selectionMenu.y }}
-            onMouseDown={(event) => event.stopPropagation()}
-            onContextMenu={(event) => event.preventDefault()}
-          >
-            {selectionMenu.url && (
-              <button
-                className="context-menu-item"
-                onClick={() => {
-                  const url = selectionMenu.url;
-                  setSelectionMenu(null);
-                  if (url) void api.openExternal(url);
-                }}
-              >
-                <ExternalLinkIcon size={15} />
-                {t("reader.selection.openInBrowser")}
-              </button>
-            )}
-            <button
-              className="context-menu-item"
-              onClick={() => {
-                const text = selectionMenu.text;
-                setSelectionMenu(null);
-                void copyText(text);
-              }}
-            >
-              <CopyIcon size={15} />
-              {t("reader.selection.copy")}
-            </button>
-          </div>,
-          document.body,
-        )}
     </div>
   );
 }
@@ -575,13 +558,49 @@ function MessageCard({
   const [expanded, setExpanded] = useState(isLast || isFirst);
   const [otpHidden, setOtpHidden] = useState(false);
   const otp = messageCode(message);
+  const cardRef = useRef<HTMLElement | null>(null);
+  /** The open viewer, with the gallery it was built from. */
+  const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null);
+  const [imageMenu, setImageMenu] = useState<{
+    image: HTMLImageElement;
+    x: number;
+    y: number;
+    link: string | null;
+  } | null>(null);
+
+  // A reload in the background would close an open picture viewer when the
+  // user returns. Keep the idle reclaimer waiting while it is open.
+  const lightboxOpen = lightbox !== null;
+  const lightboxGuardKey = `reader-lightbox:${message.id}`;
+  useEffect(() => {
+    setReloadGuardSource(lightboxGuardKey, lightboxOpen);
+  }, [lightboxGuardKey, lightboxOpen]);
+  useEffect(
+    () => () => setReloadGuardSource(lightboxGuardKey, false),
+    [lightboxGuardKey],
+  );
 
   useEffect(() => {
     if (expanded && !body && !loading && !bodyError) onLoadBody(message.id);
   }, [expanded, body, bodyError, loading, message.id, onLoadBody]);
 
+  const openGallery = useCallback(
+    (focus: { image: HTMLImageElement } | { attachment: Attachment }) => {
+      const root = cardRef.current?.querySelector(".mail-html") ?? null;
+      const gallery = buildImageGallery({
+        root,
+        attachments: message.attachments,
+        attachmentSrc: (attachment) => api.attachmentUrl(attachment.id, { inline: true }),
+        proxySrc: imageProxyUrl,
+        focus,
+      });
+      if (gallery) setLightbox(gallery);
+    },
+    [message.attachments],
+  );
+
   return (
-    <article className={`message-card ${message.isUnread ? "unread" : ""}`}>
+    <article ref={cardRef} className={`message-card ${message.isUnread ? "unread" : ""}`}>
       <header className="message-head">
         <Avatar person={message.from} size={36} />
         <div className="message-meta">
@@ -709,6 +728,8 @@ function MessageCard({
           initialShowImages={message.showImages}
           onEnableImages={() => onEnableImages(message)}
           attachments={message.attachments}
+          onImagePreview={(image) => openGallery({ image })}
+          onImageMenu={(image, x, y, link) => setImageMenu({ image, x, y, link })}
           translated={translated}
           translateTarget={translateTarget}
           translationRevision={translationRevision}
@@ -733,22 +754,55 @@ function MessageCard({
           </div>
           <div className="attachment-list">
             {message.attachments.map((att) => (
-              <a
-                key={att.id}
-                className="attachment"
-                href={`${API_BASE}/api/attachments/${att.id}`}
-                download={att.filename}
-              >
-                <DownloadIcon size={15} />
-                <span className="attachment-name">{att.filename}</span>
-                <span className="attachment-size">{formatBytes(att.size)}</span>
-              </a>
+              <div className="attachment-row" key={att.id}>
+                <a
+                  className="attachment"
+                  href={`${API_BASE}/api/attachments/${att.id}`}
+                  download={att.filename}
+                >
+                  <DownloadIcon size={15} />
+                  <span className="attachment-name">{att.filename}</span>
+                  <span className="attachment-size">{formatBytes(att.size)}</span>
+                </a>
+                {/^image\//i.test(att.mimeType) ? (
+                  <button
+                    type="button"
+                    className="attachment-preview"
+                    title={t("reader.lightbox.viewImage")}
+                    aria-label={t("reader.lightbox.viewImage")}
+                    onClick={() => openGallery({ attachment: att })}
+                  >
+                    <EyeIcon size={14} />
+                  </button>
+                ) : null}
+              </div>
             ))}
           </div>
         </div>
       )}
 
       {isLast && <div className="message-end" />}
+
+      {lightbox ? (
+        <ImageLightbox
+          items={lightbox.items}
+          initialIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+        />
+      ) : null}
+
+      {imageMenu ? (
+        <ImageMenu
+          x={imageMenu.x}
+          y={imageMenu.y}
+          canOpenLink={Boolean(imageMenu.link)}
+          onView={() => openGallery({ image: imageMenu.image })}
+          onOpenLink={() => {
+            if (imageMenu.link) void api.openExternal(imageMenu.link);
+          }}
+          onClose={() => setImageMenu(null)}
+        />
+      ) : null}
     </article>
   );
 }
@@ -791,6 +845,9 @@ export default function Reader({
   onToggleTranslate,
   onTranslateError,
   translationRevision,
+  aiAvailable,
+  onAiStatusRefresh,
+  onOpenSettings,
 }: ReaderProps) {
   const { t } = useTranslation();
   const locale = useCurrentLocale();
@@ -930,7 +987,10 @@ export default function Reader({
       <header className="reader-header" data-tauri-drag-region="deep">
         <div className="reader-title">
           <h1
-            className={redFlagMode && threadFlagged ? "is-red-flag" : undefined}
+            className={`reader-subject ${
+              redFlagMode && threadFlagged ? "is-red-flag" : ""
+            }`}
+            data-tauri-drag-region="false"
             title={translated && translatedSubject ? activeThread.subject : undefined}
           >
             {subject}
@@ -1113,6 +1173,16 @@ export default function Reader({
           />
         ))}
       </div>
+
+      <ReaderSelection
+        threadKey={activeThread.id}
+        subject={activeThread.subject}
+        translateTarget={translateTarget}
+        translatable={translateOffered}
+        aiAvailable={aiAvailable}
+        onAiStatusRefresh={onAiStatusRefresh}
+        onOpenSettings={onOpenSettings}
+      />
     </section>
   );
 }

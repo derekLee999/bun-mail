@@ -12,8 +12,8 @@ function state(hiddenSince: number | null, lastRequestAt: number): IdleWindow {
   return { hiddenSince, lastRequestAt };
 }
 
-describe("hidden-window idle policy", () => {
-  test("a visible window that keeps polling is never idle", () => {
+describe("background idle policy", () => {
+  test("an in-use window that keeps polling is never idle", () => {
     // The renderer polls the account list every 15 s while visible, so a
     // visible page always has a recent request.
     const visible = state(null, 9 * MINUTE + 45_000);
@@ -21,7 +21,7 @@ describe("hidden-window idle policy", () => {
     expect(shouldTrimCaches(visible, 10 * MINUTE, 10 * MINUTE)).toBe(false);
   });
 
-  test("the hide timestamp wins over stale polling from the hidden page", () => {
+  test("the background timestamp wins over stale polling from an out-of-use page", () => {
     const hidden = state(1 * MINUTE, 9 * MINUTE);
     // The page polled at minute 9, but the window was closed at minute 1.
     expect(idleForMs(hidden, 12 * MINUTE)).toBe(11 * MINUTE);

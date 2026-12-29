@@ -31,8 +31,36 @@
       "show": "显示图片"
     },
     "selection": {
+      "toolbar": "划词操作",
       "openInBrowser": "用默认浏览器打开",
-      "copy": "复制"
+      "open": "打开",
+      "copy": "复制",
+      "copied": "已复制",
+      "translate": "翻译",
+      "explain": "解释",
+      "explainHint": "用 AI 解释这段文字",
+      "translateHint": "翻译这段文字",
+      "explainTitle": "解释",
+      "translateTitle": "翻译",
+      "aiBadge": "AI",
+      "explainSubtitle": "结合这封邮件的语境",
+      "baseFormWith": "原形 · {{term}}",
+      "into": "译为{{language}}",
+      "translationLabel": "译文",
+      "meaning": "语境释义",
+      "notes": "要点",
+      "copyExplanation": "复制解释",
+      "copyTranslation": "复制译文",
+      "explaining": "正在结合邮件语境分析…",
+      "translating": "正在翻译…",
+      "explainDone": "讲解已生成。",
+      "translateDone": "翻译已生成。",
+      "aiRequired": "先在「翻译设置」里连接一个 AI 模型，才能解释邮件里的文字。",
+      "openSettings": "打开设置",
+      "explainFailed": "无法解释这段文字",
+      "translateFailed": "无法翻译这段文字",
+      "aiNote": "AI 生成 · 重要内容请核对",
+      "machineNote": "机器翻译 · 重要内容请核对"
     },
     "message": {
       "to": "收件人：{{list}}",
@@ -59,6 +87,22 @@
       "copied": "已复制",
       "stale": "已超过 1 小时，可能已失效",
       "dismiss": "这不是验证码"
+    },
+    "lightbox": {
+      "title": "查看大图",
+      "close": "关闭",
+      "copy": "拷贝图片",
+      "copied": "已拷贝",
+      "copyFailed": "无法拷贝这张图片",
+      "save": "保存图片…",
+      "saveFailed": "无法保存这张图片",
+      "loadFailed": "无法加载这张图片",
+      "previous": "上一张",
+      "next": "下一张",
+      "counter": "{{current}} / {{total}}",
+      "viewImage": "查看大图",
+      "openLink": "打开链接",
+      "actions": "图片操作"
     }
   }
 }

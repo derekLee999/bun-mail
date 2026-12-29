@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { closeDb, initDb } from "../src/db/index.ts";
 import * as repo from "../src/db/repo.ts";
 import { ingestMessage } from "../src/imap/sync.ts";
-import { dismissOtpForMessage, worthAiLookup } from "../src/otp.ts";
+import { dismissOtpForMessage, refreshStoredOtpCodes, worthAiLookup } from "../src/otp.ts";
 import { OTP_HIGH, OTP_MEDIUM } from "../shared/otp.ts";
 
 // The two mails that started this: one letters-only code in an English mail,
@@ -188,6 +188,116 @@ describe("stored codes and the medium threshold", () => {
   });
 });
 
+describe("a rules fix reaches codes already stored", () => {
+  test("the old letters-only misread is re-read as the six-digit code", () => {
+    const id = store({
+      from: { name: "天机 TIANJI", address: "no-reply@tianjiyun.org" },
+      subject: "【天机 TIANJI】注册验证码",
+    });
+    repo.saveMessageBody(id, {
+      html: null,
+      text:
+        "您好：\n\n您正在进行注册账号，本次验证码为：178752\n\n" +
+        "验证码有效期至 2026-12-23 22:25:16（北京时间），请尽快使用。\n" +
+        "请勿将验证码泄露给他人。如非本人操作，请忽略本邮件。\n\n天机 TIANJI\n",
+      headers: "",
+    });
+    // What the index pass stored for this mail before the rule was fixed.
+    repo.setMessageOtp(
+      id,
+      "TIANJI",
+      OTP_HIGH,
+      repo.getMessageRow(id)!.otp_fingerprint!,
+      null,
+    );
+
+    refreshStoredOtpCodes();
+
+    const row = repo.getMessageRow(id)!;
+    expect(row.otp_code).toBe("178752");
+    expect(row.otp_source).toBe("rule");
+  });
+});
+
+describe("a rules refresh tells rule hits from model answers", () => {
+  const TIANJI = {
+    from: { name: "天机 TIANJI", address: "no-reply@tianjiyun.org" },
+    subject: "欢迎加入天机 TIANJI 会员",
+  };
+  const TIANJI_TEXT =
+    "您的验证码渠道已升级。\n欢迎加入天机 TIANJI 会员。\n天机 TIANJI";
+
+  function storeTianji(): number {
+    const id = store(TIANJI);
+    repo.saveMessageBody(id, { html: null, text: TIANJI_TEXT, headers: "" });
+    return id;
+  }
+
+  test("a v1 letters-only false positive with no replacement is cleared", () => {
+    const id = storeTianji();
+    const fingerprint = repo.getMessageRow(id)!.otp_fingerprint!;
+    // The old rule stored TIANJI; the current rules find no code at all.
+    repo.setMessageOtp(id, "TIANJI", OTP_HIGH, fingerprint, null);
+
+    repo.refreshMessageOtp(id);
+
+    const row = repo.getMessageRow(id)!;
+    expect(row.otp_code).toBeNull();
+    expect(row.otp_source).toBeNull();
+  });
+
+  test("a code the v2 rules stored is cleared when they no longer accept it", () => {
+    const id = storeTianji();
+    const fingerprint = repo.getMessageRow(id)!.otp_fingerprint!;
+    repo.setMessageOtp(id, "TIANJI", OTP_HIGH, fingerprint, "rule");
+
+    repo.refreshMessageOtp(id);
+
+    expect(repo.getMessageRow(id)?.otp_code).toBeNull();
+  });
+
+  test("a model code with no source marker is kept and marked as the model's", () => {
+    const id = store({
+      from: { name: "Welcome", address: "no-reply@example.com" },
+      subject: "Welcome",
+    });
+    repo.saveMessageBody(id, {
+      html: null,
+      text: "Your verification code is ABCDEF and this message has many other words.",
+      headers: "",
+    });
+    const fingerprint = repo.getMessageRow(id)!.otp_fingerprint!;
+    // Neither v1 nor v2 rules find a code here; a model may have supplied it.
+    repo.setMessageOtp(id, "ABCDEF", OTP_MEDIUM, fingerprint, null);
+
+    repo.refreshMessageOtp(id);
+
+    const row = repo.getMessageRow(id)!;
+    expect(row.otp_code).toBe("ABCDEF");
+    expect(row.otp_source).toBe("ai");
+  });
+
+  test("a code marked as the model's survives a rules pass", () => {
+    const id = store({
+      from: { name: "Welcome", address: "no-reply@example.com" },
+      subject: "Welcome",
+    });
+    repo.saveMessageBody(id, {
+      html: null,
+      text: "Your verification code is ABCDEF and this message has many other words.",
+      headers: "",
+    });
+    const fingerprint = repo.getMessageRow(id)!.otp_fingerprint!;
+    repo.setMessageOtp(id, "ABCDEF", OTP_MEDIUM, fingerprint, "ai");
+
+    repo.refreshMessageOtp(id);
+
+    const row = repo.getMessageRow(id)!;
+    expect(row.otp_code).toBe("ABCDEF");
+    expect(row.otp_source).toBe("ai");
+  });
+});
+
 describe("a code a model found", () => {
   test("survives the index passes that follow", () => {
     const id = store({
@@ -196,7 +306,7 @@ describe("a code a model found", () => {
     });
     // Pretend the model answered for a mail the rules cannot read.
     const fingerprint = repo.getMessageRow(id)!.otp_fingerprint!;
-    repo.setMessageOtp(id, "481207", OTP_MEDIUM, fingerprint);
+    repo.setMessageOtp(id, "481207", OTP_MEDIUM, fingerprint, "ai");
 
     repo.indexMessage(id);
     expect(repo.getMessageRow(id)?.otp_code).toBe("481207");
@@ -208,7 +318,11 @@ describe("a code a model found", () => {
       headers: "",
     });
     repo.indexMessage(id);
-    expect(repo.getMessageRow(id)?.otp_code).toBe("481207");
+    const row = repo.getMessageRow(id)!;
+    expect(row.otp_code).toBe("481207");
+    // The body now lets the rules confirm the same code, so it is a rule hit
+    // from this pass on; the model's answer was never lost.
+    expect(row.otp_source).toBe("rule");
   });
 });
 

@@ -1,17 +1,18 @@
 /**
  * Idle reclamation policy.
  *
- * A mail window that has been closed (hidden) is not reading anything, so the
- * in-memory byte caches (proxied images, sender favicons, hot translations)
- * can be dropped. The IMAP connections are never closed for that reason:
- * they are what delivers the new mail while the window is closed, and a
- * closed window says nothing about the mailbox.
+ * A mail window that is not in use (closed, minimized, occluded, or open
+ * behind another app) is not reading anything, so the in-memory byte caches
+ * (proxied images, sender favicons, hot translations) can be dropped. The
+ * IMAP connections are never closed for that reason: they are what delivers
+ * the new mail while the window is in the background, and a background
+ * window says nothing about the mailbox.
  *
  * The policy is pure so it can be tested without timers or a server: callers
  * own the clock and the caches.
  */
 export interface IdleWindow {
-  /** When the renderer first reported itself hidden, or null while visible. */
+  /** When the renderer first reported "not in use", or null while in use. */
   hiddenSince: number | null;
   /** Last API request, used as a request-silence fallback. */
   lastRequestAt: number;
@@ -20,11 +21,12 @@ export interface IdleWindow {
 /**
  * How long the app has effectively been idle, or null when it is unknown.
  *
- * While the renderer says it is visible, a request is proof of use: the page
- * polls an endpoint every few seconds, so a long request silence means the
- * renderer is gone or frozen. While it says it is hidden the hide timestamp is
- * authoritative: a stale hidden page may still poll for a while before WebKit
- * suspends it, and that must not postpone the reclamation.
+ * While the renderer says the window is in use, a request is proof of use: the
+ * page polls an endpoint every few seconds, so a long request silence means
+ * the renderer is gone or frozen. While it says the window is not in use, that
+ * timestamp is authoritative: a reloaded background page may still boot for a
+ * moment before it learns it should stay quiet, and that must not postpone
+ * the reclamation.
  */
 export function idleForMs(state: IdleWindow, now: number): number | null {
   const since = state.hiddenSince ?? state.lastRequestAt;

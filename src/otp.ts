@@ -8,10 +8,15 @@ import {
   getMessageBody,
   getMessageRow,
   isOtpDismissed,
+  kvGet,
+  kvSet,
+  listOtpMessageIds,
+  refreshMessageOtp,
   setMessageOtp,
 } from "./db/repo.ts";
 import { AppError } from "./errors.ts";
 import { extractOtpWithAi } from "./translate/ai.ts";
+import { errorMessage, log } from "./util.ts";
 
 /** Keep a burst of new mail from opening one request per message. */
 const MAX_AI_IN_FLIGHT = 2;
@@ -19,6 +24,39 @@ let aiInFlight = 0;
 
 /** How much of a mail is worth sending to the model. */
 const MAX_AI_INPUT_CHARS = 2_400;
+
+/**
+ * Bump when a rule change can read a stored message better than before. The
+ * index pass does not run again for mail whose body is already cached, so a
+ * wrong code would otherwise stay in the database.
+ */
+const OTP_RULES_VERSION = "2";
+const OTP_RULES_VERSION_KEY = "otp.rulesVersion";
+
+/** Re-read every stored code once per rules version. */
+export function refreshStoredOtpCodes(): void {
+  if (kvGet(OTP_RULES_VERSION_KEY) === OTP_RULES_VERSION) return;
+  const ids = listOtpMessageIds();
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      refreshMessageOtp(id);
+    } catch (error) {
+      // One unreadable row must not stop the other codes (or the app) from
+      // starting; log it and carry on with the rest of the refresh.
+      failed += 1;
+      log("otp", `re-read of message ${id} failed: ${errorMessage(error)}`);
+    }
+  }
+  kvSet(OTP_RULES_VERSION_KEY, OTP_RULES_VERSION);
+  if (ids.length) {
+    log(
+      "otp",
+      `re-read ${ids.length} stored codes with rules v${OTP_RULES_VERSION}` +
+        (failed ? ` (${failed} failed)` : ""),
+    );
+  }
+}
 
 /**
  * Only mail that shows at least one code-shaped token and stays short is worth
@@ -66,6 +104,7 @@ export async function enrichOtpWithAi(messageId: number): Promise<boolean> {
       code,
       OTP_MEDIUM,
       otpFingerprint(current.from_address, current.subject),
+      "ai",
     );
     return true;
   } finally {
