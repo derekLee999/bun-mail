@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { APP_VERSION } from "../shared/version.ts";
 
 export const APP_NAME = "Bun Mail";
-export const APP_VERSION = "0.3.0";
+export { APP_VERSION };
 export const KEYCHAIN_SERVICE = "com.bunmail.desktop";
 
 export const PORT = Number(process.env.BUN_MAIL_PORT ?? 43117);

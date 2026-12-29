@@ -28,6 +28,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { APP_VERSION } from "../shared/version.ts";
+import { formatCalVer, parseCalVer } from "./calver.ts";
 
 const root = join(import.meta.dir, "..");
 
@@ -35,7 +37,6 @@ interface Options {
   dmgPath: string;
   outPath: string;
   repo: string;
-  version: string;
   notesFile: string | null;
 }
 
@@ -45,13 +46,6 @@ function readOption(argv: string[], name: string): string | undefined {
   const value = argv[index + 1];
   if (!value || value.startsWith("--")) throw new Error(`${name} 需要一个参数`);
   return value;
-}
-
-function readVersion(): string {
-  const config = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
-  const version = String(config.version ?? "").trim();
-  if (!version) throw new Error("tauri.conf.json 缺少 version");
-  return version;
 }
 
 function readBuildNumber(): number | null {
@@ -75,7 +69,6 @@ function parseOptions(argv: string[]): Options {
     dmgPath: resolve(root, readOption(argv, "--dmg") ?? join("dist", "release", "Bun Mail.dmg")),
     outPath: resolve(root, readOption(argv, "--out") ?? join("dist", "release", "latest.json")),
     repo: readOption(argv, "--repo") ?? readRepo(),
-    version: readOption(argv, "--version") ?? readVersion(),
     notesFile: readOption(argv, "--notes-file") ?? null,
   };
 }
@@ -111,7 +104,11 @@ function main(): void {
     throw new Error(`仓库格式应为 owner/name，收到：${options.repo}`);
   }
 
-  const { version } = options;
+  const version = APP_VERSION;
+  const parsed = parseCalVer(version);
+  if (!parsed || formatCalVer(parsed) !== version) {
+    throw new Error(`shared/version.ts 的版本号不是规范 CalVer: ${version}`);
+  }
   const tag = `v${version}`;
   const assetName = `Bun-Mail-${version}.dmg`;
   const { digest, size } = hashFile(options.dmgPath);

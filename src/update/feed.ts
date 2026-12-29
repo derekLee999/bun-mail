@@ -8,13 +8,13 @@
  *
  * Schema:
  * {
- *   "version": "0.1.1",
+ *   "version": "26.12.0",
  *   "build": 12,
  *   "publishedAt": "2026-12-02T21:30:00Z",
  *   "notes": "…",
- *   "pageUrl": "https://github.com/owner/repo/releases/tag/v0.1.1",
+ *   "pageUrl": "https://github.com/owner/repo/releases/tag/v26.12.0",
  *   "download": {
- *     "url": "https://github.com/owner/repo/releases/download/v0.1.1/Bun-Mail-0.1.1.dmg",
+ *     "url": "https://github.com/owner/repo/releases/download/v26.12.0/Bun-Mail-26.12.0.dmg",
  *     "size": 45095727,
  *     "sha256": "…"
  *   }
@@ -54,7 +54,11 @@ export class UpdateFeedError extends AppError {
 const VERSION_PATTERN = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+][0-9A-Za-z.-]+)?$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 
-/** Parses "0.1.2" / "v0.1" into numeric components; throws on junk. */
+/**
+ * Parses a release version ("26.12.0", and legacy "0.1.2" / "v1.2") into
+ * numeric components; throws on junk. CalVer is compared numerically, never
+ * as a string, so 27.10.0 > 27.9.0 and 26.12.10 > 26.12.9.
+ */
 export function parseVersion(version: string): [number, number, number] {
   const match = VERSION_PATTERN.exec(version.trim());
   if (!match) throw new UpdateFeedError("update.version_invalid", { version });

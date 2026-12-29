@@ -836,8 +836,7 @@ print_summary() {
 
     if [[ -f "$LATEST_JSON_PATH" ]]; then
         printf '\n发布到 GitHub Release：\n'
-        printf '  gh release create v%s "%s/Bun-Mail-%s.dmg" "%s" --title "Bun Mail %s"\n' \
-            "$VERSION" "$OUT_DIR" "$VERSION" "$LATEST_JSON_PATH" "$VERSION"
+        printf '  提交并推送后运行：bun run release:publish\n'
     fi
 }
 
@@ -849,10 +848,9 @@ cd "$ROOT_DIR"
 [[ -f "$TAURI_CONF" ]] || die "找不到 Tauri 配置: $TAURI_CONF"
 
 PRODUCT_NAME="$(read_tauri_config productName)"
-VERSION="$(read_tauri_config version)"
 BUNDLE_ID="$(read_tauri_config identifier)"
-[[ -n "$PRODUCT_NAME" && -n "$VERSION" && -n "$BUNDLE_ID" ]] \
-    || die "tauri.conf.json 缺少 productName / version / identifier"
+[[ -n "$PRODUCT_NAME" && -n "$BUNDLE_ID" ]] \
+    || die "tauri.conf.json 缺少 productName / identifier"
 
 APP_PATH="$OUT_DIR/$PRODUCT_NAME.app"
 ZIP_PATH="$OUT_DIR/$PRODUCT_NAME.zip"
@@ -865,6 +863,13 @@ BUN_BIN="$(resolve_bun)"
 export PATH="$(/usr/bin/dirname "$BUN_BIN"):$PATH"
 NODE_BIN="$(resolve_node)"
 export PATH="$(/usr/bin/dirname "$NODE_BIN"):$PATH"
+
+# The public version lives in shared/version.ts; the manifests are generated
+# copies. A build never bumps the version; it only verifies the copies match.
+VERSION="$("$BUN_BIN" "$ROOT_DIR/scripts/version.ts" current)" \
+    || die "无法读取 shared/version.ts 的 APP_VERSION"
+"$BUN_BIN" "$ROOT_DIR/scripts/version.ts" check >/dev/null \
+    || die "版本文件与 shared/version.ts 不一致；请先运行 bun run version:sync"
 
 step "环境检查"
 info "Bun: $BUN_BIN（$("$BUN_BIN" --version)）"

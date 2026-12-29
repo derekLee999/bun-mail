@@ -89,6 +89,19 @@ describe("update version handling", () => {
     expect(isNewerVersion("0.1.1", "0.1.1")).toBe(false);
     expect(isNewerVersion("0.1.0", "0.1.1")).toBe(false);
   });
+
+  test("orders CalVer releases numerically across months, years and patches", () => {
+    expect(parseVersion("26.12.0")).toEqual([26, 12, 0]);
+    expect(parseVersion("v27.1.10")).toEqual([27, 1, 10]);
+    expect(compareVersions("27.10.0", "27.9.0")).toBe(1);
+    expect(compareVersions("26.12.10", "26.12.9")).toBe(1);
+    expect(compareVersions("27.1.0", "26.12.99")).toBe(1);
+    expect(isNewerVersion("26.12.0", "26.12.0")).toBe(false);
+    expect(isNewerVersion("26.12.1", "26.12.0")).toBe(true);
+    expect(isNewerVersion("27.1.0", "26.12.99")).toBe(true);
+    // Users on the last SemVer release must be offered the first CalVer one.
+    expect(isNewerVersion("26.12.0", "0.3.0")).toBe(true);
+  });
 });
 
 describe("update feed parsing", () => {

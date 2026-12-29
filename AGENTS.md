@@ -78,9 +78,11 @@ web/                 React 前端
 src-tauri/           Tauri 壳：src/lib.rs、src/main.rs、src/notifications.m、tauri.conf.json、
                      capabilities/
 scripts/             dev.ts、build-sidecar.ts、build-production-app.sh、check-i18n.ts、
-                     make-update-feed.ts、seed-demo.ts、idle-smoke.ts、preview-smoke.ts
+                     make-update-feed.ts、version.ts、calver.ts、release.ts、seed-demo.ts、
+                     idle-smoke.ts、preview-smoke.ts
 tests/               bun:test 单元测试（*.test.ts）
-docs/                设计文档 i18n.md / translate.md / memory.md，以及截图
+docs/                设计文档 i18n.md / translate.md / memory.md / versioning.md，发布说明
+                     docs/releases/，以及截图
 ```
 
 ## 5. 代码约定
@@ -101,7 +103,7 @@ docs/                设计文档 i18n.md / translate.md / memory.md，以及截
 - **加一条文案**：`shared/i18n/locales/en/<区域>.json` 和 `zh-CN/<区域>.json` 同步加键（英文复数用 `_one` / `_other`，中文只有 `_other`）→ 跑 `bun run check:i18n`。
 - **加一个错误码**：两种语言的 `errors.json` 加 `errors.<code>` → 服务端 `new AppError(code, params, status)`。
 - **加一门语言**：按 `docs/i18n.md` 的六步走（`SUPPORTED_LOCALES`、`resources.ts`、`web/src/lib/locale.ts`、`web/index.html`、`src-tauri/src/lib.rs` 的 `SHELL_TEXT`）。
-- **改版本号**：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/config.ts` 的 `APP_VERSION` 四处一起改。生产构建会把 `BUILD_NUMBER` 文件里的数字 +1 写进 `CFBundleVersion`（该文件不进 git）。
+- **改版本号**：公开版本唯一来源是 `shared/version.ts` 的 `APP_VERSION`（CalVer `YY.MM.PATCH`，规范见 `docs/versioning.md`）。不要手工分别修改 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`；用 `bun run version:sync` 同步，正式发布日准备下一版本用 `bun run version:bump`，用 `bun run version:check` 校验。构建只校验不递增。`CFBundleVersion` 仍由 `BUILD_NUMBER` 文件里的数字 +1 独立管理（该文件不进 git）。
 
 ## 7. 数据与安全红线
 
@@ -117,6 +119,7 @@ docs/                设计文档 i18n.md / translate.md / memory.md，以及截
 - 主分支 `main`，远端 `origin` = `https://github.com/derekLee999/bun-mail.git`。
 - 提交信息用中文 Conventional Commits：`feat: …`、`fix: …`、`chore: <版本> 发布准备`。不要 `--no-verify`，不要改写已推送的历史；本机已配置全局提交签名（SSH key），沿用即可。
 - **构建不等于发布**：`scripts/build-production-app.sh` 产出 `dist/release/`（`Bun Mail.app` / `Bun Mail.zip` / `Bun Mail.dmg` / `latest.json`）后就结束。创建 GitHub Release、上传 `latest.json` 等任何对外发布动作，必须等维护者明确指示。
+- **正式发布**：版本标签统一为 `vYY.MM.PATCH`。按 `docs/versioning.md` 运行 `bun run version:bump`、提交并推送 `main`、生产构建后，用 `bun run release:publish` 创建/续传 GitHub Release（脚本校验工作区干净、HEAD 已推送、资产哈希一致，并验证公开更新清单）。发布失败重试时重跑发布脚本，不要再次 bump 版本。
 
 ## 9. 延伸阅读
 

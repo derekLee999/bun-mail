@@ -441,20 +441,24 @@ App 侧：
 Release 资产重定向，不消耗 GitHub API 限流、也不需要任何凭据。下载后先校验 SHA-256，再用
 Gatekeeper 确认 DMG 与 App 的公证状态，然后挂载、替换、卸载；旧版本进程在重启前继续可用。
 
+版本号采用 CalVer（`YY.MM.PATCH`），规则、版本源和工具命令见
+[docs/versioning.md](docs/versioning.md)。`shared/version.ts` 是唯一的版本来源，
+`package.json`、Tauri 配置和 Cargo 清单由脚本同步，不要手工分别修改。
+
 发布带更新能力的版本：
 
-1. 改版本号：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、
-   `src/config.ts` 里的 `APP_VERSION`
-2. 运行 `scripts/build-production-app.sh`，它会额外生成 `dist/release/latest.json` 和
-   `dist/release/Bun-Mail-<版本>.dmg`
-3. 按脚本末尾打印的命令上传，例如：
+1. 在实际发布日运行 `bun run version:bump`（按 `Asia/Shanghai` 日期与最近正式标签计算
+   版本并同步清单），然后编写 `docs/releases/<版本>.md`。
+2. 运行测试并提交、推送 `main`。
+3. 运行 `scripts/build-production-app.sh` 完成签名、公证和打包；它只校验版本，
+   不会递增版本号，并会生成 `dist/release/latest.json` 与
+   `dist/release/Bun-Mail-<版本>.dmg`。
+4. 运行 `bun run release:publish`：脚本会创建/推送 `v<版本>` 标签、创建或续传 GitHub
+   Release、上传 DMG 和 `latest.json`，并验证公开的更新清单。发布失败时直接重跑该命令，
+   不要再次运行 `version:bump`。
 
-   ```bash
-   gh release create v0.1.1 \
-     "dist/release/Bun-Mail-0.1.1.dmg" \
-     "dist/release/latest.json" \
-     --title "Bun Mail 0.1.1"
-   ```
+在全新环境首次准备前可运行 `bun run version:check` 确认所有清单与唯一版本源一致；
+`bun run version:next` 只查看按今天计算的下一个版本，不写文件。
 
 > 自动更新从 0.1.1 开始提供；更早的安装包需要手动装一次。
 
@@ -517,9 +521,10 @@ bun test
 - 列表日期分组：用受控数据集实测「今天 / 昨天 / 本周 / 十一月 / 十月 / 2025年十二月」的标题与顺序；
   跨周边界（今天为周一）、跨月昨天、跨年份月份均有单元测试
 - 内存：静置 3 分钟 footprint 稳定（无泄漏）。关窗后 App 继续后台收信，但会按空闲时间回收：
-  隐藏 10 分钟清缓存、隐藏 20 分钟重载隐藏的 WebView（恢复时自动回到原会话/滚动位置，
-  写信或弹窗打开时不重载）。IMAP 连接不再按隐藏时长断开——它就是后台收信的那条线，
-  窗口关着也一直保持连接。实测整组进程从旧版关闭窗口 12 小时后的约 505 MB 降到约 180–200 MB；
+  窗口隐藏、最小化、被其他 App 遮挡或切到后台后，10 分钟清缓存、20 分钟重载后台 WebView
+  （恢复时自动回到原会话/滚动位置，写信、弹窗或图片灯箱打开时不重载）。IMAP 连接不按后台时长断开——
+  它就是后台收信的那条线，窗口关着也一直保持连接。实测整组进程从旧版关闭窗口 12 小时后的约 505 MB
+  降到约 180–200 MB；
   窗口打开时 WebContent 也由 106 MB 降到 82 MB（去掉与原生玻璃重复的整屏 backdrop-filter）。
   详见 [docs/memory.md](docs/memory.md)
 
